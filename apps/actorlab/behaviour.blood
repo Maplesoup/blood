@@ -11,7 +11,7 @@ priv fn spin(n: u64) -> u64 {
     x
 }
 
-pub fn handle(id: u64, n: u64, mut st: State, move msg: Msg, mut out: Vec<Mail>) needs { World } {
+pub fn handle(id: u64, n: u64, mut st: State, move msg: Msg, mut out: Outbox) needs { World } {
     match move msg {
         .Add { n: k } => st.count += k
         .Token { left } => {

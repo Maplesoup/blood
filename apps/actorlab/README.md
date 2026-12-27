@@ -17,3 +17,8 @@ From the repository root:
 
 `BLOOD_RT_NOCACHE=1` is required: Blood's free lists would pass one actor's block to another unseen.
 Set `BLOOD_THREADS` above the number of actors that may hog a worker at once.
+Run the tests without `BLOOD_RT_NOCACHE`: the VM tests refuse to start with it set.
+
+A worker runs an actor it just woke itself (up to 64 in a row) instead of queueing it for any worker.
+Work spread over about 100 busy actors still contends on the one shared ready queue; per-worker
+queues with stealing are the next step.

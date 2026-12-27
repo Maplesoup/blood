@@ -9425,6 +9425,15 @@ pub fn pool_wait_place(live: u64, cap: u64) {
     }
 }
 
+/// Parks the owner of `live` until a child ends, or for `slice_ns` at most: the bit it sets makes that
+/// child wake it, and the count it parks on comes from the same access, so no end is missed.
+pub fn std.rt.live_park_child_end(live: u64, slice_ns: u64) {
+    let v: u64 = std.rt.atomic_fetch_or_at<u64>(live, LIVE_PLACE_BIT, std.sync.Ordering.SeqCst);
+    let count: u64 = v & LIVE_COUNT;
+    if count != 0u64 { park_point(live, count.to_u32(), .Some(slice_ns)) }
+    let _ = pool_mark_bit(live, 32, false);
+}
+
 /// [[pool_wait_place]]'s wait without running a job. Answers whether it is over; if not, no further
 /// carrier can start on `page`.
 ///

@@ -18,7 +18,10 @@ fn storm(seed: u64, splits: u64, limits: Limits) -> Seen {
             let skip = roll(rng, 5u64)
             for _ in 0u64..skip { if ready.try_recv() is .Ok(x) { let _ = ready.try_send(x) } }
             if ready.try_recv() is .Ok(id) {
-                if run_actor(slots, ready, stats, limits, id) { recover(slots, ready, stats, limits, id) }
+                let hold = NOBODY
+                let crashed = run_actor(slots, ready, stats, limits, id, stats.handled, mut hold)
+                if hold != NOBODY { let _ = ready.try_send(hold) }
+                if crashed { recover(slots, ready, stats, limits, id) }
             } else { break }
         }
     }

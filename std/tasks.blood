@@ -2002,9 +2002,8 @@ pub layer PoolTasks: Tasks {
 }
 /// A packed live word's child count (the high half tags a waiting thread, [[std.rt.pool_park_on]]).
 priv const POOL_LIVE_COUNT: u64 = 0xFFFF_FFFFu64
-/// How long [[std.rt.pool_live_drain]] parks between looks at a scope's live word: a child's end
-/// wakes only a waiter tagged on that word, and this wait is never tagged.
-priv const POOL_DRAIN_POLL_NS: u64 = 200_000u64
+/// The longest [[std.rt.pool_live_drain]] parks between looks at a scope whose children end by waking it.
+priv const POOL_DRAIN_SLICE_NS: u64 = 10_000_000u64
 
 /// The live word of the [[PoolTasks]] scope at `live_addr` (a task's [[Task.id]]): its live
 /// children and the first trap one of them recorded (`0` when none has), so an owner waiting on
@@ -2026,7 +2025,7 @@ pub fn std.rt.pool_live_drain(live_addr: u64) -> u8 {
     loop {
         let count = std.rt.atomic_load_at<u64>(live_addr, std.sync.Ordering.Acquire) & POOL_LIVE_COUNT
         if count == 0u64 { break }
-        std.rt.park_point(live_addr, count.to_u32(), .Some(POOL_DRAIN_POLL_NS))
+        std.rt.live_park_child_end(live_addr, POOL_DRAIN_SLICE_NS)
     }
     let (_, trap) = std.rt.pool_live_state(live_addr)
     // No child is left to record another trap, so the scope's exit finds none to re-raise.
