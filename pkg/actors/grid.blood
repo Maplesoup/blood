@@ -170,9 +170,10 @@ pub fn changed(mut g: Grid, now: u64, move actors: Vec<(u64, Kept)>) {
             parcels[at].1 = 0u64
             let full = std.mem.take(mut parcels[at].2)
             let _ = wire_out(mut g, now, to, .Copies { actors: move full })
+            hasten(mut g.net, to)
         }
     }
-    for (to, _, some) in move parcels { if some.len() > 0u64 { let _ = wire_out(mut g, now, to, .Copies { actors: move some }) } }
+    for (to, _, some) in move parcels { if some.len() > 0u64 { let _ = wire_out(mut g, now, to, .Copies { actors: move some }); hasten(mut g.net, to) } }
 }
 
 /// How far the link to the node that keeps the copies of `key` had got.

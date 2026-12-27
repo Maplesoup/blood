@@ -18,8 +18,9 @@ namespace actors
     Ack { seq: u64 },
     /// Please ping `target` and pass its answer on.
     PingFor { seq: u64, target: u64 },
-    /// Messages numbered from `seq` on, each with the address it is for.
-    Data { session: u64, seq: u64, some: Vec<(u64, Vec<u8>)> },
+    /// Messages numbered from `seq` on, each with the address it is for. With `hurry` the sender waits to hear
+    /// that they have come.
+    Data { session: u64, seq: u64, hurry: bool, some: Vec<(u64, Vec<u8>)> },
     /// Every message of `session` up to `upto` has arrived.
     Got { session: u64, upto: u64 },
 }
@@ -54,6 +55,9 @@ pub struct Link {
     in_epoch: u64 = 0u64
     in_session: u64 = 0u64
     in_next: u64 = 1u64
+    /// Whether the last message waiting is to be confirmed at once, and up to where others were confirmed.
+    hurry: bool = false
+    in_told: u64 = 0u64
     /// What arrived before its turn, by number.
     early: std.Map<u64, Pending> = std.Map.new()
 }
@@ -97,6 +101,8 @@ pub const WINDOW: u64 = 1024u64
 priv const EARLY: u64 = 65_536u64
 pub const LINK_MAX: u64 = 65_536u64
 priv const NEWS: u64 = 6u64
+/// Messages confirmed together. Fewer wait for the next tick.
+priv const GOT_EVERY: u64 = 128u64
 /// How often each piece of news is passed on.
 priv const TELL: u64 = 12u64
 
@@ -230,7 +236,9 @@ priv fn pump(mut c: Cluster, now: u64, i: u64) {
         if at == 0u64 { c.members[i].link.sent_at = now }
         c.members[i].link.flying += n
         c.members[i].link.flown = std.num.max(c.members[i].link.flown, seq + n - 1u64)
-        post_frame(mut c, node, .Data { session, seq, some })
+        let hurry = c.members[i].link.hurry && at + n == c.members[i].link.waiting.len()
+        if hurry { c.members[i].link.hurry = false }
+        post_frame(mut c, node, .Data { session, seq, hurry, some })
     }
 }
 
@@ -250,6 +258,18 @@ pub fn cluster_send(mut c: Cluster, now: u64, node: u64, epoch: u64, to: u64, mo
 pub fn reconnected(mut c: Cluster, now: u64, node: u64) {
     if index_of(c, node) is .Some(i) { c.members[i].link.flying = 0u64 }
 }
+
+/// Tells member `i` how far its messages have come.
+priv fn confirm(mut c: Cluster, i: u64) {
+    let upto = c.members[i].link.in_next - 1u64
+    c.members[i].link.in_told = upto
+    let session = c.members[i].link.in_session
+    let node = c.members[i].is.node
+    post_frame(mut c, node, .Got { session, upto })
+}
+
+/// Has the messages waiting for `node` confirmed as soon as they come.
+pub fn hasten(mut c: Cluster, node: u64) { if index_of(c, node) is .Some(i) { c.members[i].link.hurry = true } }
 
 /// Takes in message `seq` of the session under way with member `i`, passing on what is now in turn.
 priv fn take_one(mut c: Cluster, i: u64, seq: u64, to: u64, move bytes: Vec<u8>) {
@@ -297,7 +317,7 @@ pub fn on_frame(mut c: Cluster, now: u64, move f: Frame) {
                 }
             }
         }
-        .Data { session, seq: first, some } => {
+        .Data { session, seq: first, hurry, some } => {
             // A node held dead must first deny it, or it could be heard after its messages were given up.
             if c.members[i].is.health == .Dead { post_frame(mut c, node, .Ack { seq: 0u64 }); return }
             let l = (c.members[i].link.in_epoch, c.members[i].link.in_session)
@@ -306,12 +326,14 @@ pub fn on_frame(mut c: Cluster, now: u64, move f: Frame) {
                 c.members[i].link.in_epoch = them.epoch
                 c.members[i].link.in_session = session
                 c.members[i].link.in_next = 1u64
+                c.members[i].link.in_told = 0u64
                 c.members[i].link.early.clear()
             }
             let seq = first
             for (to, bytes) in move some { take_one(mut c, i, seq, to, move bytes); seq += 1u64 }
+            // One that came again was sent for want of a confirmation.
             let upto = c.members[i].link.in_next - 1u64
-            post_frame(mut c, node, .Got { session, upto })
+            if hurry || first <= c.members[i].link.in_told || upto >= c.members[i].link.in_told + GOT_EVERY { confirm(mut c, i) }
         }
         .Got { session, upto } => {
             if session != c.members[i].link.session { return }
@@ -385,6 +407,7 @@ pub fn cluster_tick(mut c: Cluster, now: u64) {
             r.health = .Dead
             hear(mut c, now, r)
         }
+        if c.members[i].link.in_next > c.members[i].link.in_told + 1u64 { confirm(mut c, i) }
         let l = (c.members[i].link.flying, c.members[i].link.sent_at, c.members[i].link.tries)
         if l.0 > 0u64 && now - l.1 >= RESEND_AFTER * std.num.min(l.2 + 1u64, 8u64) {
             c.members[i].link.tries = l.2 + 1u64

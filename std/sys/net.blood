@@ -93,6 +93,12 @@ pub shareable service std.sys.Net default std.sys.Net.Live {
     /// fail `WouldBlock` without saying how much went out, so use `send_from` there. Empty `bytes`
     /// returns successfully without a syscall or validating `fd`.
     fn send(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError };
+    /// Writes as much of `bytes` as `fd` takes without waiting, whatever its mode, and answers how much:
+    /// `0` when its send buffer is full. Layers that do not override this take nothing.
+    fn send_now(_fd: std.os.Fd, _bytes: [u8]) -> u64 fails { std.sys.IoError } { 0u64 }
+    /// Appends what `fd` has to `into`, at most `max` bytes, without waiting: `.None` when it has nothing yet,
+    /// `.Some(0)` at its end. Layers that do not override this have nothing.
+    fn recv_now(_fd: std.os.Fd, mut _into: std.bytes.Bytes, _max: u64) -> Option<u64> fails { std.sys.IoError } { .None }
     /// One write of `tx[from..]`: how many bytes the socket took, fewer when its send buffer
     /// filled (`send` writes all of `bytes`). Both `from > tx.len()` and `from == tx.len()`
     /// skip the syscall and `fd` validation: the former fails `.Invalid`, and the latter returns `0`.
@@ -828,6 +834,24 @@ pub layer std.sys.Net.Live: std.sys.Net {
                 }
             } catch {
                 std.os.Errno { code } => fail std.sys.io_of(code, ""),
+            }
+        }
+    }
+    fn send_now(fd: std.os.Fd, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        if !(std.os.target() is .Linux | .MacOs) || bytes.len() == 0u64 { return 0u64 }
+        provide { std.os.Libc } {
+            match (try send_with_flags(fd, bytes[0u64..std.os.io_end(0u64, bytes.len())], std.os.MSG_NOSIGNAL | NET_SEND_DONTWAIT)) {
+                .Ok(n) => n
+                .Err(e) => if net_posix_is_eagain(e.code) { 0u64 } else { fail std.sys.io_of(e.code, "") }
+            }
+        }
+    }
+    fn recv_now(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64) -> Option<u64> fails { std.sys.IoError } {
+        if !(std.os.target() is .Linux | .MacOs) || max == 0u64 { return .None }
+        provide { std.os.Libc } {
+            match (try net_recv_upto_flags(fd, mut into, max, NET_MSG_DONTWAIT)) {
+                .Ok(n) => .Some(n)
+                .Err(e) => if net_posix_is_eagain(e.code) { .None } else { fail std.sys.io_of(e.code, "") }
             }
         }
     }

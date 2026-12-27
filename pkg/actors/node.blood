@@ -20,9 +20,17 @@ pub struct Wire {
     who: Vec<std.sync.Atomic<u64>>
     at: Vec<std.sync.Atomic<u64>>
     lanes: Vec<std.sync.Channel<Vec<u8>>>
+    /// The connection of each lane. Whoever has its pen writes, and before leaving looks for more to write: so
+    /// one who finds the pen taken may go, having left its frames in the lane first.
+    pens: Vec<std.sync.Mutex<Pen>>
+    /// Rung when a lane needs more than a quick write: to connect, to wait for room, or to start over.
+    bells: Vec<std.sync.Channel<u64>>
     guests: std.sync.Channel<std.os.Fd>
     seed: (u64, u64)
 }
+
+/// `rest` was taken from the lane and not yet written.
+pub struct Pen { fd: Option<std.os.Fd> = .None, rest: Vec<u8> = [], broken: bool = false, used: u64 = 0u64 }
 
 /// `epoch` must grow with every start of the same node, as the time does. `addr` is `ipv4 << 16 | port`.
 /// `quorum` 0 lets both sides of a split carry on. `schema` names the types: only like joins like. `window` is how
@@ -40,9 +48,13 @@ pub fn wire_new(spec: NodeSpec, now: u64) -> Wire {
     if spec.seed_node != 0u64 { greet(mut core, spec.seed_node) }
     let lanes = Vec.new_linear<std.sync.Channel<Vec<u8>>>()
     for _ in 0u64..PEERS { lanes.push_linear(std.sync.Channel.new(0u64)) }
+    let pens = Vec.new_linear<std.sync.Mutex<Pen>>()
+    for _ in 0u64..PEERS { pens.push_linear(std.sync.Mutex.new(Pen {})) }
+    let bells = Vec.new_linear<std.sync.Channel<u64>>()
+    for _ in 0u64..PEERS { bells.push_linear(std.sync.Channel.new(0u64)) }
     Wire {
         core: std.sync.Mutex.new(grid_new(move core, spec.quorum, now / 1_000_000u64)), who: atomics(PEERS), at: atomics(PEERS)
-        lanes: move lanes, guests: std.sync.Channel.new(0u64), seed: (spec.seed_node, spec.seed_addr)
+        lanes: move lanes, pens: move pens, bells: move bells, guests: std.sync.Channel.new(0u64), seed: (spec.seed_node, spec.seed_addr)
     }
 }
 
@@ -61,8 +73,10 @@ priv fn lane_of(w: Wire, node: u64, addr: u64) -> Option<u64> {
     .None
 }
 
-/// Carries out what the core asked for, under its lock so that no two threads swap frames around.
-priv fn flush<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, mut c: Grid, udp: std.os.Fd, p: Pool<S, M>) needs { Room, Watch, std.sys.Net } {
+/// Carries out what the core asked for, under its lock so that no two threads swap frames around. Frames for
+/// connections are only put in their lanes: the bits of the answer say which, for [[write_out]].
+priv fn flush<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, mut c: Grid, udp: std.os.Fd, p: Pool<S, M>) -> u64 needs { Room, Watch, std.sys.Net } {
+    let lanes = 0u64
     let out = sail(mut c.net, Room.now() / 1_000_000u64)
     let n = out.len()
     // Of the confirmations to one node only the last says anything.
@@ -86,7 +100,7 @@ priv fn flush<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter +
             bytes.push_u32_le(0u32)
             bind.Pack.pack(f, mut bytes.items)
             bytes.put_u32_le(0u64, (bytes.len() - 4u64).to_u32())
-            if lane_of(w, node, addr) is .Some(s) { let _ = w.lanes[s].try_send(move bytes) }
+            if lane_of(w, node, addr) is .Some(s) { let _ = w.lanes[s].try_send(move bytes); lanes |= 1u64 << s }
             continue
         }
         if f.body is .Got { .. } {
@@ -122,6 +136,61 @@ priv fn flush<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter +
         }
     }
     for s in 0u64..SHARDS { if c.shards[s].hold == .Closing { if move shard_empty(p, s) is .Some(all) { drained(mut c, s, move all) } } }
+    lanes
+}
+
+/// Writes what waits in `lanes`, as far as that takes no waiting.
+priv fn write_out(w: Wire, lanes: u64) needs { std.sys.Net } {
+    for s in 0u64..PEERS {
+        if lanes & (1u64 << s) == 0u64 { continue }
+        while w.lanes[s].len() > 0u64 {
+            // 0: written, look again; 1: somebody must wait.
+            let how: Option<u64> = w.pens[s].try_with { mut pen => quick(w, s, mut pen) }
+            let .Some(code) = how else { break }
+            if code == 1u64 { let _ = w.bells[s].try_send(0u64); break }
+        }
+    }
+}
+
+priv fn quick(w: Wire, s: u64, mut pen: Pen) -> u64 needs { std.sys.Net } {
+    if pen.fd is .None || pen.broken || pen.rest.len() > 0u64 { return 1u64 }
+    gather(w, s, mut pen.rest)
+    let all = pen.rest.len()
+    if all == 0u64 { return 0u64 }
+    let n = if pen.fd is .Some(fd) { std.sys.Net.send_now(fd, pen.rest.view_of()) ?? std.u64.MAX } else { 0u64 }
+    if n == std.u64.MAX { pen.broken = true; return 1u64 }
+    pen.used = 1u64
+    if n == all { pen.rest.clear(); return 0u64 }
+    let tail: Vec<u8> = pen.rest.view_of()[n..all].to_vec()
+    pen.rest = move tail
+    1u64
+}
+
+priv fn gather(w: Wire, s: u64, mut into: Vec<u8>) {
+    while into.len() < GATHER { if w.lanes[s].try_recv() is .Ok(more) { into.append_move(move more) } else { return } }
+}
+
+/// Sees to what worker `me` has for other nodes, without waiting for any of them.
+priv fn carry_out<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, udp: std.os.Fd, p: Pool<S, M>, me: u64) needs { Room, Watch, std.sys.Net } {
+    // While a link is behind, those who may wait see to it.
+    if jam(w) > FULL { hand_out(p, me); return }
+    send_off(w, udp, p, take_out(p, me))
+}
+
+/// Hands letters for other nodes to the core, and writes what it makes of them.
+priv fn send_off<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, udp: std.os.Fd, p: Pool<S, M>, batch: Vec<Mail<M>>) needs { Room, Watch, std.sys.Net } {
+    let ready: Vec<(u64, Vec<u8>)> = []
+    for m in batch {
+        let bytes: Vec<u8> = [LETTER]
+        bind.Pack.pack(m.msg, mut bytes.items)
+        ready.push((m.key, move bytes))
+    }
+    let lanes = w.core.with { mut c =>
+        let now = Room.now() / 1_000_000u64
+        for (key, body) in move ready { cast(mut c, now, key, move body) }
+        flush(w, mut c, udp, p)
+    }
+    write_out(w, lanes)
 }
 
 priv fn udp_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, udp: std.os.Fd, p: Pool<S, M>) needs { Room, Watch, std.sys.Net } {
@@ -131,19 +200,21 @@ priv fn udp_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Lette
         let got = try { let _ = std.sys.Net.recv_from(udp, mut buf, 65_536u64)?; true } catch { std.sys.IoError { .. } => false }
         if !got { continue }
         if frame_read(buf.view_of()) is .Some(f) {
-            w.core.with { mut c => grid_frame(mut c, Room.now() / 1_000_000u64, f); flush(w, mut c, udp, p) }
+            let lanes = w.core.with { mut c => grid_frame(mut c, Room.now() / 1_000_000u64, f); flush(w, mut c, udp, p) }
+            write_out(w, lanes)
         }
     }
 }
 
 priv fn tick_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, udp: std.os.Fd, p: Pool<S, M>) needs { Room, Watch, std.sys.Net, std.tasks.Tasks } {
     loop {
-        w.core.with { mut c =>
+        let lanes = w.core.with { mut c =>
             grid_tick(mut c, Room.now() / 1_000_000u64)
             // Changes are only listed while there is somebody to keep copies, and before a new keeper gets all.
             put(p.copying, std.num.min(alive_in(c) - 1u64, 1u64))
             flush(w, mut c, udp, p)
         }
+        write_out(w, lanes)
         try { std.tasks.sleep(std.time.millis(10))? } catch { std.tasks.Cancelled { .. } => break }
     }
 }
@@ -179,11 +250,12 @@ priv fn guest_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Let
             }
             buf.consume(at)
             if frames.len() > 0u64 {
-                w.core.with { mut c =>
+                let lanes = w.core.with { mut c =>
                     let now = Room.now() / 1_000_000u64
                     for f in move frames { grid_frame(mut c, now, move f) }
                     flush(w, mut c, udp, p)
                 }
+                write_out(w, lanes)
             }
             if !sane { break }
         }
@@ -191,44 +263,56 @@ priv fn guest_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Let
     }
 }
 
-/// Writes lane `s` to its node, dialling when there is something to say.
+/// Does for lane `s` what takes waiting: dials, writes what found no room, and hangs up when it has been quiet.
 priv fn lane_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, s: u64, udp: std.os.Fd, p: Pool<S, M>) needs { Room, Watch, std.sys.Net, std.tasks.Tasks } {
-    let broken = false
+    let again = false
     loop {
-        let first = try { w.lanes[s].recv()? } catch { std.sync.ChannelClosed { .. } => return }
-        let node = peek(w.who[s])
-        let ok = try {
-            let fd = std.sys.Net.connect(sock(peek(w.at[s])), .None)?
-            Watch.note(.Connected { node })
-            if broken {
-                broken = false
-                w.core.with { mut c => reconnected(mut c.net, Room.now() / 1_000_000u64, node); flush(w, mut c, udp, p) }
+        match w.bells[s].recv_timeout(IDLE_NS) {
+            .Ok(_) => while w.bells[s].try_recv() is .Ok(_) {}
+            .Err(.Closed) => return
+            .Err(.Timeout) => {
+                w.pens[s].with { mut pen => if pen.used == 0u64 && pen.rest.len() == 0u64 { hang_up(w, s, mut pen) }; pen.used = 0u64 }
+                continue
             }
-            let good = talk(w, s, fd, move first)
-            std.sys.Net.close_quiet(move fd)
-            good
-        } catch { std.sys.IoError { .. } => false }
-        Watch.note(.Ended { node })
-        if !ok {
-            // What waits here will be sent again: the link still holds it.
-            broken = true
-            while w.lanes[s].try_recv() is .Ok(_) {}
-            try { std.tasks.sleep(std.time.millis(50))? } catch { std.tasks.Cancelled { .. } => return }
+        }
+        while w.lanes[s].len() > 0u64 || (w.pens[s].with { mut pen => pen.rest.len() > 0u64 }) {
+            let ok = w.pens[s].with { mut pen => patient(w, s, mut pen) }
+            if !ok {
+                // What waits here will be sent again: the link still holds it.
+                again = true
+                while w.lanes[s].try_recv() is .Ok(_) {}
+                try { std.tasks.sleep(std.time.millis(50))? } catch { std.tasks.Cancelled { .. } => return }
+            } else if again {
+                again = false
+                let lanes = w.core.with { mut c => reconnected(mut c.net, Room.now() / 1_000_000u64, peek(w.who[s])); flush(w, mut c, udp, p) }
+                write_out(w, lanes)
+            }
         }
     }
 }
 
-/// Writes until the connection fails (`false`) or has been idle long enough (`true`).
-priv fn talk(w: Wire, s: u64, fd: std.os.Fd, move first: Vec<u8>) -> bool needs { std.sys.Net } {
-    let batch = move first
-    loop {
-        while batch.len() < GATHER {
-            if w.lanes[s].try_recv() is .Ok(more) { batch.append_move(move more) } else { break }
-        }
-        let sent = try { std.sys.Net.send(fd, batch.view_of())?; true } catch { std.sys.IoError { .. } => false }
-        if !sent { return false }
-        batch = match w.lanes[s].recv_timeout(IDLE_NS) { .Ok(b) => b, .Err(_) => return true }
+priv fn hang_up(w: Wire, s: u64, mut pen: Pen) needs { Watch, std.sys.Net } {
+    let old = std.mem.replace(mut pen.fd, Option<std.os.Fd>.None)
+    pen.rest.clear()
+    pen.broken = false
+    if move old is .Some(fd) { std.sys.Net.close_quiet(move fd); Watch.note(.Ended { node: peek(w.who[s]) }) }
+}
+
+/// Writes one lot from lane `s`, waiting for as long as it takes. `false` when there is no getting through.
+priv fn patient(w: Wire, s: u64, mut pen: Pen) -> bool needs { Watch, std.sys.Net } {
+    if pen.broken { hang_up(w, s, mut pen); return false }
+    if pen.fd is .None {
+        let got: Option<std.os.Fd> = try { .Some(std.sys.Net.connect(sock(peek(w.at[s])), .None)?) } catch { std.sys.IoError { .. } => .None }
+        let .Some(new) = move got else { return false }
+        let old = std.mem.replace(mut pen.fd, Option<std.os.Fd>.Some(move new))
+        if move old is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+        Watch.note(.Connected { node: peek(w.who[s]) })
     }
+    gather(w, s, mut pen.rest)
+    pen.used = 1u64
+    let sent = if pen.fd is .Some(fd) { try { std.sys.Net.send(fd, pen.rest.view_of())?; true } catch { std.sys.IoError { .. } => false } } else { false }
+    if sent { pen.rest.clear() } else { hang_up(w, s, mut pen) }
+    sent
 }
 
 /// Hands what the pool has for other nodes to the core: letters.
@@ -237,19 +321,9 @@ priv fn away_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Lett
         let batch: Vec<Mail<M>> = Vec.new()
         batch.push(try { p.away.recv()? } catch { std.sync.ChannelClosed { .. } => return })
         while batch.len() < 256u64 { if p.away.try_recv() is .Ok(m) { batch.push(move m) } else { break } }
-        let ready: Vec<(u64, Vec<u8>)> = []
-        for m in batch {
-            let bytes: Vec<u8> = [LETTER]
-            bind.Pack.pack(m.msg, mut bytes.items)
-            ready.push((m.key, move bytes))
-        }
         // Not faster than the links empty.
         while jam(w) > FULL { try { std.tasks.sleep(std.time.nanos(200_000))? } catch { std.tasks.Cancelled { .. } => return } }
-        w.core.with { mut c =>
-            let now = Room.now() / 1_000_000u64
-            for (key, body) in move ready { cast(mut c, now, key, move body) }
-            flush(w, mut c, udp, p)
-        }
+        send_off(w, udp, p, batch)
     }
 }
 
@@ -263,7 +337,8 @@ priv fn call_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Lett
         let to = match c { .Down { key } => key, .Fell { sup, .. } => sup, .Do { key, .. } => key, .Done { sup, .. } => sup }
         let bytes: Vec<u8> = [CALL]
         bind.Pack.pack(c, mut bytes.items)
-        w.core.with { mut g => cast(mut g, Room.now() / 1_000_000u64, to, bytes.clone()); flush(w, mut g, udp, p) }
+        let lanes = w.core.with { mut g => cast(mut g, Room.now() / 1_000_000u64, to, bytes.clone()); flush(w, mut g, udp, p) }
+        write_out(w, lanes)
     }
 }
 
@@ -310,7 +385,13 @@ priv fn copy_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Lett
         }
         if some.len() == 0u64 && vows.len() == 0u64 { continue }
         let old = std.mem.take(mut vows)
-        w.core.with { mut c => changed(mut c, now / 1_000_000u64, some); flush(w, mut c, udp, p); settle_vows(p, c, old, mut vows) }
+        let lanes = w.core.with { mut c =>
+            changed(mut c, now / 1_000_000u64, some)
+            let l = flush(w, mut c, udp, p)
+            settle_vows(p, c, old, mut vows)
+            l
+        }
+        write_out(w, lanes)
     }
 }
 
@@ -357,7 +438,7 @@ priv fn alive_in(c: Grid) -> u64 { let n = 1u64; for m in c.net.members { if m.i
 pub fn serve<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<S, M>, w: Wire, udp: std.os.Fd, tcp: std.os.Fd) needs { Room, Watch, std.sys.Net, std.tasks.Tasks } {
     scope {
         let ts: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
-        ts.push(fork { pool_run(p) })
+        ts.push(fork { pool_run_with(p) { me => carry_out(w, udp, p, me) } })
         ts.push(fork { udp_loop(w, udp, p) })
         ts.push(fork { tick_loop(w, udp, p) })
         ts.push(fork { accept_loop(w, tcp) })
@@ -373,8 +454,13 @@ pub fn serve<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + 
 }
 
 pub fn wire_drop(move w: Wire) needs { std.sys.Net } {
-    let Wire { core, lanes, guests, .. } = move w
+    let Wire { core, lanes, pens, bells, guests, .. } = move w
     let _ = std.sync.Mutex.into_inner(move core)
     Vec.drain_with(move lanes) { move l => std.sync.Channel.release<Vec<u8>>(move l) }
+    Vec.drain_with(move pens) { move n =>
+        let Pen { fd, .. } = std.sync.Mutex.into_inner(move n)
+        if move fd is .Some(f) { std.sys.Net.close_quiet(move f) }
+    }
+    Vec.drain_with(move bells) { move b => std.sync.Channel.release<u64>(move b) }
     std.sync.Channel.close_drain(move guests) { move fd => std.sys.Net.close_quiet(move fd) }
 }

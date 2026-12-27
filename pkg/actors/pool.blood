@@ -135,7 +135,11 @@ pub struct Door { open: bool, map: std.Map<u64, u64> }
 
 pub const SPARES: u64 = 32u64
 priv const NOBODY: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+priv const CARRY: u64 = 0xFFFF_FFFF_FFFF_FFFEu64
+priv const CLOSED: u64 = 0xFFFF_FFFF_FFFF_FFFDu64
 priv const HOLD_RUN: u64 = 64u64
+/// Messages for other nodes a busy worker gathers before it sees to them.
+priv const OUT_MAX: u64 = 256u64
 /// Atomics written by different workers sit this far apart.
 priv const STEP: u64 = 8u64
 /// Actors a worker remembers, a power of two.
@@ -157,6 +161,10 @@ pub struct Pool<S, M> {
     known: Vec<std.sync.Atomic<u64>>
     /// Messages for actors not here, for the node to carry.
     away: std.sync.Channel<Mail<M>>
+    /// The same from each worker, which sees to them itself when it has nothing else to do, or to many of them at
+    /// once. `left[me]` counts them.
+    outs: Vec<std.sync.Mutex<Vec<Mail<M>>>>
+    left: Vec<std.sync.Atomic<u64>>
     /// Places of actors changed and not copied since, a list per lane, and copies that overdue ones made.
     changed: Vec<std.sync.Mutex<Vec<u64>>>
     copies: std.sync.Channel<(u64, Kept)>
@@ -219,12 +227,14 @@ pub fn pool_new<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter
     for _ in 0u64..SHARDS { doors.push_linear(std.sync.Mutex.new(Door { open: false, map: std.Map.new<u64, u64>() })) }
     let lanes = Vec.new_linear<std.sync.Mutex<std.VecDeque<u64>>>()
     for _ in 0u64..workers + SPARES + 1u64 { lanes.push_linear(std.sync.Mutex.new(std.VecDeque.new<u64>())) }
+    let outs = Vec.new_linear<std.sync.Mutex<Vec<Mail<M>>>>()
+    for _ in 0u64..workers + SPARES { outs.push_linear(std.sync.Mutex.new(Vec.new<Mail<M>>())) }
     let changed = Vec.new_linear<std.sync.Mutex<Vec<u64>>>()
     for _ in 0u64..workers + SPARES + 1u64 { changed.push_linear(std.sync.Mutex.new(Vec.new<u64>())) }
     Pool<S, M> {
         slots: move slots, free: std.sync.Mutex.new([room - 1u64 - i for i in 0u64..room]), doors: move doors, busy: atomics(SHARDS)
         gates: atomics(SHARDS), known: atomics((workers + SPARES) * KNOWN * 3u64)
-        away: std.sync.Channel.new(0u64), changed: move changed, copies: std.sync.Channel.new(0u64), copying: std.sync.Atomic.new(0u64)
+        away: std.sync.Channel.new(0u64), outs: move outs, left: atomics((workers + SPARES) * STEP), changed: move changed, copies: std.sync.Channel.new(0u64), copying: std.sync.Atomic.new(0u64)
         calls: std.sync.Channel.new(0u64), calls_away: std.sync.Channel.new(0u64), vows: std.sync.Channel.new(0u64), wards: std.sync.Mutex.new(Wards {})
         posted: std.sync.Atomic.new(0u64), unrest: std.sync.Atomic.new(0u64), held: std.sync.Atomic.new(0u64)
         desk: std.sync.Channel.new(0u64), jobs: std.sync.Channel.new(0u64), tickets: std.sync.Atomic.new(0u64), pending: std.sync.Atomic.new(0u64)
@@ -237,7 +247,7 @@ pub fn pool_new<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter
 
 /// Ends a pool no worker runs any more.
 pub fn pool_drop<S: std.Portable, M: std.Portable + std.Storable>(move p: Pool<S, M>) {
-    let Pool { slots, free, doors, away, changed, copies, calls, calls_away, vows, wards, desk, jobs, lanes, wake, .. } = move p
+    let Pool { slots, free, doors, away, outs, changed, copies, calls, calls_away, vows, wards, desk, jobs, lanes, wake, .. } = move p
     Vec.drain_with(move slots) { move s =>
         let Slot { mail, book, .. } = move s
         std.sync.Mailbox.release<M, Option<Seat<S>>>(move mail)
@@ -248,6 +258,7 @@ pub fn pool_drop<S: std.Portable, M: std.Portable + std.Storable>(move p: Pool<S
     Vec.drain_with(move lanes) { move l => let _ = std.sync.Mutex.into_inner(move l) }
     Vec.drain_with(move changed) { move l => let _ = std.sync.Mutex.into_inner(move l) }
     std.sync.Channel.release<Mail<M>>(move away)
+    Vec.drain_with(move outs) { move o => let _ = std.sync.Mutex.into_inner(move o) }
     std.sync.Channel.release<(u64, Kept)>(move copies)
     std.sync.Channel.release<Call>(move calls)
     std.sync.Channel.release<Call>(move calls_away)
@@ -341,13 +352,16 @@ priv fn find<S, M>(p: Pool<S, M>, me: u64, turn: u64) -> Option<u64> {
     .None
 }
 
-priv fn next_slot<S, M>(p: Pool<S, M>, me: u64, turn: u64) -> Option<u64> {
+/// What a worker does next: a place, or one of `CARRY` and `CLOSED`.
+priv fn next_slot<S, M>(p: Pool<S, M>, me: u64, turn: u64) -> u64 {
     loop {
-        if find(p, me, turn) is .Some(x) { return .Some(x) }
+        if find(p, me, turn) is .Some(x) { return x }
+        // Before it sleeps on them.
+        if peek(p.left[me * STEP]) > 0u64 { return CARRY }
         bump(p.idle, 1u64)
-        if find(p, me, turn) is .Some(x) { let _ = claim_sleeper(p); return .Some(x) }
+        if find(p, me, turn) is .Some(x) { let _ = claim_sleeper(p); return x }
         let open = try { let _ = p.wake.recv()?; true } catch { std.sync.ChannelClosed { .. } => false }
-        if !open { return .None }
+        if !open { return CLOSED }
     }
 }
 
@@ -399,7 +413,14 @@ priv fn lookup<S, M>(p: Pool<S, M>, lane: u64, shard: u64, key: u64) -> (u64, u6
 priv fn deliver<S: std.Portable, M: std.Portable + std.Storable>(p: Pool<S, M>, lane: u64, key: u64, move msg: M, mut hold: u64, may_hold: bool) {
     let shard = shard_of(key)
     let (how, i) = lookup(p, lane, shard, key)
-    if how == 0u64 { let _ = p.away.try_send(Mail<M> { key, msg }); return }
+    if how == 0u64 {
+        if lane >= p.outs.len() { let _ = p.away.try_send(Mail<M> { key, msg }); return }
+        // Swapped in, as a block may not consume what it is given.
+        let one: Option<Mail<M>> = .Some(Mail<M> { key, msg })
+        p.outs[lane].with { mut v => if move std.mem.replace(mut one, Option<Mail<M>>.None) is .Some(m) { v.push(move m) } }
+        put(p.left[lane * STEP], peek(p.left[lane * STEP]) + 1u64)
+        return
+    }
     if how == 2u64 { bump(p.dead, 1u64); return }
     match std.sync.Mailbox.send<M, Option<Seat<S>>>(p.slots[i].mail, move msg, p.limits.cap) {
         .Sent => ()
@@ -407,6 +428,15 @@ priv fn deliver<S: std.Portable, M: std.Portable + std.Storable>(p: Pool<S, M>, 
         .Refused(_) => { bump(p.dead, 1u64); lower(p.busy[shard], 1u64) }
     }
 }
+
+/// Takes what worker `me` has for other nodes.
+pub fn take_out<S, M: std.Portable + std.Storable>(p: Pool<S, M>, me: u64) -> Vec<Mail<M>> {
+    put(p.left[me * STEP], 0u64)
+    p.outs[me].with { mut v => std.mem.take(mut v) }
+}
+
+/// Leaves what worker `me` has for other nodes to whoever empties `away`.
+pub fn hand_out<S, M: std.Portable + std.Storable>(p: Pool<S, M>, me: u64) { let all = take_out(p, me); for m in move all { let _ = p.away.try_send(move m) } }
 
 /// Sends `msg` to the actor `key` from outside any actor.
 pub fn tell<S: std.Portable, M: std.Portable + std.Storable>(p: Pool<S, M>, key: u64, move msg: M) {
@@ -691,9 +721,9 @@ priv fn recover<S: Actor<M> + std.Portable, M: std.Portable + std.Storable>(p: P
     if !rest(p, i, shard) { enqueue(p, me, i) }
 }
 
-priv fn worker<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone>(p: Pool<S, M>, me: u64, at: std.sync.Atomic<u64>, spare: bool) needs { Room } {
+priv fn worker<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone>(p: Pool<S, M>, me: u64, at: std.sync.Atomic<u64>, kept: std.sync.Atomic<u64>, over: std.sync.Atomic<u64>, spare: bool) needs { Room } {
     Room.leave()
-    let hold = NOBODY
+    let hold = swapped(kept, NOBODY)
     let run = 0u64
     let turns = 0u64
     // Odd means at work, as whoever crashed here was.
@@ -706,16 +736,19 @@ priv fn worker<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter 
             let waiting = match take(p, me) { .Some(x) => Option<u64>.Some(x), .None => take(p, outside(p)) }
             if waiting is .Some(x) { enqueue(p, me, hold); hold = x }
         }
+        if peek(p.left[me * STEP]) >= OUT_MAX { set(kept, hold); return }
         let i = hold
         if i == NOBODY {
             run = 0u64
             turns += 1u64
             if spare && peek(p.stuck) == 0u64 {
                 while take(p, me) is .Some(x) { enqueue(p, outside(p), x) }
-                break
+                set(over, 1u64)
+                return
             }
-            let .Some(found) = next_slot(p, me, turns) else { break }
-            i = found
+            i = next_slot(p, me, turns)
+            if i == CARRY { return }
+            if i == CLOSED { set(over, 1u64); return }
         } else { hold = NOBODY; run += 1u64 }
         at.store(i + 1u64, std.sync.Ordering.Release)
         beat += 2u64
@@ -725,11 +758,13 @@ priv fn worker<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter 
     }
 }
 
-/// Keeps one worker going: when an actor traps under it, recovers that actor and starts over.
-priv fn keeper<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone>(p: Pool<S, M>, me: u64, spare: bool) needs { Room } {
+/// Keeps one worker going: when an actor traps under it, recovers that actor and starts over. `true` when it
+/// has messages for other nodes to see to, with the actor to go on with in `kept`.
+priv fn keeper<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone>(p: Pool<S, M>, me: u64, kept: std.sync.Atomic<u64>, spare: bool) -> bool needs { Room } {
     let at = std.sync.Atomic.new(0u64)
+    let over = std.sync.Atomic.new(0u64)
     loop {
-        if std.tasks.catch_trap({ => worker(p, me, at, spare) }) == 0u8 { break }
+        if std.tasks.catch_trap({ => worker(p, me, at, kept, over, spare) }) == 0u8 { return read(over) == 0u64 }
         let who = read(at)
         at.store(0u64, std.sync.Ordering.SeqCst)
         if who > 0u64 { recover(p, me, who - 1u64) }
@@ -746,11 +781,14 @@ priv fn work_waits<S, M>(p: Pool<S, M>) -> bool {
 
 /// Runs the pool until [[pool_halt]]. While actors wait and workers are stuck in long handlers, spares
 /// take their place and the operating system shares out the cores, given `BLOOD_THREADS` to spare.
-pub fn pool_run<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone>(p: Pool<S, M>) needs { Room, std.tasks.Tasks } {
+pub fn pool_run<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone>(p: Pool<S, M>) needs { Room, std.tasks.Tasks } { pool_run_with(p) { me => hand_out(p, me) } }
+
+/// [[pool_run]] where `carry` sees to what worker `me` has for other nodes ([[take_out]]). It must not wait.
+pub fn pool_run_with<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone>(p: Pool<S, M>, carry: |u64| -> () from {}) needs { Room, std.tasks.Tasks } {
     let workers = p.workers
     scope {
         let ks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
-        for me in 0u64..workers { ks.push(fork { keeper(p, me, false) }) }
+        for me in 0u64..workers { ks.push(fork { let kept = std.sync.Atomic.new(NOBODY); while keeper(p, me, kept, false) { carry(me) }; hand_out(p, me) }) }
         let desk = fork { desk_loop(p) }
         let wards = fork { ward_loop(p) }
         let last: Vec<u64> = [0u64 for _ in 0u64..workers + SPARES]
@@ -767,11 +805,11 @@ pub fn pool_run<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter
                 last[i] = b
                 if std.tasks.Task.is_finished(ks[task[i]]) { free = i; continue }
                 live += 1u64
-                if looks[i] >= STUCK_LOOKS { stuck += 1u64 }
+                if looks[i] >= STUCK_LOOKS { stuck += 1u64; if peek(p.left[i * STEP]) > 0u64 { hand_out(p, i) } }
             }
             put(p.stuck, stuck)
             if stuck > 0u64 && live - stuck < workers && free < workers + SPARES && work_waits(p) {
-                ks.push(fork { keeper(p, free, true) })
+                ks.push(fork { let kept = std.sync.Atomic.new(NOBODY); while keeper(p, free, kept, true) { hand_out(p, free) }; hand_out(p, free) })
                 if free == task.len() { task.push(ks.len() - 1u64); put(p.used, free + 1u64) } else { task[free] = ks.len() - 1u64 }
             }
         }
