@@ -51,9 +51,12 @@ pub struct Link {
     in_epoch: u64 = 0u64
     in_session: u64 = 0u64
     in_next: u64 = 1u64
+    /// What arrived before its turn, by number.
+    early: std.Map<u64, Pending> = std.Map.new()
 }
 
-pub struct Member { is: Rumour, since: u64, told: u64, link: Link }
+/// `greeted` counts the full lists sent to this life of it.
+pub struct Member { is: Rumour, since: u64, told: u64, greeted: u64 = 0u64, link: Link }
 
 priv struct Probe { node: u64, seq: u64, at: u64, asked: bool }
 priv struct Relay { seq: u64, node: u64, for_seq: u64, at: u64 }
@@ -70,6 +73,8 @@ pub struct Cluster {
     relays: Vec<Relay> = []
     next_probe: u64 = 0u64
     turn: u64 = 0u64
+    /// Where the round of the living goes on.
+    round: u64 = 0u64
     /// Nodes named by hand to join through, greeted again until heard of.
     seeds: Vec<u64> = []
     next_greet: u64 = 0u64
@@ -142,7 +147,7 @@ pub fn hear(mut c: Cluster, now: u64, r: Rumour) {
     }
     let was = c.members[i].is
     if !newer(r, was) { return }
-    if r.epoch != was.epoch { tell_all_again(mut c) }
+    if r.epoch != was.epoch { tell_all_again(mut c); c.members[i].greeted = 0u64 }
     c.members[i].is = r
     c.members[i].told = 0u64
     if r.health != was.health || r.epoch != was.epoch { c.members[i].since = now }
@@ -161,11 +166,14 @@ priv fn post_frame(mut c: Cluster, node: u64, move body: Body) {
         life = c.members[i].is.epoch
         if c.members[i].is.health != .Alive { news.push(c.members[i].is) }
     }
-    while news.len() < NEWS {
+    // A node just met gets the whole list, so that it can act on it at once.
+    let most = NEWS
+    if index_of(c, node) is .Some(i) && c.members[i].greeted < 3u64 { c.members[i].greeted += 1u64; most = c.members.len() }
+    while news.len() < most {
         let best = c.members.len()
         for i in 0u64..c.members.len() {
             let m = c.members[i]
-            if m.is.node == node || m.told >= TELL { continue }
+            if m.is.node == node || (m.told >= TELL && most == NEWS) { continue }
             let had = false
             for n in news { if n.node == m.is.node { had = true } }
             if !had && (best == c.members.len() || m.told < c.members[best].told) { best = i }
@@ -251,10 +259,20 @@ pub fn on_frame(mut c: Cluster, now: u64, move f: Frame) {
                 c.members[i].link.in_epoch = them.epoch
                 c.members[i].link.in_session = session
                 c.members[i].link.in_next = 1u64
+                c.members[i].link.early.clear()
             }
             if seq == c.members[i].link.in_next {
                 c.members[i].link.in_next += 1u64
                 c.events.push(.Deliver { from: node, to, bytes })
+                while c.members[i].link.early.len() > 0u64 {
+                    let want = c.members[i].link.in_next
+                    let .Some(p) = c.members[i].link.early.remove(want) else { break }
+                    let Pending { to: to2, bytes: bytes2, .. } = move p
+                    c.members[i].link.in_next += 1u64
+                    c.events.push(.Deliver { from: node, to: to2, bytes: bytes2 })
+                }
+            } else if seq > c.members[i].link.in_next && seq < c.members[i].link.in_next + WINDOW * 2u64 {
+                let _ = c.members[i].link.early.insert(seq, Pending { seq, to, bytes })
             }
             let upto = c.members[i].link.in_next - 1u64
             post_frame(mut c, node, .Got { session, upto })
@@ -301,13 +319,15 @@ pub fn cluster_tick(mut c: Cluster, now: u64) {
         c.turn += 1u64
         // One turn in four tries the dead: after a split, that is how the halves find each other.
         let want_dead = c.turn % 4u64 == 0u64
+        // In turn, not at random, so that no silence goes unnoticed for more than a round.
         let n = c.members.len()
-        let from = dice(mut c, n)
+        let from = if want_dead { dice(mut c, n) } else { c.round }
         for k in 0u64..n {
             let m = c.members[(from + k) % n].is
             if (m.health == .Dead) != want_dead { continue }
             c.seq += 1u64
             let seq = c.seq
+            if !want_dead { c.round = (from + k + 1u64) % n }
             if !want_dead { c.probe = .Some(Probe { node: m.node, seq, at: now, asked: false }) }
             post_frame(mut c, m.node, .Ping { seq })
             break

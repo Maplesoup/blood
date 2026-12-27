@@ -11,7 +11,7 @@ priv const GATHER: u64 = 262_144u64
 
 /// `who[s]` is the node whose messages wait in `lanes[s]`, `0` for a free lane; `at[s]` its address.
 pub struct Wire {
-    core: std.sync.Mutex<Cluster>
+    core: std.sync.Mutex<Grid>
     who: Vec<std.sync.Atomic<u64>>
     at: Vec<std.sync.Atomic<u64>>
     lanes: Vec<std.sync.Channel<Vec<u8>>>
@@ -35,8 +35,8 @@ priv fn lane_of(w: Wire, node: u64, addr: u64) -> Option<u64> {
 }
 
 /// Carries out what the core asked for, under its lock so that no two threads swap frames around.
-priv fn flush(w: Wire, mut c: Cluster, udp: std.os.Fd, slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits) needs { Rt, std.sys.Net } {
-    let out = std.mem.take(mut c.out)
+priv fn flush(w: Wire, mut c: Grid, udp: std.os.Fd, slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits) needs { Rt, std.sys.Net } {
+    let out = std.mem.take(mut c.net.out)
     let n = out.len()
     // Of the confirmations to one node only the last says anything.
     let last: Vec<(u64, u64)> = []
@@ -52,7 +52,7 @@ priv fn flush(w: Wire, mut c: Cluster, udp: std.os.Fd, slots: Vec<Slot>, q: Queu
     for (node, f) in move out {
         let me = i
         i += 1u64
-        let addr = addr_of(w, c, node)
+        let addr = addr_of(w, c.net, node)
         if addr == 0u64 { continue }
         if f.body is .Data { .. } {
             let bytes: Vec<u8> = []
@@ -69,7 +69,8 @@ priv fn flush(w: Wire, mut c: Cluster, udp: std.os.Fd, slots: Vec<Slot>, q: Queu
         }
         let _ = std.sys.Net.send_to(udp, sock(addr), frame_bytes(f).view_of()) ?? 0u64
     }
-    let events = std.mem.take(mut c.events)
+    let events = std.mem.take(mut c.others)
+    c.done.clear()
     for e in move events {
         match move e {
             .Deliver { from: _, to, bytes } => {
@@ -93,14 +94,21 @@ priv fn udp_loop(w: Wire, udp: std.os.Fd, slots: Vec<Slot>, q: Queues, stats: St
         let got = try { let _ = std.sys.Net.recv_from(udp, mut buf, 65_536u64)?; true } catch { std.sys.IoError { .. } => false }
         if !got { continue }
         if frame_read(buf.view_of()) is .Some(f) {
-            w.core.with { mut c => on_frame(mut c, Rt.now() / 1_000_000u64, f); flush(w, mut c, udp, slots, q, stats, limits) }
+            w.core.with { mut c => grid_frame(mut c, Rt.now() / 1_000_000u64, f); flush(w, mut c, udp, slots, q, stats, limits) }
         }
     }
 }
 
 priv fn tick_loop(w: Wire, udp: std.os.Fd, slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits) needs { Rt, std.sys.Net, std.tasks.Tasks } {
+    let told = (0u64, 0u64, 0u64)
+    let ticks = 0u64
     loop {
-        w.core.with { mut c => cluster_tick(mut c, Rt.now() / 1_000_000u64); flush(w, mut c, udp, slots, q, stats, limits) }
+        w.core.with { mut c => grid_tick(mut c, Rt.now() / 1_000_000u64); flush(w, mut c, udp, slots, q, stats, limits) }
+        ticks += 1u64
+        if ticks % 50u64 == 0u64 {
+            let holds = w.core.with { mut c => grid_holds(c) }
+            if holds != told { Rt.event(7u64, holds.0, holds.1); Rt.event(8u64, holds.2, 0u64); told = holds }
+        }
         try { std.tasks.sleep(std.time.millis(10))? } catch { std.tasks.Cancelled { .. } => break }
     }
 }
@@ -138,7 +146,7 @@ priv fn guest_loop(w: Wire, udp: std.os.Fd, slots: Vec<Slot>, q: Queues, stats: 
             if frames.len() > 0u64 {
                 w.core.with { mut c =>
                     let now = Rt.now() / 1_000_000u64
-                    for f in move frames { on_frame(mut c, now, move f) }
+                    for f in move frames { grid_frame(mut c, now, move f) }
                     flush(w, mut c, udp, slots, q, stats, limits)
                 }
             }
@@ -159,7 +167,7 @@ priv fn lane_loop(w: Wire, s: u64, udp: std.os.Fd, slots: Vec<Slot>, q: Queues, 
             Rt.event(3u64, node, 0u64)
             if broken {
                 broken = false
-                w.core.with { mut c => reconnected(mut c, Rt.now() / 1_000_000u64, node); flush(w, mut c, udp, slots, q, stats, limits) }
+                w.core.with { mut c => reconnected(mut c.net, Rt.now() / 1_000_000u64, node); flush(w, mut c, udp, slots, q, stats, limits) }
             }
             let good = talk(w, s, fd, move first)
             std.sys.Net.close_quiet(move fd)
@@ -213,21 +221,22 @@ priv fn room(c: Cluster, node: u64) -> u64 {
 pub fn ship(w: Wire, udp: std.os.Fd, slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, to: u64, move bytes: Vec<u8>) -> bool needs { Rt, std.sys.Net, std.tasks.Tasks } {
     let node = to >> 32u64
     loop {
-        let r = w.core.with { mut c => room(c, node) }
+        let r = w.core.with { mut c => room(c.net, node) }
         if r == 1u64 { break }
         if r == 0u64 { bump(stats.dead, 1u64); return false }
         try { std.tasks.sleep(std.time.nanos(200_000))? } catch { std.tasks.Cancelled { .. } => return false }
     }
     let now = Rt.now() / 1_000_000u64
     w.core.with { mut c =>
-        let ok = cluster_send(mut c, now, node, 0u64, to & 0xFFFF_FFFFu64, move bytes)
+        let ok = cluster_send(mut c.net, now, node, 0u64, to & 0xFFFF_FFFFu64, move bytes)
         flush(w, mut c, udp, slots, q, stats, limits)
         ok
     }
 }
 
 /// Runs a node until the process ends. `mode` 0 serves; 1 bounces a message of `size` bytes off actor 0
-/// of node `peer` `amount` times; 2 sends it `amount` small messages and waits for them to be confirmed.
+/// of node `peer` `amount` times; 2 sends it `amount` small messages and waits for them to be confirmed; 3
+/// casts `amount` messages to `size` keyed actors, wherever they live, and goes on serving.
 @export("actorlab_node")
 pub fn actorlab_node(me: u64, epoch: u64, addr: u64, seed_node: u64, seed_addr: u64, mode: u64, peer: u64, amount: u64, size: u64) {
     provide { Rt, World.Native, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
@@ -248,7 +257,7 @@ pub fn actorlab_node(me: u64, epoch: u64, addr: u64, seed_node: u64, seed_addr: 
             at.push(std.sync.Atomic.new(0u64))
             lanes.push_linear(std.sync.Channel.new(0u64))
         }
-        let w = Wire { core: std.sync.Mutex.new(move core), who: move who, at: move at, lanes: move lanes, guests: std.sync.Channel.new(0u64), seed: (seed_node, seed_addr) }
+        let w = Wire { core: std.sync.Mutex.new(grid_new(move core, 0u64, Rt.now() / 1_000_000u64)), who: move who, at: move at, lanes: move lanes, guests: std.sync.Channel.new(0u64), seed: (seed_node, seed_addr) }
         let up = try {
             let udp = std.sys.Net.socket(.V4, .Datagram)?
             defer std.sys.Net.close_quiet(move udp)
@@ -289,6 +298,23 @@ priv fn drive(w: Wire, udp: std.os.Fd, slots: Vec<Slot>, q: Queues, stats: Stats
         Rt.event(5u64, amount, start)
         let bytes: Vec<u8> = [7u8 for _ in 0u64..size]
         let _ = send(slots, q, stats, limits, 0u64, .Volley { a: me << 32u64, b: there, left: amount, bytes: move bytes })
+    } else if mode == 3u64 {
+        // Until every shard has settled after joining.
+        try { std.tasks.sleep(std.time.seconds(2))? } catch { std.tasks.Cancelled { .. } => return }
+        start = Rt.now()
+        let i = 0u64
+        while i < amount {
+            // Not faster than the links empty.
+            while waiting_now(w, peer) > 20_000u64 { try { std.tasks.sleep(std.time.millis(1))? } catch { std.tasks.Cancelled { .. } => return } }
+            let end = std.num.min(i + 64u64, amount)
+            w.core.with { mut c =>
+                let now = Rt.now() / 1_000_000u64
+                for k in i..end { cast(mut c, now, k % size, k) }
+                flush(w, mut c, udp, slots, q, stats, limits)
+            }
+            i = end
+        }
+        Rt.event(10u64, amount, Rt.now() - start)
     } else {
         for i in 0u64..amount {
             let bytes: Vec<u8> = []
@@ -303,5 +329,5 @@ priv fn drive(w: Wire, udp: std.os.Fd, slots: Vec<Slot>, q: Queues, stats: Stats
 
 priv fn waiting_for(c: Cluster, node: u64) -> u64 { if index_of(c, node) is .Some(i) { c.members[i].link.waiting.len() } else { 0u64 } }
 
-priv fn room_now(w: Wire, node: u64) -> u64 { w.core.with { mut c => room(c, node) } }
-priv fn waiting_now(w: Wire, node: u64) -> u64 { w.core.with { mut c => waiting_for(c, node) } }
+priv fn room_now(w: Wire, node: u64) -> u64 { w.core.with { mut c => room(c.net, node) } }
+priv fn waiting_now(w: Wire, node: u64) -> u64 { w.core.with { mut c => waiting_for(c.net, node) } }

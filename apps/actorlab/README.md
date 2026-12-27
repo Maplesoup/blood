@@ -53,3 +53,16 @@ repeats, reorders and splits, while nodes crash and return. `node.blood` runs th
 An address is `node << 32 | actor`. A message is delivered at most once and in order per pair of nodes; what
 a dead node had not confirmed is counted in `stats.dead`. `hosts/node.c` only uses 127.0.0.1 so far, and a
 node talks to at most 12 others at once.
+
+### Placement
+
+`grid.blood` gives keyed actors a home: key to shard by hash, shard to the live node that ranks highest. A
+new owner asks everyone before it starts, the old holder hands over the actors with their state, and each
+state is copied to the node next in line. `grid_tests.blood` checks it on the simulated network.
+
+    blood test apps/actorlab/grid_tests.blood --seeds 0:250
+    sh apps/actorlab/hosts/try_grid.sh
+
+With `quorum` 0 both sides of a split carry on, and the later state wins when they meet. With a quorum only
+a majority acts; that rests on timing (`GRACE`), not on a vote. Keyed actors run under the node's one lock,
+not on the worker pool, and their state is a counter. Real nodes run with `quorum` 0.

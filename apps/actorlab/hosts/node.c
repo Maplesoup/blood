@@ -19,6 +19,9 @@ void actorlab_event(uint64_t k,uint64_t n,uint64_t v){
   const char*w[]={"","up","down","connected to","connection ended to"};
   if(k==5){amount=n;start=v;}
   else if(k==6){printf("%.3f n%lu sent %lu, all confirmed in %.3fs: %.0f a second\n",wall(),me,n,v/1e9,n/(v/1e9));exit(0);}
+  else if(k==7) printf("%.3f n%lu holds %lu shards, %lu actors\n",wall(),me,n,v);
+  else if(k==8) printf("%.3f n%lu its actors have handled %lu\n",wall(),me,n);
+  else if(k==10) printf("%.3f n%lu cast %lu in %.3fs\n",wall(),me,n,v/1e9);
   else if(k==9){printf("n%lu could not open its port\n",me);exit(1);}
   else printf("%.3f n%lu %s n%lu\n",wall(),me,w[k],n);}
 int main(int c,char**v){setvbuf(stdout,0,_IOLBF,0);setenv("BLOOD_THREADS","64",0);signal(SIGPIPE,SIG_IGN);
