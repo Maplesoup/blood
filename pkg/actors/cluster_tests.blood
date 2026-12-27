@@ -6,7 +6,7 @@ namespace actors
 struct Flight { at: u64, to: u64, bytes: Vec<u8> }
 
 /// One message sent: from which life of whom, to which life of whom.
-struct Sent { from: u64, from_epoch: u64, to: u64, to_epoch: u64, got: u64, failed: u64 }
+struct Sent { from: u64, from_epoch: u64, to: u64, to_epoch: u64, got: u64, failed: u64, never: bool }
 
 struct World5 {
     nodes: Vec<Cluster>
@@ -66,6 +66,7 @@ fn settle_node(mut w: World5, i: u64, sky: Weather) {
             .Deliver { from, to: _, bytes } => {
                 let id = std.bytes.load_u64_le(bytes.view_of(), 0u64)
                 w.sent[id].got += 1u64
+                if w.sent[id].never { w.bad = "message $id arrived without being sent" }
                 let s = (w.sent[id].from, w.sent[id].from_epoch, w.sent[id].to, w.sent[id].to_epoch)
                 if w.sent[id].got > 1u64 { w.bad = "message $id delivered twice" }
                 if s.0 != from || s.2 != i + 1u64 || s.3 != w.epoch[i] { w.bad = "message $id reached the wrong life" }
@@ -73,9 +74,11 @@ fn settle_node(mut w: World5, i: u64, sky: Weather) {
                 if before > id { w.bad = "message $id delivered after ${before - 1u64}" }
                 let _ = w.last.insert(s, id + 1u64)
             }
-            .Failed { bytes, .. } => {
+            .Failed { bytes, never, .. } => {
                 let id = std.bytes.load_u64_le(bytes.view_of(), 0u64)
                 w.sent[id].failed += 1u64
+                w.sent[id].never = never
+                if never && w.sent[id].got > 0u64 { w.bad = "message $id arrived without being sent" }
                 if w.sent[id].failed > 1u64 { w.bad = "message $id given up twice" }
             }
             .Up { .. } | .Down { .. } => ()
@@ -111,7 +114,7 @@ fn pass(mut w: World5, ms: u64, sky: Weather, talk: bool) {
                     let bytes: Vec<u8> = []
                     bytes.push_u64_le(id)
                     if cluster_send(mut w.nodes[i], w.now, to.node, to.epoch, 0u64, move bytes) {
-                        w.sent.push(Sent { from: i + 1u64, from_epoch: w.epoch[i], to: to.node, to_epoch: to.epoch, got: 0u64, failed: 0u64 })
+                        w.sent.push(Sent { from: i + 1u64, from_epoch: w.epoch[i], to: to.node, to_epoch: to.epoch, got: 0u64, failed: 0u64, never: false })
                     }
                 }
             }

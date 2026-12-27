@@ -29,8 +29,8 @@ namespace actors
 
 pub enum Event {
     Deliver { from: u64, to: u64, bytes: Vec<u8> },
-    /// The node died or restarted before confirming this. It may or may not have arrived.
-    Failed { node: u64, to: u64, bytes: Vec<u8> },
+    /// The node died or restarted before confirming this. It may or may not have arrived, unless it `never` left.
+    Failed { node: u64, to: u64, bytes: Vec<u8>, never: bool },
     Up { node: u64, epoch: u64 },
     Down { node: u64, epoch: u64 },
 }
@@ -45,6 +45,8 @@ pub struct Link {
     waiting: std.VecDeque<Pending> = std.VecDeque.new()
     /// How many of `waiting` have been sent.
     flying: u64 = 0u64
+    /// The last number ever sent in this session, in vain or not.
+    flown: u64 = 0u64
     /// When the oldest was last sent, and how often in vain.
     sent_at: u64 = 0u64
     tries: u64 = 0u64
@@ -120,10 +122,12 @@ priv fn newer(a: Rumour, b: Rumour) -> bool {
 /// Gives back everything unconfirmed on link `i` and starts it over.
 priv fn break_link(mut c: Cluster, i: u64) {
     let node = c.members[i].is.node
+    let flown = c.members[i].link.flown
     while c.members[i].link.waiting.pop_front() is .Some(p) {
-        let Pending { to, bytes, .. } = move p
-        c.events.push(.Failed { node, to, bytes })
+        let Pending { seq, to, bytes } = move p
+        c.events.push(.Failed { node, to, bytes, never: seq > flown })
     }
+    c.members[i].link.flown = 0u64
     c.members[i].link.session += 1u64
     c.members[i].link.next = 1u64
     c.members[i].link.flying = 0u64
@@ -197,9 +201,11 @@ priv fn pump(mut c: Cluster, now: u64, i: u64) {
         let at = c.members[i].link.flying
         let session = c.members[i].link.session
         let .Some(p) = c.members[i].link.waiting.get(at) else { break }
-        let body: Body = .Data { session, seq: p.seq, to: p.to, bytes: p.bytes.clone() }
+        let seq = p.seq
+        let body: Body = .Data { session, seq, to: p.to, bytes: p.bytes.clone() }
         if at == 0u64 { c.members[i].link.sent_at = now }
         c.members[i].link.flying += 1u64
+        c.members[i].link.flown = std.num.max(c.members[i].link.flown, seq)
         post_frame(mut c, node, move body)
     }
 }

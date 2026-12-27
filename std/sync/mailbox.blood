@@ -227,6 +227,20 @@ pub fn Mailbox.claim<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox
     won
 }
 
+/// Whether [[Mailbox.stop]] ended it. A stopped mailbox is never idle.
+@inline
+pub fn Mailbox.stopped<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) -> bool { (m.tail.load(Ordering.Acquire) & BOX_STOPPED) != 0u64 }
+
+/// Waits to become the owner, for as long as others hold the mailbox: `false` when it is stopped.
+pub fn Mailbox.seize<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) -> bool {
+    loop {
+        if Mailbox.claim<T, S>(m) { return true }
+        if Mailbox.stopped<T, S>(m) { return false }
+        std.rt.spin_loop_hint()
+        std.rt.pool_yield_now()
+    }
+}
+
 /// Takes a stopped and emptied mailbox back into use, idle. Only while no thread can send to it.
 pub fn Mailbox.restart<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) {
     m.tail.store((m.head.load(Ordering.Relaxed) << BOX_SHIFT) | BOX_IDLE, Ordering.Release)

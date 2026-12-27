@@ -27,9 +27,9 @@ impl actors.Actor<Order> for Account {
         match move m {
             .Pay { amount } => s.paid += amount
             .Memo { text } => s.memo = move text
-            .Save { how, wait } => {
+            .Save { how, wait } => if how == 5u64 { out.after(wait, .Saved { bytes: 1u64 }) } else {
                 let path = if how == 1u64 { "/no/such/folder/$key" } else { "/tmp/actordemo_files/$key.txt" }
-                out.ask(.Write { path, text: "account $key was paid ${s.paid} in ${s.seen} orders\n", how }, if how == 0u64 { wait } else { 300u64 }, .NoAnswer)
+                out.ask(.Write { path, text: "account $key was paid ${s.paid} in ${s.seen} orders\n", how }, if how == 0u64 || how == 4u64 { wait } else { 300u64 }, .NoAnswer)
             }
             .Saved { bytes } => s.paid += bytes
             // Counted apart, for the demo to show: thousands are refusals, millions silence.
@@ -64,6 +64,7 @@ layer Tell: actors.Watch needs { Host } {
 priv fn write_out(job: Order) -> Order needs { std.sys.Fs, std.sys.Clock } {
     let .Write { path, text, how } = job else { return .Refused }
     if how == 2u64 { return .Saved { bytes: 100u64 / (how - 2u64) } }
+    if how == 4u64 { std.sys.Clock.sleep(std.time.millis(20)); return .Saved { bytes: 1u64 } }
     if how == 3u64 { std.sys.Clock.sleep(std.time.millis(600)) }
     try { std.sys.write_text(path, text)?; .Saved { bytes: 1u64 } } catch { _ => .Refused }
 }
@@ -150,8 +151,8 @@ priv fn paid_of(a: Account) -> u64 { a.paid }
 }
 
 /// Serves as a node. With `payments`, sends that many to `accounts` accounts once `wait` nodes are up.
-@export("demo_node") pub fn demo_node(node: u64, epoch: u64, addr: u64, seed_node: u64, seed_addr: u64, wait: u64, payments: u64, accounts: u64) {
-    provide { Host, actors.RegionSys, actors.Room.Regions, Tell, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+@export("demo_node") pub fn demo_node(node: u64, epoch: u64, addr: u64, seed_node: u64, seed_addr: u64, wait: u64, payments: u64, accounts: u64, asks: u64) {
+    provide { Host, actors.RegionSys, actors.Room.Regions, Tell, std.sys.Net.Live, std.sys.SystemFs, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         actors.Room.table(50_000u64)
         let p: actors.Pool<Account, Order> = actors.pool_new<Account, Order>(50_000u64, 2u64, actors.Limits {})
         let w = actors.wire_new(actors.NodeSpec { node, epoch, addr, seed_node, seed_addr }, actors.Room.now())
@@ -163,6 +164,7 @@ priv fn paid_of(a: Account) -> u64 { a.paid }
             defer std.sys.Net.close_quiet(move tcp)
             scope {
                 let s = fork { actors.serve(p, w, udp, tcp) }
+                let io = fork { actors.io_run(p, 16u64) { _key, job => write_out(job) } }
                 let sent = payments == 0u64
                 let told = (0u64, 0u64, 0u64)
                 while true {
@@ -173,12 +175,19 @@ priv fn paid_of(a: Account) -> u64 { a.paid }
                         let start = actors.Room.now()
                         for i in 0u64..payments { actors.tell(p, i % accounts, .Pay { amount: 1u64 }) }
                         Host.say(6u64, payments, actors.Room.now() - start)
+                        if asks > 0u64 {
+                            try { std.tasks.sleep(std.time.seconds(3))? } catch { std.tasks.Cancelled { .. } => break }
+                            // Half ask for a slow job, half to be woken: each is worth 1 when its answer comes.
+                            for i in 0u64..asks { actors.tell(p, i % accounts, .Save { how: 4u64 + i % 2u64, wait: if i % 2u64 == 0u64 { 60_000u64 } else { 4_000u64 } }) }
+                            Host.say(16u64, asks, 0u64)
+                        }
                     }
                     if actors.pool_sum(p, paid_of) is .Some(paid) {
                         let now = (actors.wire_holds(w), actors.pool_actors(p), paid)
                         if now != told { told = now; Host.say(7u64, now.0, now.1); Host.say(8u64, paid, actors.pool_handled(p)) }
                     }
                 }
+                std.tasks.Task.join_ok(move io)
                 std.tasks.Task.join_ok(move s)
             }
             true

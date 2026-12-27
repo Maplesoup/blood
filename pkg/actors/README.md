@@ -44,12 +44,15 @@ succeeds, like any message.
     BLOOD_THREADS=64 blood test pkg/actors/pool_tests.blood --seeds 0:200
     BLOOD_THREADS=64 blood test pkg/actors/ask_tests.blood --seeds 0:100
     sh apps/actordemo/hosts/build.sh && sh apps/actordemo/hosts/try_cluster.sh
+    sh apps/actordemo/hosts/try_asks.sh              # answers follow actors to a node that joins
+    KILL=1 sh apps/actordemo/hosts/bench_cluster.sh   # what a death under load costs; without KILL, speed
 
 What to know:
 
 - A message is handled at most once, unless `retry` is set and the actor crashed on it. Messages from one
   sender can change places while their actor moves.
-- A node that dies takes with it what it had not yet copied: the last few changes, and messages on their way.
+- Changed actors are copied to a second node every 5ms, one copy each however often they changed. A node that
+  dies takes with it the changes since, and the messages on their way to it. Those not yet sent go to its heir.
 - A crashed actor starts afresh, though its last copy may come back if the shard then moves.
 - `Letter.buffer` must name every heap buffer of a message or answer `.None`, which copies it.
 - Handlers do no I/O themselves: they ask for it, as above.

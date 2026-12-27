@@ -106,7 +106,11 @@ fn work_off(mut w: GridWorld, i: u64) {
                 w.shops[i].jobs.push(Job { at, shard, key, id: std.bytes.load_u64_le(body.view_of(), 0u64) })
             }
             .Close { shard } => { w.shops[i].open[shard] = false; w.shops[i].closing[shard] = true }
-            .Recopy { shard } => for (key, n) in w.shops[i].actors.entries() { if shard_of(key) == shard { changed(mut w.nodes[i], w.now, key, kept_of(n)) } }
+            .Recopy { shard } => {
+                let all: Vec<(u64, Kept)> = []
+                for (key, n) in w.shops[i].actors.entries() { if shard_of(key) == shard { all.push((key, kept_of(n))) } }
+                changed(mut w.nodes[i], w.now, move all)
+            }
         }
     }
     let jobs = std.mem.take(mut w.shops[i].jobs)
@@ -114,7 +118,7 @@ fn work_off(mut w: GridWorld, i: u64) {
         if d.at > w.now { w.shops[i].jobs.push(Job { at: d.at, shard: d.shard, key: d.key, id: d.id }); continue }
         let n = (w.shops[i].actors.get(d.key) ?? 0u64) + 1u64
         let _ = w.shops[i].actors.insert(d.key, n)
-        changed(mut w.nodes[i], w.now, d.key, kept_of(n))
+        changed(mut w.nodes[i], w.now, [(d.key, kept_of(n))])
         w.times[d.id] += 1u64
         let had = w.per_key.get(d.key) ?? 0u64
         let _ = w.per_key.insert(d.key, had + 1u64)
@@ -263,6 +267,25 @@ test "with a quorum no replaced holder ever acts again" (seed: u64) {
     let why = misplaced(w)
     assert why == "" && broken(w) == 0u64
     assert w.ghosts == 0u64 && twice(w) == 0u64
+}
+
+test "a node that dies takes no message with it that was not on its way" (seed: u64) {
+    let w = grid_world(seed, 5u64, 0u64)
+    let sky = Sky { lose: 10u64, slow: 10u64 }
+    run_for(mut w, 5000u64, sky, false)
+    let gone = 1u64 + roll5(mut w, N - 1u64)
+    for i in 0u64..10_000u64 {
+        w.times.push(0u64)
+        let body: Vec<u8> = []
+        body.push_u64_le(w.times.len() - 1u64)
+        cast(mut w.nodes[0], w.now, i % KEYS, move body)
+    }
+    w.up[gone] = false
+    run_for(mut w, 40_000u64, sky, false)
+    let missed = 0u64
+    for t in w.times { if t == 0u64 { missed += 1u64 } }
+    assert misplaced(w) == "" && broken(w) == 0u64 && twice(w) == 0u64
+    assert missed == sum_lost(w) && missed <= WINDOW
 }
 
 /// Eight blows of all kinds, then peace.

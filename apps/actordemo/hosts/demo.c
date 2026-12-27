@@ -1,7 +1,7 @@
 /* demo bench RANDOM ACCOUNTS HOPS FLYING WORKERS [REPEAT]
  * demo io ACCOUNTS IO_WORKERS [WAIT_MS]
  * demo bust ACCOUNTS ROUNDS SIZE
- * demo node ME PORT SEED_NODE SEED_PORT [WAIT_FOR PAYMENTS ACCOUNTS]
+ * demo node ME PORT SEED_NODE SEED_PORT [WAIT_FOR PAYMENTS ACCOUNTS ASKS]
  * Both need BLOOD_RT_NOCACHE=1: see pkg/actors/hosts/region.c. */
 #include <arpa/inet.h>
 #include <signal.h>
@@ -15,7 +15,7 @@ int32_t blood_last_trap_code(void); const char *blood_last_trap_msg(void);
 void demo_bench(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
 void demo_io(uint64_t,uint64_t,uint64_t);
 void demo_bust(uint64_t,uint64_t,uint64_t);
-void demo_node(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
+void demo_node(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
 static uint64_t me; static double t0;
 static double wall(void){struct timespec t;clock_gettime(CLOCK_REALTIME,&t);return (t.tv_sec%100000)+t.tv_nsec/1e9;}
 uint64_t actors_now(void){struct timespec a;clock_gettime(CLOCK_MONOTONIC,&a);return a.tv_sec*1000000000ull+a.tv_nsec;}
@@ -30,6 +30,7 @@ void demo_say(uint64_t k,uint64_t a,uint64_t b){
   else if(k==13)printf("  %lu accounts answered in %.0fms, %.0f a second\n",a,b/1e6,a/(b/1e9));
   else if(k==14)printf("  answers so far: %lu saved, %lu refused, %lu without an answer\n",a%1000000,a/1000000%1000,a/1000000000);
   else if(k==15)printf("  2,000,000 hops %s: %.0fms\n",b?"with every I/O worker stuck":"with I/O at rest",a/1e6);
+  else if(k==16)printf("%.3f n%lu asked for %lu jobs and timers\n",wall(),me,a);
   else if(k==9)printf("n%lu could not open its port\n",me);
   else printf("%.3f n%lu %s n%lu\n",wall(),me,w[k],a);}
 int main(int c,char**v){setvbuf(stdout,0,_IOLBF,0);setenv("BLOOD_THREADS","64",0);signal(SIGPIPE,SIG_IGN);
@@ -38,5 +39,5 @@ int main(int c,char**v){setvbuf(stdout,0,_IOLBF,0);setenv("BLOOD_THREADS","64",0
   else if(c>1&&!strcmp(v[1],"io")){mkdir("/tmp/actordemo_files",0755);demo_io(a[0],a[1],a[2]?a[2]:60000);}
   else if(c>1&&!strcmp(v[1],"bust")){for(int r=0;r<3;r++)demo_bust(a[0],a[1],a[2]);}
   else {me=a[0];uint64_t ip=(uint64_t)ntohl(inet_addr("127.0.0.1"))<<16;struct timespec t;clock_gettime(CLOCK_REALTIME,&t);
-    demo_node(me,t.tv_sec*1000ull+t.tv_nsec/1000000,ip|a[1],a[2],a[2]?ip|a[3]:0,a[4],a[5],a[6]);}
+    demo_node(me,t.tv_sec*1000ull+t.tv_nsec/1000000,ip|a[1],a[2],a[2]?ip|a[3]:0,a[4],a[5],a[6],a[7]);}
   if(blood_last_trap_code())printf("stopped: %s\n",blood_last_trap_msg());return 0;}

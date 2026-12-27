@@ -7,8 +7,8 @@
 /// quiet, with its actors, and when an actor has changed. States and messages are bytes to it.
 ///
 /// A shard has one holder at a time. A new owner asks every live node first; the holder closes the shard,
-/// lets its actors finish, and answers with them. Messages that come meanwhile wait. Each change of an
-/// actor is copied to the node ranked second, which is the one that takes over if the holder dies.
+/// lets its actors finish, and answers with them. Messages that come meanwhile wait. An actor that
+/// has changed is copied to the node ranked second, which is the one that takes over if the holder dies.
 ///
 /// When the network splits, both sides carry on (`quorum` 0) and the states that met again under one key
 /// are counted in `clashes`; or only a side that sees `quorum` nodes does. That choice rests on timing: a
@@ -41,8 +41,8 @@ priv const REST: u64 = 100u64
     Nope { shard: u64 },
     /// It is yours, with all its actors.
     Take { shard: u64, actors: Vec<(u64, Kept)> },
-    /// Keep this in case I die.
-    Copy { shard: u64, key: u64, state: Kept },
+    /// Keep these in case I die.
+    Copies { actors: Vec<(u64, Kept)> },
 }
 
 /// `Closing` lets its actors finish and nothing new in.
@@ -149,12 +149,30 @@ priv fn route(mut g: Grid, now: u64, key: u64, move body: Vec<u8>, hops: u64) {
     if !wire_out(mut g, now, own, .Cast { key, body, hops: hops + 1u64 }) { g.lost += 1u64 }
 }
 
-/// The actor `key`, held here, has changed: its keeper gets a copy.
-pub fn changed(mut g: Grid, now: u64, key: u64, move state: Kept) {
-    let shard = shard_of(key)
-    if g.shards[shard].hold != .Held && g.shards[shard].hold != .Closing { return }
-    let to = g.shards[shard].backup
-    if to != 0u64 { let _ = wire_out(mut g, now, to, .Copy { shard, key, state: move state }) }
+/// The bytes of copies that go in one message, and what each adds to its state.
+priv const PARCEL: u64 = 32_768u64
+priv const LABEL: u64 = 24u64
+
+/// These actors, held here, have changed: their keepers get copies, many in one message.
+pub fn changed(mut g: Grid, now: u64, move actors: Vec<(u64, Kept)>) {
+    let parcels: Vec<(u64, u64, Vec<(u64, Kept)>)> = []
+    for (key, state) in move actors {
+        let shard = shard_of(key)
+        if g.shards[shard].hold != .Held && g.shards[shard].hold != .Closing { continue }
+        let to = g.shards[shard].backup
+        if to == 0u64 { continue }
+        let at = parcels.len()
+        for i in 0u64..parcels.len() { if parcels[i].0 == to { at = i } }
+        if at == parcels.len() { parcels.push((to, 0u64, [])) }
+        parcels[at].1 += state.state.len() + LABEL
+        parcels[at].2.push((key, move state))
+        if parcels[at].1 >= PARCEL {
+            parcels[at].1 = 0u64
+            let full = std.mem.take(mut parcels[at].2)
+            let _ = wire_out(mut g, now, to, .Copies { actors: move full })
+        }
+    }
+    for (to, _, some) in move parcels { if some.len() > 0u64 { let _ = wire_out(mut g, now, to, .Copies { actors: move some }) } }
 }
 
 /// A shard told to close has gone quiet, and these were its actors.
@@ -267,9 +285,10 @@ priv fn heed(mut g: Grid, now: u64) {
                     }
                 }
                 .Deliver { from, to, bytes } => if to != GRID_AT { g.others.push(.Deliver { from, to, bytes }) } else if grid_read(bytes.view_of()) is .Some(m) { on_grid(mut g, now, from, m) }
-                .Failed { node, to, bytes } => if to != GRID_AT { g.others.push(.Failed { node, to, bytes }) } else if grid_read(bytes.view_of()) is .Some(m) {
+                .Failed { node, to, bytes, never } => if to != GRID_AT { g.others.push(.Failed { node, to, bytes, never }) } else if grid_read(bytes.view_of()) is .Some(m) {
                     match move m {
-                        .Cast { .. } => g.lost += 1u64
+                        // What never left cannot have been handled there, and goes to whoever comes next.
+                        .Cast { key, body, .. } => if never { route(mut g, now, key, move body, 0u64) } else { g.lost += 1u64 }
                         // The actors never arrived, or went down with their new holder: they are here still.
                         .Take { shard, actors } => take_in(mut g, shard, 0u64, move actors)
                         // This node gave the asker up for dead. It may still be waiting for the answer.
@@ -303,7 +322,7 @@ priv fn take_in(mut g: Grid, s: u64, from: u64, move actors: Vec<(u64, Kept)>) {
 priv fn on_grid(mut g: Grid, now: u64, from: u64, move m: GridMsg) {
     match move m {
         .Cast { key, body, hops } => route(mut g, now, key, move body, hops)
-        .Copy { shard, key, state } => if shard < SHARDS { let _ = keep_newer(mut g.shards[shard].spare, key, move state) }
+        .Copies { actors } => for (key, state) in move actors { let _ = keep_newer(mut g.shards[shard_of(key)].spare, key, move state) }
         .Take { shard, actors } => if shard < SHARDS { take_in(mut g, shard, from, move actors) }
         .Nope { shard } => if shard < SHARDS { g.shards[shard].wait.retain { w => w != from } }
         .Ask { shard } => if shard < SHARDS { remember_ask(mut g, shard, from) }

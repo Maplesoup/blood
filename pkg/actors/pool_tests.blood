@@ -59,17 +59,48 @@ fn ferry(from: Pool<Tally, Note>, to: Pool<Tally, Note>) -> u64 {
     n
 }
 
+/// Keeps the latest copy of every actor of `p`, as another node would, and answers how many came.
+fn keep_copies(p: Pool<Tally, Note>, kept: std.sync.Mutex<std.Map<u64, Kept>>, over: std.sync.Atomic<u64>) -> u64 needs { std.tasks.Tasks } {
+    let late: Vec<u64> = []
+    let n = 0u64
+    loop {
+        let last = read(over) != 0u64
+        let some = pool_changes(p, mut late)
+        n += some.len()
+        for (key, k) in move some {
+            let new = k
+            kept.with { mut m => if m.get_view(key) is .Some(old) && old.version >= new.version { () } else { let _ = m.insert(key, new.clone()) } }
+        }
+        if last && late.len() == 0u64 { return n }
+        nap(30_000u64)
+    }
+}
+
+fn kept_count(kept: std.sync.Mutex<std.Map<u64, Kept>>, key: u64) -> u64 {
+    let k: Option<Kept> = kept.with { mut m => if m.get_view(key) is .Some(x) { .Some(x.to_owned()) } else { .None } }
+    let .Some(at) = move k else { return 0u64 }
+    try { let r = bind.reader(at.state.view_of())?; let t: Tally = bind.Pack.unpack(at.state.view_of(), mut r)?; t.count } catch { _ => 0u64 }
+}
+
 test "shards move between two busy pools and nothing is lost, doubled or forgotten" (seed: u64) {
     let limits = Limits { retry: 1_000_000u64, max: 1_000_000_000u64, batch: 5u64 }
     let a: Pool<Tally, Note> = pool_new<Tally, Note>(400u64, 2u64, limits)
     let b: Pool<Tally, Note> = pool_new<Tally, Note>(400u64, 2u64, limits)
     pool_open_all(a)
+    put(a.copying, 1u64)
+    put(b.copying, 1u64)
+    let kept = std.sync.Mutex.new(std.Map.new<u64, Kept>())
+    let over = std.sync.Atomic.new(0u64)
+    let copies = 0u64
+    let moved = 0u64
     let x = (seed + 1u64) * 0x9E37_79B9u64
     let moves = 0u64
     provide { std.sys.Clock.Live, Room.Chaos(std.sync.Atomic.new((seed + 7u64) * 0xD1B5_4A33u64), 30u64), std.tasks.Tasks = std.tasks.PoolTasks } {
         scope {
             let ra = fork { pool_run(a) }
             let rb = fork { pool_run(b) }
+            let ka = fork { keep_copies(a, kept, over) }
+            let kb = fork { keep_copies(b, kept, over) }
             // 1 while the shard is in `b`; a closed one is 2 on its way there and 3 on its way back.
             let place: Vec<u64> = [0u64 for _ in 0u64..SHARDS]
             let sent = 0u64
@@ -89,13 +120,15 @@ test "shards move between two busy pools and nothing is lost, doubled or forgott
                 let s = (x >> 11u64) % SHARDS
                 if place[s] == 0u64 && sent < 3000u64 { shard_close(a, s); place[s] = 2u64 } else if place[s] == 1u64 && sent < 3000u64 { shard_close(b, s); place[s] = 3u64 }
                 for k in 0u64..SHARDS {
-                    if place[k] == 2u64 { if move shard_empty(a, k) is .Some(all) { shard_open(b, k, all); place[k] = 1u64; moves += 1u64 } }
-                    else if place[k] == 3u64 { if move shard_empty(b, k) is .Some(all) { shard_open(a, k, all); place[k] = 0u64; moves += 1u64 } }
+                    if place[k] == 2u64 { if move shard_empty(a, k) is .Some(all) { moved += all.len(); shard_open(b, k, all); shard_recopy(b, k); place[k] = 1u64; moves += 1u64 } }
+                    else if place[k] == 3u64 { if move shard_empty(b, k) is .Some(all) { moved += all.len(); shard_open(a, k, all); shard_recopy(a, k); place[k] = 0u64; moves += 1u64 } }
                 }
                 let carried = ferry(a, b) + ferry(b, a)
                 calm = if carried == 0u64 && sent >= 3000u64 && pool_quiet(a) && pool_quiet(b) { calm + 1u64 } else { 0u64 }
                 nap(20_000u64)
             }
+            bump(over, 1u64)
+            copies = std.tasks.Task.join_ok(move ka) + std.tasks.Task.join_ok(move kb)
             pool_halt(a)
             pool_halt(b)
             std.tasks.Task.join_ok(move ra)
@@ -105,10 +138,14 @@ test "shards move between two busy pools and nothing is lost, doubled or forgott
     let one = 0u64
     let two = 0u64
     let spun = 0u64
+    // The last copy of every actor is the actor as it is.
+    for i in 0u64..60u64 { for key in [1000u64 + i, 2000u64 + i] { assert kept_count(kept, key) == count_in(a, key) + count_in(b, key) } }
+    assert copies <= pool_handled(a) + pool_handled(b) + moved
     for i in 0u64..60u64 { one += count_in(a, 1000u64 + i) + count_in(b, 1000u64 + i); two += count_in(a, 2000u64 + i) + count_in(b, 2000u64 + i) }
     for i in 0u64..10u64 { spun += count_in(a, 3000u64 + i) + count_in(b, 3000u64 + i) }
     assert one == 2666u64 && two == 2666u64 && spun == 334u64
     assert moves > 50u64 && read(a.dead) + read(b.dead) == 0u64
     pool_drop(move a)
     pool_drop(move b)
+    let _ = std.sync.Mutex.into_inner(move kept)
 }

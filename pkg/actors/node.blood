@@ -131,9 +131,12 @@ priv fn udp_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Lette
 
 priv fn tick_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, udp: std.os.Fd, p: Pool<S, M>) needs { Room, Watch, std.sys.Net, std.tasks.Tasks } {
     loop {
-        w.core.with { mut c => grid_tick(mut c, Room.now() / 1_000_000u64); flush(w, mut c, udp, p) }
-        // Copies are only made while there is somebody to keep them.
-        put(p.copying, std.num.min(wire_alive(w) - 1u64, 1u64))
+        w.core.with { mut c =>
+            grid_tick(mut c, Room.now() / 1_000_000u64)
+            // Changes are only listed while there is somebody to keep copies, and before a new keeper gets all.
+            put(p.copying, std.num.min(alive_in(c) - 1u64, 1u64))
+            flush(w, mut c, udp, p)
+        }
         try { std.tasks.sleep(std.time.millis(10))? } catch { std.tasks.Cancelled { .. } => break }
     }
 }
@@ -221,7 +224,7 @@ priv fn talk(w: Wire, s: u64, fd: std.os.Fd, move first: Vec<u8>) -> bool needs 
     }
 }
 
-/// Hands what the pool has for other nodes to the core: letters, and copies of changed actors.
+/// Hands what the pool has for other nodes to the core: letters.
 priv fn away_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, udp: std.os.Fd, p: Pool<S, M>) needs { Room, Watch, std.sys.Net, std.tasks.Tasks } {
     loop {
         let batch: Vec<Mail<M>> = Vec.new()
@@ -243,19 +246,20 @@ priv fn away_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Lett
     }
 }
 
+/// How often changed actors are copied: what may be lost with this node, and how much one copy saves.
+priv const COPY_EVERY_NS: u64 = 5_000_000u64
+
+/// Copies changed actors for their keepers. While the links are behind it waits, and an actor that goes on
+/// changing still takes one copy.
 priv fn copy_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, udp: std.os.Fd, p: Pool<S, M>) needs { Room, Watch, std.sys.Net, std.tasks.Tasks } {
+    let late: Vec<u64> = []
     loop {
-        // Of several copies of one actor only the last counts.
-        let last: std.Map<u64, Kept> = std.Map.new()
-        let (key, k) = try { p.copies.recv()? } catch { std.sync.ChannelClosed { .. } => return }
-        let _ = last.insert(key, move k)
-        for _ in 0u64..4096u64 { if p.copies.try_recv() is .Ok(x) { let (key2, k2) = move x; let _ = last.insert(key2, move k2) } else { break } }
-        while jam(w) > FULL { try { std.tasks.sleep(std.time.nanos(200_000))? } catch { std.tasks.Cancelled { .. } => return } }
-        w.core.with { mut c =>
-            let now = Room.now() / 1_000_000u64
-            for (key3, k3) in move last.into_entries() { changed(mut c, now, key3, move k3) }
-            flush(w, mut c, udp, p)
-        }
+        try { std.tasks.sleep(std.time.nanos(COPY_EVERY_NS))? } catch { std.tasks.Cancelled { .. } => return }
+        // Letters alone fill a link up to `FULL`. Beyond that it is copies that pile up.
+        if jam(w) > FULL + 1024u64 { continue }
+        let some = pool_changes(p, mut late)
+        if some.len() == 0u64 { continue }
+        w.core.with { mut c => changed(mut c, Room.now() / 1_000_000u64, some); flush(w, mut c, udp, p) }
     }
 }
 
@@ -266,7 +270,8 @@ priv fn jam(w: Wire) -> u64 { w.core.with { mut c => let n = 0u64; for m in c.ne
 /// Shards held by this node.
 pub fn wire_holds(w: Wire) -> u64 { w.core.with { mut c => grid_holds(c) } }
 /// Nodes this one takes to be alive, itself included.
-pub fn wire_alive(w: Wire) -> u64 { w.core.with { mut c => let n = 1u64; for m in c.net.members { if m.is.health != .Dead { n += 1u64 } }; n } }
+pub fn wire_alive(w: Wire) -> u64 { w.core.with { mut c => alive_in(c) } }
+priv fn alive_in(c: Grid) -> u64 { let n = 1u64; for m in c.net.members { if m.is.health != .Dead { n += 1u64 } }; n }
 
 /// Runs `p` as a node of the cluster on two open sockets. It does not return.
 pub fn serve<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<S, M>, w: Wire, udp: std.os.Fd, tcp: std.os.Fd) needs { Room, Watch, std.sys.Net, std.tasks.Tasks } {
