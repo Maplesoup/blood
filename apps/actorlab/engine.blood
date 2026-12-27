@@ -136,18 +136,36 @@ pub fn bump(a: std.sync.Atomic<u64>, n: u64) { let _ = a.fetch_add(n, std.sync.O
 pub fn read(a: std.sync.Atomic<u64>) -> u64 { a.load(std.sync.Ordering.SeqCst) }
 
 
-/// Actors waiting for a turn: one lane per worker and a last one for sends from outside. `idle`
-/// counts sleeping workers nobody has promised to wake; each token on `wake` keeps one promise.
-pub struct Queues { lanes: Vec<std.sync.Mutex<std.VecDeque<u64>>>, idle: std.sync.Atomic<u64>, wake: std.sync.Channel<u64> }
+/// Actors waiting for a turn: one lane per worker, then one per spare, and a last one for sends from
+/// outside. `idle` counts sleeping workers nobody has promised to wake; each token on `wake` keeps one
+/// promise. `beats` holds each worker's turn count, odd while it runs an actor. `stuck` is how many
+/// workers the last look found in one turn for too long, and `used` how many lanes ever had a worker.
+pub struct Queues {
+    lanes: Vec<std.sync.Mutex<std.VecDeque<u64>>>
+    idle: std.sync.Atomic<u64>
+    wake: std.sync.Channel<u64>
+    beats: Vec<std.sync.Atomic<u64>>
+    stuck: std.sync.Atomic<u64>
+    used: std.sync.Atomic<u64>
+}
+/// Spare workers that may stand in for stuck ones.
+pub const SPARES: u64 = 32u64
+/// Beats sit this far apart, so two workers never write to one cache line.
+priv const BEAT_STEP: u64 = 8u64
 
 pub fn queues_new(workers: u64) -> Queues {
     let lanes = Vec.new_linear<std.sync.Mutex<std.VecDeque<u64>>>()
-    for _ in 0u64..workers + 1u64 { lanes.push_linear(std.sync.Mutex.new(std.VecDeque.new<u64>())) }
-    Queues { lanes: move lanes, idle: std.sync.Atomic.new(0u64), wake: std.sync.Channel.new(0u64) }
+    for _ in 0u64..workers + SPARES + 1u64 { lanes.push_linear(std.sync.Mutex.new(std.VecDeque.new<u64>())) }
+    let beats: Vec<std.sync.Atomic<u64>> = Vec.new()
+    for _ in 0u64..(workers + SPARES) * BEAT_STEP { beats.push(std.sync.Atomic.new(0u64)) }
+    Queues {
+        lanes: move lanes, idle: std.sync.Atomic.new(0u64), wake: std.sync.Channel.new(0u64)
+        beats: move beats, stuck: std.sync.Atomic.new(0u64), used: std.sync.Atomic.new(workers)
+    }
 }
 
 pub fn queues_drop(move q: Queues) {
-    let Queues { lanes, idle: _, wake } = move q
+    let Queues { lanes, wake, .. } = move q
     Vec.drain_with(move lanes) { move m => let _ = std.sync.Mutex.into_inner(move m) }
     std.sync.Channel.release<u64>(move wake)
 }
@@ -197,9 +215,11 @@ priv fn find(q: Queues, me: u64, turn: u64) -> Option<u64> {
     let out = outside(q)
     if turn % OUTSIDE_EVERY == 0u64 { if take(q, out) is .Some(x) { return .Some(x) } }
     if take(q, me) is .Some(x) { return .Some(x) }
-    for i in 0u64..out {
-        let from = if i == 0u64 { out } else { (me + i) % out }
-        if steal(q, from, me) is .Some(x) { return .Some(x) }
+    if steal(q, out, me) is .Some(x) { return .Some(x) }
+    let used = peek(q.used)
+    for i in 1u64..used + 1u64 {
+        let from = (me + i) % used
+        if from != me { if steal(q, from, me) is .Some(x) { return .Some(x) } }
     }
     .None
 }
@@ -385,11 +405,12 @@ pub fn recover(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, me: u6
     settle(stats, q, lost)
 }
 
-priv fn worker(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, me: u64, at: std.sync.Atomic<u64>, handled: std.sync.Atomic<u64>) needs { World } {
+priv fn worker(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, me: u64, at: std.sync.Atomic<u64>, handled: std.sync.Atomic<u64>, spare: bool) needs { World } {
     World.leave()
     let hold = NOBODY
     let run = 0u64
     let turn = 0u64
+    let beat = peek(q.beats[me * BEAT_STEP]) / 2u64 * 2u64
     loop {
         if hold != NOBODY && run >= HOLD_RUN {
             // Give way to whoever waits here. With nobody waiting, handing over only moves the work.
@@ -401,19 +422,27 @@ priv fn worker(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, me: u6
         if id == NOBODY {
             run = 0u64
             turn += 1u64
+            // A spare leaves once nobody is stuck. Its lane stays open to thieves, so it empties itself.
+            if spare && peek(q.stuck) == 0u64 {
+                while take(q, me) is .Some(x) { enqueue(q, outside(q), x) }
+                break
+            }
             let .Some(found) = next_actor(q, me, turn) else { break }
             id = found
         } else { hold = NOBODY; run += 1u64 }
         at.store(id + 1u64, std.sync.Ordering.Release)
+        beat += 2u64
+        put(q.beats[me * BEAT_STEP], beat + 1u64)
         if run_actor(slots, q, stats, limits, me, id, handled, mut hold) {
             // Only a test's fault gets here: a real trap ends this worker.
             recover(slots, q, stats, limits, me, id)
         }
+        put(q.beats[me * BEAT_STEP], beat)
     }
 }
 
 /// Keeps one worker alive: when an actor traps under it, recovers that actor and starts another.
-priv fn keeper(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, me: u64) needs { World, std.tasks.Tasks } {
+priv fn keeper(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, me: u64, spare: bool) needs { World, std.tasks.Tasks } {
     let at = std.sync.Atomic.new(0u64)
     let handled = std.sync.Atomic.new(0u64)
     loop {
@@ -423,7 +452,7 @@ priv fn keeper(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, me: u6
             let scope_id = std.tasks.Task.id<(), std.tasks.NoError>(probe)
             let _ = std.tasks.supervise_scope(scope_id)
             std.tasks.Task.join_ok(move probe)
-            let w = fork { worker(slots, q, stats, limits, me, at, handled) }
+            let w = fork { worker(slots, q, stats, limits, me, at, handled, spare) }
             t = std.tasks.supervise_drain(scope_id)
             std.tasks.supervise_retire(move w)
         }
@@ -435,11 +464,49 @@ priv fn keeper(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, me: u6
     bump(stats.handled, read(handled))
 }
 
-/// Runs until no message is left anywhere. `q` has one lane for each of `workers`.
+/// Whether any actor waits for a turn.
+priv fn work_waits(q: Queues) -> bool {
+    for i in 0u64..q.lanes.len() {
+        let n = q.lanes[i].with { mut d => d.len() }
+        if n > 0u64 { return true }
+    }
+    false
+}
+
+/// How often the runner looks for stuck workers, and how many looks one turn may last.
+priv const LOOK_EVERY_NS: u64 = 1_000_000u64
+priv const STUCK_LOOKS: u64 = 2u64
+
+/// Runs until no message is left anywhere. `q` was made for `workers`. While actors wait and workers
+/// are stuck in long handlers, spares take their place and the operating system shares out the cores.
+/// That needs `BLOOD_THREADS` above `workers`: a spare beyond the pool's width waits for a thread.
 pub fn run_all(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, workers: u64) needs { World, std.tasks.Tasks } {
     scope {
         let ks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
-        for me in 0u64..workers { ks.push(fork { keeper(slots, q, stats, limits, me) }) }
+        for me in 0u64..workers { ks.push(fork { keeper(slots, q, stats, limits, me, false) }) }
+        let last: Vec<u64> = [0u64 for _ in 0u64..workers + SPARES]
+        let looks: Vec<u64> = [0u64 for _ in 0u64..workers + SPARES]
+        // Which task last served each open lane.
+        let task: Vec<u64> = [i for i in 0u64..workers]
+        while read(stats.pending) != 0u64 {
+            try { std.tasks.sleep(std.time.nanos(LOOK_EVERY_NS))? } catch { std.tasks.Cancelled { .. } => break }
+            let stuck = 0u64
+            let live = 0u64
+            let free = task.len()
+            for i in 0u64..task.len() {
+                let b = peek(q.beats[i * BEAT_STEP])
+                looks[i] = if b % 2u64 == 1u64 && b == last[i] { looks[i] + 1u64 } else { 0u64 }
+                last[i] = b
+                if looks[i] >= STUCK_LOOKS { stuck += 1u64 }
+                if std.tasks.Task.is_finished(ks[task[i]]) { free = i } else { live += 1u64 }
+            }
+            put(q.stuck, stuck)
+            if stuck > 0u64 && live - stuck < workers && free < workers + SPARES && work_waits(q) {
+                // The lane of a spare that has left, or else a new one.
+                ks.push(fork { keeper(slots, q, stats, limits, free, true) })
+                if free == task.len() { task.push(ks.len() - 1u64); put(q.used, free + 1u64) } else { task[free] = ks.len() - 1u64 }
+            }
+        }
         for k in move ks { std.tasks.Task.join_ok(move k) }
     }
 }

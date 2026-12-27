@@ -16,7 +16,7 @@ From the repository root:
     elixir apps/actorlab/beam/bench.exs
 
 `BLOOD_RT_NOCACHE=1` is required: Blood's free lists would pass one actor's block to another unseen.
-Set `BLOOD_THREADS` above the number of actors that may hog a worker at once.
+`BLOOD_THREADS` bounds how many workers and spares can run at once.
 Run the tests without `BLOOD_RT_NOCACHE`: the VM tests refuse to start with it set.
 
 A worker runs an actor it just woke itself (up to 64 in a row) instead of queueing it for any worker.
@@ -32,3 +32,9 @@ Number crunching and C calls (`crunch.blood`, `hosts/crunch.c`, `beam/crunch.exs
 Pony (`pony/`): compile `hosts/natives.c` and `pony/rss.c` into `/tmp/ponylib/libactorlab_natives.a`, then
 `ponyc -o /tmp -b ponybench pony` and `/tmp/ponybench WORKLOAD ARGS`: `idle N`, `token|hop|hop8 ACTORS HOPS
 IN_FLIGHT`, `data ACTORS HOPS BYTES`, `hog COUNT`, `crunch`. Probes are stamped with when they were due.
+
+Mailboxes are `std.sync.Mailbox` (`std/sync/mailbox.blood`): four messages inline, the rest in a locked
+spill queue. When workers sit in one turn for 2 ms while others wait, `run_all` starts spare workers in
+their place, up to 32, and the operating system shares out the cores. That needs a wide pool: the host
+sets `BLOOD_THREADS=64` unless told otherwise. `hosts/build.sh` deletes old output first, so a refused
+build can never be measured by mistake.

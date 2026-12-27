@@ -15,7 +15,7 @@ fn storm(seed: u64, splits: u64, limits: Limits) -> Seen {
         for _ in 0u64..splits { let _ = send(slots, q, stats, limits, roll(rng, 3u64), .Split { a: 3u64, b: 4u64, n: 1u64, trap: false }) }
         while true {
             // Gather both lanes, then rotate a random way, so any ready actor can be next.
-            while true { if take(q, 1u64) is .Some(x) { enqueue(q, 0u64, x) } else { break } }
+            while true { if take(q, outside(q)) is .Some(x) { enqueue(q, 0u64, x) } else { break } }
             let skip = roll(rng, 5u64)
             for _ in 0u64..skip { if take(q, 0u64) is .Some(x) { enqueue(q, 0u64, x) } }
             if take(q, 0u64) is .Some(id) {
@@ -83,6 +83,29 @@ test "four workers lose nothing while crashing, stealing and sleeping" (seed: u6
     }
     assert a == 400u64 && b == 400u64
     assert read(stats.pending) == 0u64 && read(stats.dead) == 0u64 && read(stats.handled) == 1200u64
+    queues_drop(move q)
+    drop_slots(move slots)
+}
+
+/// Both workers sink into long handlers while small messages wait behind them; crashes go on too.
+test "spares keep small actors moving while every worker is stuck" (seed: u64) {
+    let slots = make_slots(12u64)
+    let q = queues_new(2u64)
+    let stats = stats_new()
+    let limits = Limits { retry: 1_000_000u64, max: 1_000_000_000u64, window: 1u64, batch: 4u64, cap: 0u64 }
+    let faults = std.sync.Atomic.new((seed + 7u64) * 0xD1B5_4A33u64)
+    bump(stats.pending, 1u64)
+    provide { World.Chaos(move faults, 6u64), std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let r = fork { run_all(slots, q, stats, limits, 2u64) }
+            for i in 0u64..4u64 { let _ = send(slots, q, stats, limits, 6u64 + i, .Hog { iters: 8_000_000u64 }) }
+            for i in 0u64..60u64 { let _ = send(slots, q, stats, limits, i % 6u64, .Split { a: 10u64, b: 11u64, n: 1u64, trap: false }) }
+            settle(stats, q, 1u64)
+            std.tasks.Task.join_ok(move r)
+        }
+    }
+    assert count_of(slots[10].mail) == 60u64 && count_of(slots[11].mail) == 60u64
+    assert read(stats.handled) == 184u64 && read(stats.pending) == 0u64
     queues_drop(move q)
     drop_slots(move slots)
 }
