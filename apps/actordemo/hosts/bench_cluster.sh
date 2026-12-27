@@ -1,13 +1,13 @@
 #!/bin/sh
 # How fast NODES nodes on this machine get through PAY payments sent at one of them.
 #   sh bench_cluster.sh [NODES] [PAY] [ACCOUNTS]
-# KILL=1 kills the last node half a second after the last was sent, with most still to handle, and counts what its death cost.
+# KILL=1 kills the last node half a second after the first payments land, and counts what its death cost.
 export BLOOD_RT_NOCACHE=1; N="${DEMO:-/tmp/actordemo} node"; L=/tmp/actordemo_bench; mkdir -p $L; rm -f $L/*
 NODES=${1:-3}; PAY=${2:-2000000}; ACC=${3:-10000}; PIDS=""
 i=2; while [ $i -le $NODES ]; do $N $i $((7300+i)) 1 7301 > $L/n$i 2>&1 & PIDS="$PIDS $!"; i=$((i+1)); done
 $N 1 7301 0 0 $NODES $PAY $ACC > $L/n1 2>&1 & PIDS="$PIDS $!"
 if [ -n "$KILL" ]; then
-  while ! grep -qs sent $L/n1; do sleep 0.05; done; V=$(echo $PIDS | cut -d' ' -f$((NODES-1))); sleep 0.5; kill -9 $V; sleep 12; T=0
+  while ! grep -qE "paid [1-9]" $L/n1; do sleep 0.05; done; V=$(echo $PIDS | cut -d' ' -f$((NODES-1))); sleep 0.5; kill -9 $V; sleep 12; T=0
   i=1; while [ $i -lt $NODES ]; do V=$(sed -n 's/.*paid \([0-9]*\).*/\1/p' $L/n$i | tail -1); T=$((T+${V:-0})); i=$((i+1)); done
   echo "$NODES nodes, one killed: $((PAY-T)) of $PAY lost"; kill -9 $PIDS 2>/dev/null; exit
 fi

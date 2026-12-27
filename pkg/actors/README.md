@@ -53,6 +53,8 @@ What to know:
   sender can change places while their actor moves.
 - Changed actors are copied to a second node every 5ms, one copy each however often they changed. A node that
   dies takes with it the changes since, and the messages on their way to it. Those not yet sent go to its heir.
+- Messages between nodes that are ready at the same moment share a frame, and none waits for company.
+  `NodeSpec.window` (1,024) is how many may be on their way to one node: more for a longer way, fewer to lose less.
 - A crashed actor starts afresh, though its last copy may come back if the shard then moves.
 - `Letter.buffer` must name every heap buffer of a message or answer `.None`, which copies it.
 - Handlers do no I/O themselves: they ask for it, as above.

@@ -48,7 +48,7 @@ fn world_new(seed: u64) -> World5 {
 
 /// Carries out what node `i` asked for: its frames take off, its events are booked.
 fn settle_node(mut w: World5, i: u64, sky: Weather) {
-    let out = std.mem.take(mut w.nodes[i].out)
+    let out = sail(mut w.nodes[i], w.now)
     for (node, f) in move out {
         let to = node - 1u64
         if to >= N { continue }

@@ -25,8 +25,9 @@ pub struct Wire {
 }
 
 /// `epoch` must grow with every start of the same node, as the time does. `addr` is `ipv4 << 16 | port`.
-/// `quorum` 0 lets both sides of a split carry on. `schema` names the types: only like joins like.
-@derive(Copy) pub struct NodeSpec { node: u64, epoch: u64, addr: u64, seed_node: u64 = 0u64, seed_addr: u64 = 0u64, quorum: u64 = 0u64, schema: u64 = 1u64 }
+/// `quorum` 0 lets both sides of a split carry on. `schema` names the types: only like joins like. `window` is how
+/// many messages may be on their way to one node: a longer way needs more, and a death can cost as many.
+@derive(Copy) pub struct NodeSpec { node: u64, epoch: u64, addr: u64, seed_node: u64 = 0u64, seed_addr: u64 = 0u64, quorum: u64 = 0u64, schema: u64 = 1u64, window: u64 = WINDOW }
 
 /// What a node tells of itself.
 pub shareable service Watch { fn note(what: Notice) }
@@ -35,6 +36,7 @@ pub layer Watch.Off: Watch { fn note(_what: Notice) {} }
 
 pub fn wire_new(spec: NodeSpec, now: u64) -> Wire {
     let core = cluster_new(spec.node, spec.epoch, spec.addr, spec.schema, spec.epoch + spec.node)
+    core.window = spec.window
     if spec.seed_node != 0u64 { greet(mut core, spec.seed_node) }
     let lanes = Vec.new_linear<std.sync.Channel<Vec<u8>>>()
     for _ in 0u64..PEERS { lanes.push_linear(std.sync.Channel.new(0u64)) }
@@ -61,7 +63,7 @@ priv fn lane_of(w: Wire, node: u64, addr: u64) -> Option<u64> {
 
 /// Carries out what the core asked for, under its lock so that no two threads swap frames around.
 priv fn flush<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, mut c: Grid, udp: std.os.Fd, p: Pool<S, M>) needs { Room, Watch, std.sys.Net } {
-    let out = std.mem.take(mut c.net.out)
+    let out = sail(mut c.net, Room.now() / 1_000_000u64)
     let n = out.len()
     // Of the confirmations to one node only the last says anything.
     let last: Vec<(u64, u64)> = []

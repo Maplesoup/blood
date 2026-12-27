@@ -18,7 +18,8 @@ namespace actors
     Ack { seq: u64 },
     /// Please ping `target` and pass its answer on.
     PingFor { seq: u64, target: u64 },
-    Data { session: u64, seq: u64, to: u64, bytes: Vec<u8> },
+    /// Messages numbered from `seq` on, each with the address it is for.
+    Data { session: u64, seq: u64, some: Vec<(u64, Vec<u8>)> },
     /// Every message of `session` up to `upto` has arrived.
     Got { session: u64, upto: u64 },
 }
@@ -66,6 +67,8 @@ priv struct Relay { seq: u64, node: u64, for_seq: u64, at: u64 }
 pub struct Cluster {
     me: Rumour
     schema: u64
+    /// More lets a slow link carry more, and a node that dies take more with it.
+    window: u64 = WINDOW
     members: Vec<Member> = []
     out: Vec<(u64, Frame)> = []
     events: Vec<Event> = []
@@ -88,8 +91,10 @@ pub const PING_WAIT: u64 = 70u64
 /// How long a suspect has to deny its death.
 pub const SUSPECT_FOR: u64 = 1000u64
 pub const RESEND_AFTER: u64 = 150u64
-/// Messages in flight on one link, and waiting on it in all.
-pub const WINDOW: u64 = 512u64
+/// Messages in flight on one link unless told otherwise, and waiting on it in all.
+pub const WINDOW: u64 = 1024u64
+/// How far ahead of its turn a message may arrive.
+priv const EARLY: u64 = 65_536u64
 pub const LINK_MAX: u64 = 65_536u64
 priv const NEWS: u64 = 6u64
 /// How often each piece of news is passed on.
@@ -194,19 +199,38 @@ priv const GREET_EVERY: u64 = 300u64
 /// Joins through `node`: the next tick greets it, and later ones go on until something is heard of it.
 pub fn greet(mut c: Cluster, node: u64) { c.seeds.push(node) }
 
+/// Messages and bytes that travel in one frame.
+const BUNDLE: u64 = 128u64
+priv const BUNDLE_BYTES: u64 = 32_768u64
+
+/// The frames to send now, by node. Messages wait for this, so that those of one moment share a frame.
+pub fn sail(mut c: Cluster, now: u64) -> Vec<(u64, Frame)> {
+    for i in 0u64..c.members.len() { pump(mut c, now, i) }
+    std.mem.take(mut c.out)
+}
+
 /// Sends what the window lets fly on link `i`.
 priv fn pump(mut c: Cluster, now: u64, i: u64) {
     let node = c.members[i].is.node
-    while c.members[i].link.flying < std.num.min(c.members[i].link.waiting.len(), WINDOW) {
+    while c.members[i].link.flying < std.num.min(c.members[i].link.waiting.len(), c.window) {
         let at = c.members[i].link.flying
         let session = c.members[i].link.session
-        let .Some(p) = c.members[i].link.waiting.get(at) else { break }
-        let seq = p.seq
-        let body: Body = .Data { session, seq, to: p.to, bytes: p.bytes.clone() }
+        let end = std.num.min(std.num.min(c.members[i].link.waiting.len(), c.window), at + BUNDLE)
+        let seq = 0u64
+        let size = 0u64
+        let some: Vec<(u64, Vec<u8>)> = []
+        for k in at..end {
+            let .Some(p) = c.members[i].link.waiting.get(k) else { break }
+            if k == at { seq = p.seq } else if size + p.bytes.len() > BUNDLE_BYTES { break }
+            size += p.bytes.len()
+            some.push((p.to, p.bytes.clone()))
+        }
+        let n = some.len()
+        if n == 0u64 { break }
         if at == 0u64 { c.members[i].link.sent_at = now }
-        c.members[i].link.flying += 1u64
-        c.members[i].link.flown = std.num.max(c.members[i].link.flown, seq)
-        post_frame(mut c, node, move body)
+        c.members[i].link.flying += n
+        c.members[i].link.flown = std.num.max(c.members[i].link.flown, seq + n - 1u64)
+        post_frame(mut c, node, .Data { session, seq, some })
     }
 }
 
@@ -219,13 +243,30 @@ pub fn cluster_send(mut c: Cluster, now: u64, node: u64, epoch: u64, to: u64, mo
     let seq = c.members[i].link.next
     c.members[i].link.next += 1u64
     c.members[i].link.waiting.push_back(Pending { seq, to, bytes: move bytes })
-    pump(mut c, now, i)
     true
 }
 
 /// The connection to `node` is new: whatever flew on the last one may be gone.
 pub fn reconnected(mut c: Cluster, now: u64, node: u64) {
-    if index_of(c, node) is .Some(i) { c.members[i].link.flying = 0u64; pump(mut c, now, i) }
+    if index_of(c, node) is .Some(i) { c.members[i].link.flying = 0u64 }
+}
+
+/// Takes in message `seq` of the session under way with member `i`, passing on what is now in turn.
+priv fn take_one(mut c: Cluster, i: u64, seq: u64, to: u64, move bytes: Vec<u8>) {
+    let node = c.members[i].is.node
+    if seq == c.members[i].link.in_next {
+        c.members[i].link.in_next += 1u64
+        c.events.push(.Deliver { from: node, to, bytes })
+        while c.members[i].link.early.len() > 0u64 {
+            let want = c.members[i].link.in_next
+            let .Some(p) = c.members[i].link.early.remove(want) else { break }
+            let Pending { to: to2, bytes: bytes2, .. } = move p
+            c.members[i].link.in_next += 1u64
+            c.events.push(.Deliver { from: node, to: to2, bytes: bytes2 })
+        }
+    } else if seq > c.members[i].link.in_next && seq < c.members[i].link.in_next + EARLY {
+        let _ = c.members[i].link.early.insert(seq, Pending { seq, to, bytes })
+    }
 }
 
 pub fn on_frame(mut c: Cluster, now: u64, move f: Frame) {
@@ -256,7 +297,7 @@ pub fn on_frame(mut c: Cluster, now: u64, move f: Frame) {
                 }
             }
         }
-        .Data { session, seq, to, bytes } => {
+        .Data { session, seq: first, some } => {
             // A node held dead must first deny it, or it could be heard after its messages were given up.
             if c.members[i].is.health == .Dead { post_frame(mut c, node, .Ack { seq: 0u64 }); return }
             let l = (c.members[i].link.in_epoch, c.members[i].link.in_session)
@@ -267,19 +308,8 @@ pub fn on_frame(mut c: Cluster, now: u64, move f: Frame) {
                 c.members[i].link.in_next = 1u64
                 c.members[i].link.early.clear()
             }
-            if seq == c.members[i].link.in_next {
-                c.members[i].link.in_next += 1u64
-                c.events.push(.Deliver { from: node, to, bytes })
-                while c.members[i].link.early.len() > 0u64 {
-                    let want = c.members[i].link.in_next
-                    let .Some(p) = c.members[i].link.early.remove(want) else { break }
-                    let Pending { to: to2, bytes: bytes2, .. } = move p
-                    c.members[i].link.in_next += 1u64
-                    c.events.push(.Deliver { from: node, to: to2, bytes: bytes2 })
-                }
-            } else if seq > c.members[i].link.in_next && seq < c.members[i].link.in_next + WINDOW * 2u64 {
-                let _ = c.members[i].link.early.insert(seq, Pending { seq, to, bytes })
-            }
+            let seq = first
+            for (to, bytes) in move some { take_one(mut c, i, seq, to, move bytes); seq += 1u64 }
             let upto = c.members[i].link.in_next - 1u64
             post_frame(mut c, node, .Got { session, upto })
         }
@@ -292,7 +322,6 @@ pub fn on_frame(mut c: Cluster, now: u64, move f: Frame) {
                 moved = true
             }
             if moved { c.members[i].link.tries = 0u64; c.members[i].link.sent_at = now }
-            pump(mut c, now, i)
         }
     }
 }
@@ -360,7 +389,6 @@ pub fn cluster_tick(mut c: Cluster, now: u64) {
         if l.0 > 0u64 && now - l.1 >= RESEND_AFTER * std.num.min(l.2 + 1u64, 8u64) {
             c.members[i].link.tries = l.2 + 1u64
             c.members[i].link.flying = 0u64
-            pump(mut c, now, i)
         }
     }
     c.relays.retain { r => now - r.at < PROBE_EVERY * 2u64 }

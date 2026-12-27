@@ -79,7 +79,7 @@ fn grid_world(seed: u64, start: u64, quorum: u64) -> GridWorld {
 }
 
 fn carry(mut w: GridWorld, i: u64, sky: Sky) {
-    let out = std.mem.take(mut w.nodes[i].net.out)
+    let out = sail(mut w.nodes[i].net, w.now)
     for (node, f) in move out {
         let to = node - 1u64
         if to >= N || w.side[i] != w.side[to] || roll5(mut w, 1000u64) < sky.lose { continue }
