@@ -11,6 +11,16 @@ defmodule W do
       {:data, k, d} -> send(next, {:data, k - 1, d}); ring(main, next, count + 1)
     end
   end
+  # A 59-bit generator, so no step needs a bignum.
+  def hop(main, all, n, c) do
+    import Bitwise
+    receive do
+      {:hop, 0, _} -> send(main, :done); hop(main, all, n, c + 1)
+      {:hop, k, x} ->
+        x = bxor(x, (x &&& 0x3FFFFFFFFFFF) <<< 13); x = bxor(x, x >>> 7); x = bxor(x, (x &&& 0x3FFFFFFFFFF) <<< 17)
+        send(elem(all, rem(x >>> 11, n)), {:hop, k - 1, x}); hop(main, all, n, c + 1)
+    end
+  end
   def mkring(n) do
     me = self()
     ps = for _ <- 1..n, do: spawn(fn -> ring(me, nil, 0) end)
@@ -48,6 +58,13 @@ for {hops, toks} <- [{1_000_000, 1}, {1_000_000, 100}, {4_000_000, 1000}], _ <- 
   ps = W.mkring(1000); step = div(1000, toks)
   {t, _} = W.ms(fn -> for i <- 0..(toks - 1), do: send(Enum.at(ps, i * step), {:token, div(hops, toks) - 1}); W.wait(toks) end)
   IO.puts("ring hops=#{hops} tokens=#{toks}: #{Float.round(t * 1000 / hops, 3)} us/hop"); Enum.each(ps, &Process.exit(&1, :kill))
+end
+for {hops, toks} <- [{1_000_000, 1}, {4_000_000, 100}, {4_000_000, 1000}], _ <- 1..3 do
+  me = self(); n = 1000
+  ps = for _ <- 1..n, do: spawn(fn -> receive do {:all, t} -> W.hop(me, t, n, 0) end end)
+  t = List.to_tuple(ps); Enum.each(ps, &send(&1, {:all, t}))
+  {t, _} = W.ms(fn -> for i <- 0..(toks - 1), do: send(elem(t, rem(i, n)), {:hop, div(hops, toks) - 1, (i + 1) * 0x9E3779B9}); W.wait(toks) end)
+  IO.puts("random hops=#{hops} in flight=#{toks}: #{Float.round(t * 1000 / hops, 3)} us/hop"); Enum.each(ps, &Process.exit(&1, :kill))
 end
 for {name, d, hops} <- [{"16B binary", :binary.copy(<<7>>, 16), 100_000}, {"1MB binary", :binary.copy(<<7>>, 1_048_576), 100_000}, {"list of 65536 ints (1MB)", Enum.to_list(1..65536), 2_000}], _ <- 1..3 do
   ps = W.mkring(100)

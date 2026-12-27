@@ -11,12 +11,23 @@ priv fn spin(n: u64) -> u64 {
     x
 }
 
+priv fn spin_once(x0: u64) -> u64 {
+    let x = x0 ^ (x0 << 13u64)
+    x = x ^ (x >> 7u64)
+    x ^ (x << 17u64)
+}
+
 pub fn handle(id: u64, n: u64, mut st: State, move msg: Msg, mut out: Outbox) needs { World } {
     match move msg {
         .Add { n: k } => st.count += k
         .Token { left } => {
             st.count += 1u64
             if left > 0u64 { out.push(Mail { to: (id + 1u64) % n, msg: .Token { left: left - 1u64 } }) }
+        }
+        .Hop { left, x } => {
+            st.count += 1u64
+            let y = spin_once(x)
+            if left > 0u64 { out.push(Mail { to: (y >> 11u64) % n, msg: .Hop { left: left - 1u64, x: y } }) }
         }
         .Data { left, bytes } => {
             st.count += bytes.len()

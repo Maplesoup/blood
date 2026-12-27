@@ -20,5 +20,7 @@ Set `BLOOD_THREADS` above the number of actors that may hog a worker at once.
 Run the tests without `BLOOD_RT_NOCACHE`: the VM tests refuse to start with it set.
 
 A worker runs an actor it just woke itself (up to 64 in a row) instead of queueing it for any worker.
-Work spread over about 100 busy actors still contends on the one shared ready queue; per-worker
-queues with stealing are the next step.
+Every other ready actor goes on its worker's own lane; idle workers steal up to half of another's, and
+sends from outside use a lane of their own. `enqueue` and `next_actor` hold the wake-up rule: raise
+`idle`, look once more, then sleep. Bench kind 7 sends to random actors, a fairer test than the ring,
+where messages bunch up on neighbours.

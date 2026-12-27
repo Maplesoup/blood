@@ -6,6 +6,7 @@ namespace actorlab
 pub enum Msg {
     Add { n: u64 },
     Token { left: u64 },
+    Hop { left: u64, x: u64 },
     Data { left: u64, bytes: Vec<u8> },
     Boom { hold: u64 },
     Hog { iters: u64 },
@@ -132,9 +133,92 @@ pub fn bump(a: std.sync.Atomic<u64>, n: u64) { let _ = a.fetch_add(n, std.sync.O
 pub fn read(a: std.sync.Atomic<u64>) -> u64 { a.load(std.sync.Ordering.SeqCst) }
 
 
-/// Takes `n` messages off the count in flight, closing the ready queue at zero.
-pub fn settle(stats: Stats, ready: std.sync.Channel<u64>, n: u64) {
-    if n > 0u64 && stats.pending.fetch_sub(n, std.sync.Ordering.SeqCst) == n { std.sync.Channel.close(ready) }
+/// Actors waiting for a turn: one lane per worker and a last one for sends from outside. `idle`
+/// counts sleeping workers nobody has promised to wake; each token on `wake` keeps one promise.
+pub struct Queues { lanes: Vec<std.sync.Mutex<std.VecDeque<u64>>>, idle: std.sync.Atomic<u64>, wake: std.sync.Channel<u64> }
+
+pub fn queues_new(workers: u64) -> Queues {
+    let lanes = Vec.new_linear<std.sync.Mutex<std.VecDeque<u64>>>()
+    for _ in 0u64..workers + 1u64 { lanes.push_linear(std.sync.Mutex.new(std.VecDeque.new<u64>())) }
+    Queues { lanes: move lanes, idle: std.sync.Atomic.new(0u64), wake: std.sync.Channel.new(0u64) }
+}
+
+pub fn queues_drop(move q: Queues) {
+    let Queues { lanes, idle: _, wake } = move q
+    Vec.drain_with(move lanes) { move m => let _ = std.sync.Mutex.into_inner(move m) }
+    std.sync.Channel.release<u64>(move wake)
+}
+
+/// The lane for sends from outside.
+pub fn outside(q: Queues) -> u64 { q.lanes.len() - 1u64 }
+
+/// Takes one sleeper off `idle`: `false` when none is left to claim.
+priv fn claim_sleeper(q: Queues) -> bool {
+    loop {
+        let n = read(q.idle)
+        if n == 0u64 { break false }
+        let (_, won) = q.idle.compare_exchange(n, n - 1u64, std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst)
+        if won { break true }
+    }
+}
+
+/// Queues actor `id` on `lane` and wakes a sleeping worker. Looking at `idle` after the push, while
+/// a worker raises it before its last look at the lanes, means one of the two always sees the other.
+pub fn enqueue(q: Queues, lane: u64, id: u64) {
+    q.lanes[lane].with { mut d => d.push_back(id) }
+    if claim_sleeper(q) { let _ = q.wake.try_send(0u64) }
+}
+
+pub fn take(q: Queues, lane: u64) -> Option<u64> { q.lanes[lane].with { mut d => d.pop_front() } }
+
+/// Moves up to half of lane `from`, at most `STEAL_MAX`, to `to`, and returns the first.
+priv fn steal(q: Queues, from: u64, to: u64) -> Option<u64> {
+    let got: Vec<u64> = []
+    q.lanes[from].with { mut d =>
+        let n = std.num.min((d.len() + 1u64) / 2u64, STEAL_MAX)
+        for _ in 0u64..n { if d.pop_front() is .Some(x) { got.push(x) } }
+    }
+    if got.len() == 0u64 { return .None }
+    if got.len() > 1u64 {
+        q.lanes[to].with { mut d => for i in 1u64..got.len() { d.push_back(got[i]) } }
+        if claim_sleeper(q) { let _ = q.wake.try_send(0u64) }
+    }
+    .Some(got[0])
+}
+priv const STEAL_MAX: u64 = 64u64
+/// Every this many turns a worker looks at the outside lane before its own.
+priv const OUTSIDE_EVERY: u64 = 61u64
+
+/// Looks everywhere for an actor to run on worker `me`.
+priv fn find(q: Queues, me: u64, turn: u64) -> Option<u64> {
+    let out = outside(q)
+    if turn % OUTSIDE_EVERY == 0u64 { if take(q, out) is .Some(x) { return .Some(x) } }
+    if take(q, me) is .Some(x) { return .Some(x) }
+    for i in 0u64..out {
+        let from = if i == 0u64 { out } else { (me + i) % out }
+        if steal(q, from, me) is .Some(x) { return .Some(x) }
+    }
+    .None
+}
+
+/// The next actor for worker `me`, sleeping while there is none; `.None` once nothing is in flight.
+priv fn next_actor(q: Queues, me: u64, turn: u64) -> Option<u64> {
+    loop {
+        if find(q, me, turn) is .Some(x) { return .Some(x) }
+        bump(q.idle, 1u64)
+        if find(q, me, turn) is .Some(x) {
+            // Awake again: when another worker already claimed this one, its token wakes someone early.
+            let _ = claim_sleeper(q)
+            return .Some(x)
+        }
+        let open = try { let _ = q.wake.recv()?; true } catch { std.sync.ChannelClosed { .. } => false }
+        if !open { return .None }
+    }
+}
+
+/// Takes `n` messages off the count in flight, letting every worker finish at zero.
+pub fn settle(stats: Stats, q: Queues, n: u64) {
+    if n > 0u64 && stats.pending.fetch_sub(n, std.sync.Ordering.SeqCst) == n { std.sync.Channel.close(q.wake) }
 }
 
 /// Puts `msg` in actor `to`'s mailbox: whether it was taken, and whether the actor now needs a run.
@@ -152,17 +236,17 @@ priv fn post(slots: Vec<std.sync.Mutex<Slot>>, limits: Limits, to: u64, move msg
 }
 
 /// Queues `msg` for actor `to` from outside: `false` when it has stopped or its mailbox is full.
-pub fn send(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, stats: Stats, limits: Limits, to: u64, move msg: Msg) -> bool {
+pub fn send(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits: Limits, to: u64, move msg: Msg) -> bool {
     bump(stats.pending, 1u64)
     let (ok, wake) = post(slots, limits, to, move msg)
-    if wake { let _ = ready.try_send(to) }
-    if !ok { bump(stats.refused, 1u64); settle(stats, ready, 1u64) }
+    if wake { enqueue(q, outside(q), to) }
+    if !ok { bump(stats.refused, 1u64); settle(stats, q, 1u64) }
     ok
 }
 
 /// Next message for `id`, keeping a copy when crashes are retried. `fresh` starts a batch by taking
 /// the actor's state from its slot. With no message left the state goes back and the actor leaves
-/// the ready queue, all under one lock.
+/// its queue, all under one lock.
 priv fn next(slots: Vec<std.sync.Mutex<Slot>>, limits: Limits, id: u64, mut st: State, fresh: bool) -> Option<Msg> {
     slots[id].with { mut s =>
         if fresh { std.mem.swap(mut s.state, mut st) }
@@ -179,57 +263,57 @@ priv fn next(slots: Vec<std.sync.Mutex<Slot>>, limits: Limits, id: u64, mut st: 
 }
 
 /// Delivers one message of a commit; the first actor woken stays in `hold` for this worker.
-priv fn deliver(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, stats: Stats, limits: Limits, move m: Mail, mut hold: u64) needs { World } {
+priv fn deliver(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits: Limits, me: u64, move m: Mail, mut hold: u64) needs { World } {
     let Mail { to, msg } = move m
     World.detach(msg)
     let (ok, wake) = post(slots, limits, to, move msg)
-    if wake { if hold == NOBODY { hold = to } else { let _ = ready.try_send(to) } }
-    if !ok { bump(stats.refused, 1u64); settle(stats, ready, 1u64) }
+    if wake { if hold == NOBODY { hold = to } else { enqueue(q, me, to) } }
+    if !ok { bump(stats.refused, 1u64); settle(stats, q, 1u64) }
 }
 
 /// Publishes the first `most` messages of `out`. With `done` the handled message hands its place in
 /// the count to the first of them, so one message in and one out touches no shared counter.
-pub fn commit(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, stats: Stats, limits: Limits, move out: Outbox, most: u64, done: bool, mut hold: u64) needs { World } {
+pub fn commit(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits: Limits, me: u64, move out: Outbox, most: u64, done: bool, mut hold: u64) needs { World } {
     let k = std.num.min(out.len(), most)
     let spare = if done { 1u64 } else { 0u64 }
     if k > spare { bump(stats.pending, k - spare) }
     let Outbox { one, two, more } = move out
-    if k > 0u64 { if move one is .Some(m) { deliver(slots, ready, stats, limits, move m, mut hold) } }
-    if k > 1u64 { if move two is .Some(m) { deliver(slots, ready, stats, limits, move m, mut hold) } }
+    if k > 0u64 { if move one is .Some(m) { deliver(slots, q, stats, limits, me, move m, mut hold) } }
+    if k > 1u64 { if move two is .Some(m) { deliver(slots, q, stats, limits, me, move m, mut hold) } }
     let at = 2u64
     for m in move more {
-        if at < k { deliver(slots, ready, stats, limits, move m, mut hold) }
+        if at < k { deliver(slots, q, stats, limits, me, move m, mut hold) }
         at += 1u64
     }
-    if k == 0u64 && done { settle(stats, ready, 1u64) }
+    if k == 0u64 && done { settle(stats, q, 1u64) }
 }
 
 /// Runs up to one batch of `id`'s messages; `true` when a test's fault stopped it as a trap would.
 /// An actor it woke may be left in `hold`. No handler ever runs while one waits there.
-pub fn run_actor(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, stats: Stats, limits: Limits, id: u64, handled: std.sync.Atomic<u64>, mut hold: u64) -> bool needs { World } {
+pub fn run_actor(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits: Limits, me: u64, id: u64, handled: std.sync.Atomic<u64>, mut hold: u64) -> bool needs { World } {
     let st = State {}
     let left = limits.batch
     loop {
         if left == 0u64 {
             slots[id].with { mut s => s.keep = .None; s.attempts = 0u64; std.mem.swap(mut s.state, mut st) }
-            let _ = ready.try_send(id)
+            enqueue(q, me, id)
             break
         }
         let got = next(slots, limits, id, mut st, left == limits.batch)
         match move got {
             .None => break
             .Some(msg) => {
-                if hold != NOBODY { let _ = ready.try_send(hold); hold = NOBODY }
+                if hold != NOBODY { enqueue(q, me, hold); hold = NOBODY }
                 World.adopt(id, msg)
                 World.enter(id)
                 let out = Outbox {}
                 handle(id, slots.len(), mut st, move msg, mut out)
                 World.leave()
                 if World.fault(id, out.len()) is .Some(sent) {
-                    if limits.eager { commit(slots, ready, stats, limits, move out, sent, false, mut hold) }
+                    if limits.eager { commit(slots, q, stats, limits, me, move out, sent, false, mut hold) }
                     return true
                 }
-                commit(slots, ready, stats, limits, move out, NOBODY, true, mut hold)
+                commit(slots, q, stats, limits, me, move out, NOBODY, true, mut hold)
                 // Only this worker writes it.
                 handled.store(handled.load(std.sync.Ordering.Relaxed) + 1u64, std.sync.Ordering.Relaxed)
                 left -= 1u64
@@ -241,7 +325,7 @@ pub fn run_actor(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>,
 
 /// Puts a crashed actor back in service: its memory is dropped, its mailbox kept, its message retried
 /// or counted dead. Past the limit it stops for good and its parent starts afresh.
-pub fn recover(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, stats: Stats, limits: Limits, id: u64) needs { World } {
+pub fn recover(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits: Limits, me: u64, id: u64) needs { World } {
     World.leave()
     World.kill(id)
     bump(stats.crashes, 1u64)
@@ -267,7 +351,7 @@ pub fn recover(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, s
         s.scheduled = s.mail.len() > 0u64
         (lost, s.stopped, s.scheduled, s.parent)
     }
-    if wake { let _ = ready.try_send(id) }
+    if wake { enqueue(q, me, id) }
     if stopped {
         bump(stats.stops, 1u64)
         if parent is .Some(p) {
@@ -276,27 +360,33 @@ pub fn recover(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, s
         }
     }
     bump(stats.dead, lost)
-    settle(stats, ready, lost)
+    settle(stats, q, lost)
 }
 
-priv fn worker(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, stats: Stats, limits: Limits, at: std.sync.Atomic<u64>, handled: std.sync.Atomic<u64>) needs { World } {
+priv fn worker(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits: Limits, me: u64, at: std.sync.Atomic<u64>, handled: std.sync.Atomic<u64>) needs { World } {
     World.leave()
     let hold = NOBODY
     let run = 0u64
+    let turn = 0u64
     loop {
-        if hold != NOBODY && run >= HOLD_RUN { let _ = ready.try_send(hold); hold = NOBODY }
+        if hold != NOBODY && run >= HOLD_RUN { enqueue(q, me, hold); hold = NOBODY }
         let id = hold
         if id == NOBODY {
             run = 0u64
-            id = try { ready.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+            turn += 1u64
+            let .Some(found) = next_actor(q, me, turn) else { break }
+            id = found
         } else { hold = NOBODY; run += 1u64 }
         at.store(id + 1u64, std.sync.Ordering.Release)
-        let _ = run_actor(slots, ready, stats, limits, id, handled, mut hold)
+        if run_actor(slots, q, stats, limits, me, id, handled, mut hold) {
+            // Only a test's fault gets here: a real trap ends this worker.
+            recover(slots, q, stats, limits, me, id)
+        }
     }
 }
 
 /// Keeps one worker alive: when an actor traps under it, recovers that actor and starts another.
-priv fn keeper(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, stats: Stats, limits: Limits) needs { World, std.tasks.Tasks } {
+priv fn keeper(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits: Limits, me: u64) needs { World, std.tasks.Tasks } {
     let at = std.sync.Atomic.new(0u64)
     let handled = std.sync.Atomic.new(0u64)
     loop {
@@ -306,23 +396,23 @@ priv fn keeper(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, s
             let scope_id = std.tasks.Task.id<(), std.tasks.NoError>(probe)
             let _ = std.tasks.supervise_scope(scope_id)
             std.tasks.Task.join_ok(move probe)
-            let w = fork { worker(slots, ready, stats, limits, at, handled) }
+            let w = fork { worker(slots, q, stats, limits, me, at, handled) }
             t = std.tasks.supervise_drain(scope_id)
             std.tasks.supervise_retire(move w)
         }
         if t == 0u8 { break }
         let who = at.load(std.sync.Ordering.SeqCst)
         at.store(0u64, std.sync.Ordering.SeqCst)
-        if who > 0u64 { recover(slots, ready, stats, limits, who - 1u64) }
+        if who > 0u64 { recover(slots, q, stats, limits, me, who - 1u64) }
     }
     bump(stats.handled, read(handled))
 }
 
-/// Runs until no message is left anywhere.
-pub fn run_all(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, stats: Stats, limits: Limits, workers: u64) needs { World, std.tasks.Tasks } {
+/// Runs until no message is left anywhere. `q` has one lane for each of `workers`.
+pub fn run_all(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits: Limits, workers: u64) needs { World, std.tasks.Tasks } {
     scope {
         let ks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
-        for _ in 0u64..workers { ks.push(fork { keeper(slots, ready, stats, limits) }) }
+        for me in 0u64..workers { ks.push(fork { keeper(slots, q, stats, limits, me) }) }
         for k in move ks { std.tasks.Task.join_ok(move k) }
     }
 }
