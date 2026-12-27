@@ -218,3 +218,16 @@ pub fn Mailbox.swap_own<T: std.Portable + std.Storable, S: std.Portable>(m: Mail
     std.rt.cell_store_at<S>(at, move v)
     old
 }
+
+/// Makes the caller the owner of an idle mailbox, as a send would: `false` when it is not idle.
+pub fn Mailbox.claim<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) -> bool {
+    let t = m.tail.load(Ordering.Acquire)
+    if (t & BOX_IDLE) == 0u64 { return false }
+    let (_, won) = m.tail.compare_exchange(t, t ^ BOX_IDLE, Ordering.AcqRel, Ordering.Relaxed)
+    won
+}
+
+/// Takes a stopped and emptied mailbox back into use, idle. Only while no thread can send to it.
+pub fn Mailbox.restart<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) {
+    m.tail.store((m.head.load(Ordering.Relaxed) << BOX_SHIFT) | BOX_IDLE, Ordering.Release)
+}

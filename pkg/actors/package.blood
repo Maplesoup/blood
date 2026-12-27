@@ -1,0 +1,6 @@
+Package {
+    name: "actors"
+    version: "0.1.0"
+    src: "."
+    ffi: Ffi { symbols: ["actors_*"] }
+}

@@ -1,7 +1,7 @@
 /// A five-node cluster on a simulated network that loses, repeats, delays and reorders frames, splits in
 /// two and heals, while nodes crash and come back. The cluster code is the one real nodes run. A seed
 /// fixes everything, so a failure repeats with `--seed N`.
-namespace actorlab
+namespace actors
 
 struct Flight { at: u64, to: u64, bytes: Vec<u8> }
 

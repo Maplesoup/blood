@@ -5,7 +5,7 @@
 /// Failure detection follows SWIM: ping one member at a time, ask others to try before suspecting it,
 /// and let news ride on every frame. A link numbers its messages, so nothing is delivered twice or out
 /// of order, and whatever a dead node may have missed comes back as `Failed`.
-namespace actorlab
+namespace actors
 
 @derive(Copy, Eq, bind.Pack) pub enum Health { Alive, Suspect, Dead }
 

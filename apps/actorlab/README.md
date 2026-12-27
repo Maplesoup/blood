@@ -39,30 +39,6 @@ their place, up to 32, and the operating system shares out the cores. That needs
 sets `BLOOD_THREADS=64` unless told otherwise. `hosts/build.sh` deletes old output first, so a refused
 build can never be measured by mistake.
 
-## Clusters
 
-`cluster.blood` is one node's logic with no socket, thread or clock: SWIM-style gossip and failure
-detection, plus numbered links. `cluster_tests.blood` runs five of them on a simulated network that loses,
-repeats, reorders and splits, while nodes crash and return. `node.blood` runs the same code over UDP
-(membership) and TCP (messages, dialled on first use, closed after 30 idle seconds).
-
-    blood test apps/actorlab/cluster_tests.blood --seeds 0:2000
-    sh apps/actorlab/hosts/build.sh && sh apps/actorlab/hosts/try_cluster.sh
-    elixir --sname a --cookie x apps/actorlab/beam/dist.exs      # needs epmd running
-
-An address is `node << 32 | actor`. A message is delivered at most once and in order per pair of nodes; what
-a dead node had not confirmed is counted in `stats.dead`. `hosts/node.c` only uses 127.0.0.1 so far, and a
-node talks to at most 12 others at once.
-
-### Placement
-
-`grid.blood` gives keyed actors a home: key to shard by hash, shard to the live node that ranks highest. A
-new owner asks everyone before it starts, the old holder hands over the actors with their state, and each
-state is copied to the node next in line. `grid_tests.blood` checks it on the simulated network.
-
-    blood test apps/actorlab/grid_tests.blood --seeds 0:250
-    sh apps/actorlab/hosts/try_grid.sh
-
-With `quorum` 0 both sides of a split carry on, and the later state wins when they meet. With a quorum only
-a majority acts; that rests on timing (`GRACE`), not on a vote. Keyed actors run under the node's one lock,
-not on the worker pool, and their state is a counter. Real nodes run with `quorum` 0.
+The clustering that grew here now lives in `pkg/actors`, a library for any state and message type, with
+`apps/actordemo` as an example. This folder keeps the first engine, its benchmarks and the comparisons.
