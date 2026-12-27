@@ -25,9 +25,17 @@ pub struct Wire {
     pens: Vec<std.sync.Mutex<Pen>>
     /// Rung when a lane needs more than a quick write: to connect, to wait for room, or to start over.
     bells: Vec<std.sync.Channel<u64>>
-    guests: std.sync.Channel<std.os.Fd>
+    guests: std.sync.Channel<Visit>
+    /// Connections that others opened, and the guest reading each: its number and one, or 0 for a free chair.
+    chairs: Vec<std.sync.Mutex<Chair>>
+    sitting: Vec<std.sync.Atomic<u64>>
     seed: (u64, u64)
 }
+
+/// A connection someone else opened, with what has been read of it.
+pub struct Chair { fd: Option<std.os.Fd> = .None, buf: std.bytes.Bytes }
+/// Something for a guest to do: take a new connection, or go on reading one whose guest is held up.
+pub enum Visit { New { fd: std.os.Fd }, Relieve { chair: u64 } }
 
 /// `rest` was taken from the lane and not yet written.
 pub struct Pen { fd: Option<std.os.Fd> = .None, rest: Vec<u8> = [], broken: bool = false, used: u64 = 0u64 }
@@ -48,13 +56,15 @@ pub fn wire_new(spec: NodeSpec, now: u64) -> Wire {
     if spec.seed_node != 0u64 { greet(mut core, spec.seed_node) }
     let lanes = Vec.new_linear<std.sync.Channel<Vec<u8>>>()
     for _ in 0u64..PEERS { lanes.push_linear(std.sync.Channel.new(0u64)) }
+    let chairs = Vec.new_linear<std.sync.Mutex<Chair>>()
+    for _ in 0u64..GUESTS { chairs.push_linear(std.sync.Mutex.new(Chair { buf: std.bytes.Bytes.new() })) }
     let pens = Vec.new_linear<std.sync.Mutex<Pen>>()
     for _ in 0u64..PEERS { pens.push_linear(std.sync.Mutex.new(Pen {})) }
     let bells = Vec.new_linear<std.sync.Channel<u64>>()
     for _ in 0u64..PEERS { bells.push_linear(std.sync.Channel.new(0u64)) }
     Wire {
         core: std.sync.Mutex.new(grid_new(move core, spec.quorum, now / 1_000_000u64)), who: atomics(PEERS), at: atomics(PEERS)
-        lanes: move lanes, pens: move pens, bells: move bells, guests: std.sync.Channel.new(0u64), seed: (spec.seed_node, spec.seed_addr)
+        chairs: move chairs, sitting: atomics(GUESTS), lanes: move lanes, pens: move pens, bells: move bells, guests: std.sync.Channel.new(0u64), seed: (spec.seed_node, spec.seed_addr)
     }
 }
 
@@ -75,7 +85,10 @@ priv fn lane_of(w: Wire, node: u64, addr: u64) -> Option<u64> {
 
 /// Carries out what the core asked for, under its lock so that no two threads swap frames around. Frames for
 /// connections are only put in their lanes: the bits of the answer say which, for [[write_out]].
-priv fn flush<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, mut c: Grid, udp: std.os.Fd, p: Pool<S, M>) -> u64 needs { Room, Watch, std.sys.Net } {
+priv fn flush<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, mut c: Grid, udp: std.os.Fd, p: Pool<S, M>) -> u64 needs { Room, Watch, std.sys.Net } { let none = NOBODY; flush_here(w, mut c, udp, p, mut none, false) }
+
+/// [[flush]] that may leave one actor it wakes to its caller.
+priv fn flush_here<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, mut c: Grid, udp: std.os.Fd, p: Pool<S, M>, mut hold: u64, may_hold: bool) -> u64 needs { Room, Watch, std.sys.Net } {
     let lanes = 0u64
     let out = sail(mut c.net, Room.now() / 1_000_000u64)
     let n = out.len()
@@ -131,7 +144,7 @@ priv fn flush<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter +
             }
             .Deliver { key, body, .. } => {
                 let m: Option<M> = try { let r = bind.reader(body.view_of()[1u64..body.len()])?; .Some(bind.Pack.unpack(body.view_of()[1u64..body.len()], mut r)?) } catch { _ => .None }
-                if move m is .Some(msg) { tell(p, key, move msg) } else { bump(p.dead, 1u64) }
+                if move m is .Some(msg) { tell_here(p, key, move msg, mut hold, may_hold) } else { bump(p.dead, 1u64) }
             }
         }
     }
@@ -207,6 +220,7 @@ priv fn udp_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Lette
 }
 
 priv fn tick_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, udp: std.os.Fd, p: Pool<S, M>) needs { Room, Watch, std.sys.Net, std.tasks.Tasks } {
+    let seen: Vec<u64> = [0u64 for _ in 0u64..GUESTS]
     loop {
         let lanes = w.core.with { mut c =>
             grid_tick(mut c, Room.now() / 1_000_000u64)
@@ -215,6 +229,7 @@ priv fn tick_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Lett
             flush(w, mut c, udp, p)
         }
         write_out(w, lanes)
+        relieve(w, p, mut seen)
         try { std.tasks.sleep(std.time.millis(10))? } catch { std.tasks.Cancelled { .. } => break }
     }
 }
@@ -223,44 +238,93 @@ priv fn accept_loop(w: Wire, tcp: std.os.Fd) needs { std.sys.Net } {
     while true {
         try {
             let fd = std.sys.Net.accept(tcp)?
-            match w.guests.try_send(move fd) {
+            match w.guests.try_send(.New { fd: move fd }) {
                 .Ok(_) => ()
-                .Err(.Full { item }) | .Err(.Closed { item }) => std.sys.Net.close_quiet(move item)
+                .Err(.Full { item }) | .Err(.Closed { item }) => turn_away(move item)
             }
         } catch { std.sys.IoError { .. } => () }
     }
 }
 
-/// Serves one incoming connection after another.
-priv fn guest_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, udp: std.os.Fd, p: Pool<S, M>) needs { Room, Watch, std.sys.Net } {
+priv fn turn_away(move v: Visit) needs { std.sys.Net } { match move v { .New { fd } => std.sys.Net.close_quiet(move fd), .Relieve { .. } => () } }
+priv fn see_out(move c: Chair) needs { std.sys.Net } { let Chair { fd, .. } = move c; if move fd is .Some(f) { std.sys.Net.close_quiet(move f) } }
+
+priv const RELIEF: u64 = 0xFFFF_FFFFu64
+
+/// Reads one incoming connection after another, as guest `g`. While a worker sleeps, a guest runs the actors its
+/// messages are for itself. If one keeps it long, another guest goes on reading ([[relieve]]).
+priv fn guest_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, g: u64, udp: std.os.Fd, p: Pool<S, M>) needs { Room, Watch, std.sys.Net } {
     loop {
-        let fd = try { w.guests.recv()? } catch { std.sync.ChannelClosed { .. } => return }
-        let buf = std.bytes.Bytes.new()
-        loop {
-            let n = std.sys.Net.recv_upto(fd, mut buf, 1_048_576u64) ?? 0u64
-            if n == 0u64 { break }
-            let at = 0u64
-            let frames: Vec<Frame> = []
-            let sane = true
-            while buf.len() - at >= 4u64 {
-                let len = std.bytes.load_u32_le(buf.view_of(), at).to_u64()
-                if buf.len() - at - 4u64 < len { break }
-                if frame_read(buf.view_of()[at + 4u64..at + 4u64 + len]) is .Some(f) { frames.push(move f) } else { sane = false }
-                at += 4u64 + len
+        let v = try { w.guests.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        let at = match move v {
+            .Relieve { chair } => { set(w.sitting[chair], g + 1u64); chair }
+            .New { fd } => {
+                let new = Chair { fd: .Some(move fd), buf: std.bytes.Bytes.new() }
+                let found = NOBODY
+                for k in 0u64..GUESTS { if turned(w.sitting[k], 0u64, g + 1u64) { found = k; break } }
+                if found != NOBODY { w.chairs[found].with { mut h => std.mem.swap(mut h, mut new) } }
+                see_out(move new)
+                found
             }
-            buf.consume(at)
-            if frames.len() > 0u64 {
-                let lanes = w.core.with { mut c =>
-                    let now = Room.now() / 1_000_000u64
-                    for f in move frames { grid_frame(mut c, now, move f) }
-                    flush(w, mut c, udp, p)
-                }
-                write_out(w, lanes)
-            }
-            if !sane { break }
         }
-        std.sys.Net.close_quiet(move fd)
+        if at == NOBODY { continue }
+        while read(w.sitting[at]) == g + 1u64 {
+            let frames: Vec<Frame> = []
+            let sane = w.chairs[at].with { mut h => read_some(mut h, mut frames) }
+            if frames.len() > 0u64 { serve_some(w, g, udp, p, move frames) }
+            // Whoever reads it now will find the same end.
+            if !sane && read(w.sitting[at]) == g + 1u64 {
+                let gone = Chair { buf: std.bytes.Bytes.new() }
+                w.chairs[at].with { mut h => std.mem.swap(mut h, mut gone) }
+                see_out(move gone)
+                set(w.sitting[at], 0u64)
+            }
+        }
     }
+}
+
+/// Waits for more from a connection and takes the whole frames out of it. `false` at its end.
+priv fn read_some(mut c: Chair, mut frames: Vec<Frame>) -> bool needs { std.sys.Net } {
+    let n = if c.fd is .Some(fd) { std.sys.Net.recv_upto(fd, mut c.buf, 1_048_576u64) ?? 0u64 } else { 0u64 }
+    if n == 0u64 { return false }
+    let at = 0u64
+    let sane = true
+    while c.buf.len() - at >= 4u64 {
+        let len = std.bytes.load_u32_le(c.buf.view_of(), at).to_u64()
+        if c.buf.len() - at - 4u64 < len { break }
+        if frame_read(c.buf.view_of()[at + 4u64..at + 4u64 + len]) is .Some(f) { frames.push(move f) } else { sane = false }
+        at += 4u64 + len
+    }
+    c.buf.consume(at)
+    sane
+}
+
+/// Passes on what has come, and runs whom it is for if a worker would have to be woken for it.
+priv fn serve_some<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, g: u64, udp: std.os.Fd, p: Pool<S, M>, move frames: Vec<Frame>) needs { Room, Watch, std.sys.Net } {
+    let place = take_place(p, g)
+    let hold = NOBODY
+    let lanes = w.core.with { mut c =>
+        let now = Room.now() / 1_000_000u64
+        for f in move frames { grid_frame(mut c, now, move f) }
+        flush_here(w, mut c, udp, p, mut hold, place)
+    }
+    write_out(w, lanes)
+    if hold != NOBODY {
+        run_here(p, g, hold)
+        if peek(p.left[guest_id(p, g) * STEP]) > 0u64 { carry_out(w, udp, p, guest_id(p, g)) }
+    }
+    if place { give_place(p, g) }
+}
+
+/// Finds guests in the same turn as at the last tick, and has others go on reading for them.
+priv fn relieve<S, M>(w: Wire, p: Pool<S, M>, mut seen: Vec<u64>) needs { std.sys.Net } {
+    for k in 0u64..GUESTS {
+        let who = read(w.sitting[k])
+        if who == 0u64 || who == RELIEF { continue }
+        let beat = guest_beat(p, who - 1u64)
+        if beat % 2u64 == 1u64 && seen[who - 1u64] == beat { if turned(w.sitting[k], who, RELIEF) { match w.guests.try_send(.Relieve { chair: k }) { .Ok(_) => (), .Err(.Full { item }) | .Err(.Closed { item }) => turn_away(move item) } } }
+    }
+    for g in 0u64..GUESTS { seen[g] = guest_beat(p, g) }
 }
 
 /// Does for lane `s` what takes waiting: dials, writes what found no room, and hangs up when it has been quiet.
@@ -447,14 +511,14 @@ pub fn serve<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + 
         ts.push(fork { call_loop(w, udp, p) })
         for s in 0u64..PEERS {
             ts.push(fork { lane_loop(w, s, udp, p) })
-            ts.push(fork { guest_loop(w, udp, p) })
         }
+        for g in 0u64..GUESTS { ts.push(fork { guest_loop(w, g, udp, p) }) }
         for t in move ts { std.tasks.Task.join_ok(move t) }
     }
 }
 
 pub fn wire_drop(move w: Wire) needs { std.sys.Net } {
-    let Wire { core, lanes, pens, bells, guests, .. } = move w
+    let Wire { core, chairs, lanes, pens, bells, guests, .. } = move w
     let _ = std.sync.Mutex.into_inner(move core)
     Vec.drain_with(move lanes) { move l => std.sync.Channel.release<Vec<u8>>(move l) }
     Vec.drain_with(move pens) { move n =>
@@ -462,5 +526,6 @@ pub fn wire_drop(move w: Wire) needs { std.sys.Net } {
         if move fd is .Some(f) { std.sys.Net.close_quiet(move f) }
     }
     Vec.drain_with(move bells) { move b => std.sync.Channel.release<u64>(move b) }
-    std.sync.Channel.close_drain(move guests) { move fd => std.sys.Net.close_quiet(move fd) }
+    Vec.drain_with(move chairs) { move h => see_out(std.sync.Mutex.into_inner(move h)) }
+    std.sync.Channel.close_drain(move guests) { move v => turn_away(move v) }
 }
