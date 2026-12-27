@@ -37,19 +37,20 @@ pub const NOBODY: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
 /// How many actors a worker runs straight from its hold before it serves the shared queue.
 priv const HOLD_RUN: u64 = 64u64
 
-pub struct Slot {
-    state: State = State {}
-    mail: std.VecDeque<Msg> = std.VecDeque.new()
+/// Crash accounts, touched only by retries and crashes.
+pub struct Book {
     /// A copy of the message being handled, kept only when crashes are retried.
     keep: Option<Msg> = .None
-    scheduled: bool = false
-    stopped: bool = false
-    reset: bool = false
     attempts: u64 = 0u64
     crashes: u64 = 0u64
     since: u64 = 0u64
     parent: Option<u64> = .None
 }
+
+/// One actor. `reset` asks its worker to start its state afresh.
+pub struct Slot { mail: std.sync.Mailbox<Msg, State>, book: std.sync.Mutex<Book>, reset: std.sync.Atomic<u64> }
+
+pub fn slot_new() -> Slot { Slot { mail: std.sync.Mailbox.new<Msg, State>(State {}), book: std.sync.Mutex.new(Book {}), reset: std.sync.Atomic.new(0u64) } }
 
 pub struct Stats {
     handled: std.sync.Atomic<u64>
@@ -130,6 +131,8 @@ pub fn stats_new() -> Stats {
 }
 
 pub fn bump(a: std.sync.Atomic<u64>, n: u64) { let _ = a.fetch_add(n, std.sync.Ordering.SeqCst) }
+@inline priv fn peek(a: std.sync.Atomic<u64>) -> u64 { a.load(std.sync.Ordering.Relaxed) }
+@inline priv fn put(a: std.sync.Atomic<u64>, v: u64) { a.store(v, std.sync.Ordering.Relaxed) }
 pub fn read(a: std.sync.Atomic<u64>) -> u64 { a.load(std.sync.Ordering.SeqCst) }
 
 
@@ -222,21 +225,16 @@ pub fn settle(stats: Stats, q: Queues, n: u64) {
 }
 
 /// Puts `msg` in actor `to`'s mailbox: whether it was taken, and whether the actor now needs a run.
-priv fn post(slots: Vec<std.sync.Mutex<Slot>>, limits: Limits, to: u64, move msg: Msg) -> (bool, bool) {
-    slots[to].with { mut s =>
-        if s.stopped || (limits.cap != 0u64 && s.mail.len() >= limits.cap) {
-            (false, false)
-        } else {
-            s.mail.push_back(move msg)
-            let first = !s.scheduled
-            s.scheduled = true
-            (true, first)
-        }
+priv fn post(slots: Vec<Slot>, limits: Limits, to: u64, move msg: Msg) -> (bool, bool) {
+    match std.sync.Mailbox.send<Msg, State>(slots[to].mail, move msg, limits.cap) {
+        .Sent => (true, false)
+        .Wake => (true, true)
+        .Refused(_) => (false, false)
     }
 }
 
 /// Queues `msg` for actor `to` from outside: `false` when it has stopped or its mailbox is full.
-pub fn send(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits: Limits, to: u64, move msg: Msg) -> bool {
+pub fn send(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, to: u64, move msg: Msg) -> bool {
     bump(stats.pending, 1u64)
     let (ok, wake) = post(slots, limits, to, move msg)
     if wake { enqueue(q, outside(q), to) }
@@ -245,25 +243,63 @@ pub fn send(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits: L
 }
 
 /// Next message for `id`, keeping a copy when crashes are retried. `fresh` starts a batch by taking
-/// the actor's state from its slot. With no message left the state goes back and the actor leaves
-/// its queue, all under one lock.
-priv fn next(slots: Vec<std.sync.Mutex<Slot>>, limits: Limits, id: u64, mut st: State, fresh: bool) -> Option<Msg> {
-    slots[id].with { mut s =>
-        if fresh { std.mem.swap(mut s.state, mut st) }
-        if limits.retry > 0u64 {
-            s.keep = .None
-            if !fresh { s.attempts = 0u64 }
+/// the actor's state from its slot. With no message left the state goes back before the actor goes
+/// idle, since the next worker may start on it at once.
+priv fn next(slots: Vec<Slot>, limits: Limits, id: u64, mut st: State, fresh: bool) -> Option<Msg> {
+    if fresh { swap_state(slots[id].mail, mut st) }
+    if limits.retry > 0u64 {
+        settled(slots[id].book, !fresh)
+    }
+    if peek(slots[id].reset) != 0u64 {
+        put(slots[id].reset, 0u64)
+        st = State {}
+    }
+    loop {
+        let got = std.sync.Mailbox.take<Msg, State>(slots[id].mail)
+        if got is .Some(x) {
+            if limits.retry > 0u64 {
+                let copy = x.clone()
+                keep_copy(slots[id].book, move copy)
+            }
+            return got
         }
-        if s.reset { s.reset = false; st = State {} }
-        let m = if s.stopped { Option<Msg>.None } else { s.mail.pop_front() }
-        if limits.retry > 0u64 && m is .Some(x) { s.keep = .Some(x.clone()) }
-        if m is .None { std.mem.swap(mut s.state, mut st); s.scheduled = false }
-        m
+        swap_state(slots[id].mail, mut st)
+        if std.sync.Mailbox.idle<Msg, State>(slots[id].mail) { return .None }
+        swap_state(slots[id].mail, mut st)
+    }
+}
+
+@inline
+priv fn swap_state(mail: std.sync.Mailbox<Msg, State>, mut st: State) {
+    st = std.sync.Mailbox.swap_own<Msg, State>(mail, std.mem.replace(mut st, State {}))
+}
+
+/// Forgets the message being handled; with `done` its tries start over too.
+priv fn settled(book: std.sync.Mutex<Book>, done: bool) {
+    book.with { mut s => s.keep = .None; if done { s.attempts = 0u64 } }
+}
+
+priv fn keep_copy(book: std.sync.Mutex<Book>, move copy: Msg) { book.with { mut s => s.keep = .Some(move copy) } }
+
+pub fn set_parent(book: std.sync.Mutex<Book>, parent: u64) { book.with { mut s => s.parent = .Some(parent) } }
+
+/// What an actor has added up. Only once no worker runs.
+pub fn count_of(mail: std.sync.Mailbox<Msg, State>) -> u64 { std.sync.Mailbox.own<Msg, State, u64>(mail) { mut s => s.count } }
+
+/// Books a crash at `now`: the message to try again if any, whether the actor must stop, its parent.
+priv fn book_crash(book: std.sync.Mutex<Book>, limits: Limits, now: u64) -> (Option<Msg>, bool, Option<u64>) {
+    book.with { mut s =>
+        if s.crashes == 0u64 || now - s.since > limits.window { s.crashes = 0u64; s.since = now }
+        s.crashes += 1u64
+        s.attempts += 1u64
+        let keep = std.mem.replace(mut s.keep, Option<Msg>.None)
+        if s.attempts > limits.retry { s.attempts = 0u64; keep = .None }
+        (move keep, s.crashes > limits.max, s.parent)
     }
 }
 
 /// Delivers one message of a commit; the first actor woken stays in `hold` for this worker.
-priv fn deliver(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits: Limits, me: u64, move m: Mail, mut hold: u64) needs { World } {
+priv fn deliver(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, me: u64, move m: Mail, mut hold: u64) needs { World } {
     let Mail { to, msg } = move m
     World.detach(msg)
     let (ok, wake) = post(slots, limits, to, move msg)
@@ -273,7 +309,7 @@ priv fn deliver(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limit
 
 /// Publishes the first `most` messages of `out`. With `done` the handled message hands its place in
 /// the count to the first of them, so one message in and one out touches no shared counter.
-pub fn commit(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits: Limits, me: u64, move out: Outbox, most: u64, done: bool, mut hold: u64) needs { World } {
+pub fn commit(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, me: u64, move out: Outbox, most: u64, done: bool, mut hold: u64) needs { World } {
     let k = std.num.min(out.len(), most)
     let spare = if done { 1u64 } else { 0u64 }
     if k > spare { bump(stats.pending, k - spare) }
@@ -290,12 +326,13 @@ pub fn commit(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits:
 
 /// Runs up to one batch of `id`'s messages; `true` when a test's fault stopped it as a trap would.
 /// An actor it woke may be left in `hold`. No handler ever runs while one waits there.
-pub fn run_actor(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits: Limits, me: u64, id: u64, handled: std.sync.Atomic<u64>, mut hold: u64) -> bool needs { World } {
+pub fn run_actor(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, me: u64, id: u64, handled: std.sync.Atomic<u64>, mut hold: u64) -> bool needs { World } {
     let st = State {}
     let left = limits.batch
     loop {
         if left == 0u64 {
-            slots[id].with { mut s => s.keep = .None; s.attempts = 0u64; std.mem.swap(mut s.state, mut st) }
+            if limits.retry > 0u64 { settled(slots[id].book, true) }
+            swap_state(slots[id].mail, mut st)
             enqueue(q, me, id)
             break
         }
@@ -325,51 +362,41 @@ pub fn run_actor(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limi
 
 /// Puts a crashed actor back in service: its memory is dropped, its mailbox kept, its message retried
 /// or counted dead. Past the limit it stops for good and its parent starts afresh.
-pub fn recover(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits: Limits, me: u64, id: u64) needs { World } {
+pub fn recover(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, me: u64, id: u64) needs { World } {
     World.leave()
     World.kill(id)
     bump(stats.crashes, 1u64)
     let now = World.now()
-    let (lost, stopped, wake, parent) = slots[id].with { mut s =>
-        s.state = State {}
-        if s.crashes == 0u64 || now - s.since > limits.window { s.crashes = 0u64; s.since = now }
-        s.crashes += 1u64
-        let lost = 0u64
-        let keep = std.mem.replace(mut s.keep, Option<Msg>.None)
-        s.attempts += 1u64
-        if s.attempts <= limits.retry && keep is .Some(_) {
-            if move keep is .Some(m) { s.mail.push_front(move m) }
-        } else {
-            s.attempts = 0u64
-            lost += 1u64
-        }
-        if s.crashes > limits.max {
-            s.stopped = true
-            lost += s.mail.len()
-            s.mail.clear()
-        }
-        s.scheduled = s.mail.len() > 0u64
-        (lost, s.stopped, s.scheduled, s.parent)
+    let (again, stopped, parent) = book_crash(slots[id].book, limits, now)
+    let lost = 0u64
+    match move again {
+        .Some(m) => std.sync.Mailbox.put_back<Msg, State>(slots[id].mail, move m)
+        .None => lost = 1u64
     }
-    if wake { enqueue(q, me, id) }
     if stopped {
+        lost += std.sync.Mailbox.stop<Msg, State>(slots[id].mail)
         bump(stats.stops, 1u64)
         if parent is .Some(p) {
             bump(stats.escalations, 1u64)
-            slots[p].with { mut s => s.reset = true }
+            put(slots[p].reset, 1u64)
         }
-    }
+    } else if !std.sync.Mailbox.idle<Msg, State>(slots[id].mail) { enqueue(q, me, id) }
     bump(stats.dead, lost)
     settle(stats, q, lost)
 }
 
-priv fn worker(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits: Limits, me: u64, at: std.sync.Atomic<u64>, handled: std.sync.Atomic<u64>) needs { World } {
+priv fn worker(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, me: u64, at: std.sync.Atomic<u64>, handled: std.sync.Atomic<u64>) needs { World } {
     World.leave()
     let hold = NOBODY
     let run = 0u64
     let turn = 0u64
     loop {
-        if hold != NOBODY && run >= HOLD_RUN { enqueue(q, me, hold); hold = NOBODY }
+        if hold != NOBODY && run >= HOLD_RUN {
+            // Give way to whoever waits here. With nobody waiting, handing over only moves the work.
+            run = 0u64
+            let waiting = match take(q, me) { .Some(x) => Option<u64>.Some(x), .None => take(q, outside(q)) }
+            if waiting is .Some(x) { enqueue(q, me, hold); hold = x }
+        }
         let id = hold
         if id == NOBODY {
             run = 0u64
@@ -386,7 +413,7 @@ priv fn worker(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits
 }
 
 /// Keeps one worker alive: when an actor traps under it, recovers that actor and starts another.
-priv fn keeper(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits: Limits, me: u64) needs { World, std.tasks.Tasks } {
+priv fn keeper(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, me: u64) needs { World, std.tasks.Tasks } {
     let at = std.sync.Atomic.new(0u64)
     let handled = std.sync.Atomic.new(0u64)
     loop {
@@ -409,7 +436,7 @@ priv fn keeper(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits
 }
 
 /// Runs until no message is left anywhere. `q` has one lane for each of `workers`.
-pub fn run_all(slots: Vec<std.sync.Mutex<Slot>>, q: Queues, stats: Stats, limits: Limits, workers: u64) needs { World, std.tasks.Tasks } {
+pub fn run_all(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, workers: u64) needs { World, std.tasks.Tasks } {
     scope {
         let ks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
         for me in 0u64..workers { ks.push(fork { keeper(slots, q, stats, limits, me) }) }

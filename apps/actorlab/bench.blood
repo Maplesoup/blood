@@ -3,14 +3,18 @@
 /// 7 messages hopping to random actors.
 namespace actorlab
 
-pub fn make_slots(n: u64) -> Vec<std.sync.Mutex<Slot>> {
-    let slots = Vec.new_linear<std.sync.Mutex<Slot>>()
-    for _ in 0u64..n { slots.push_linear(std.sync.Mutex.new(Slot {})) }
+pub fn make_slots(n: u64) -> Vec<Slot> {
+    let slots = Vec.new_linear<Slot>()
+    for _ in 0u64..n { slots.push_linear(slot_new()) }
     slots
 }
 
-pub fn drop_slots(move slots: Vec<std.sync.Mutex<Slot>>) {
-    Vec.drain_with(move slots) { move m => let _ = std.sync.Mutex.into_inner(move m) }
+pub fn drop_slots(move slots: Vec<Slot>) {
+    Vec.drain_with(move slots) { move s =>
+        let Slot { mail, book, reset: _ } = move s
+        std.sync.Mailbox.release<Msg, State>(move mail)
+        let _ = std.sync.Mutex.into_inner(move book)
+    }
 }
 
 @export("actorlab_run")
@@ -24,7 +28,7 @@ pub fn actorlab_run(kind: u64, n: u64, m: u64, size: u64, workers: u64, retry: u
         Rt.mark(1u64)
         // Held until everything is queued, so an early finish cannot close the ready queue.
         bump(stats.pending, 1u64)
-        if kind == 5u64 { slots[0].with { mut s => s.parent = .Some(1u64); s.stopped = false } }
+        if kind == 5u64 { set_parent(slots[0].book, 1u64) }
         if kind == 0u64 || kind == 6u64 {
             for j in 0u64..m { for i in 0u64..n { let _ = send(slots, q, stats, limits, i, .Add { n: j + 1u64 }) } }
         } else if kind == 1u64 {

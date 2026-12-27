@@ -1,0 +1,220 @@
+/// A mailbox that many threads fill and one owner at a time empties (`Mailbox<T, S>`). A sender takes
+/// one atomic step and the owner none, until more than [[MAILBOX_RING]] messages wait: the rest go to
+/// a locked spill queue that the owner takes whole. One word holds the next place and every state
+/// bit, so going idle, stopping and spilling cannot race a send.
+namespace std.sync;
+
+/// Messages held inline. The rest spill.
+pub const MAILBOX_RING: u64 = 4u64;
+/// No owner is running and nothing waits: the send that clears it must have the owner run.
+priv const BOX_IDLE: u64 = 1u64;
+/// Every send is refused.
+priv const BOX_STOPPED: u64 = 2u64;
+/// Messages wait in `spill`, so later ones must follow them there to keep each sender's order.
+priv const BOX_SPILL: u64 = 4u64;
+/// One place; the bits below it are the states above.
+priv const BOX_ONE: u64 = 8u64;
+priv const BOX_SHIFT: u64 = 3u64;
+
+pub struct Mailbox<T, S> {
+    /// Next place to claim, and the state bits.
+    priv tail: Atomic<u64>
+    /// Places the owner has emptied.
+    priv head: Atomic<u64>
+    /// `place + 1` once the message of that place is in its cell.
+    priv p0: Atomic<u64>, priv p1: Atomic<u64>, priv p2: Atomic<u64>, priv p3: Atomic<u64>
+    /// This and the two below are `Mutex` for its shareable storage alone. Nobody takes their locks:
+    /// a place belongs to one sender, then to the owner, and the other two are always the owner's.
+    priv cells: Mutex<[Option<T>; 4]>
+    priv spill: Mutex<std.VecDeque<T>>
+    /// Taken from `spill` and older than anything in the ring. The owner's alone, like `own`.
+    priv mine: Mutex<std.VecDeque<T>>
+    priv mine_len: Atomic<u64>
+    priv own: Mutex<S>
+}
+
+/// What became of a send. `Wake` makes the sender responsible for getting the owner run.
+pub enum Posted<T> { Sent, Wake, Refused { item: T } }
+
+pub fn Mailbox.new<T: std.Portable + std.Storable, S: std.Portable>(move own: S) -> Mailbox<T, S> {
+    Mailbox<T, S> {
+        tail: Atomic.new<u64>(BOX_IDLE), head: Atomic.new<u64>(0u64)
+        p0: Atomic.new<u64>(0u64), p1: Atomic.new<u64>(0u64), p2: Atomic.new<u64>(0u64), p3: Atomic.new<u64>(0u64)
+        cells: Mutex.new<[Option<T>; 4]>([.None, .None, .None, .None])
+        spill: Mutex.new<std.VecDeque<T>>(std.VecDeque.new<T>())
+        mine: Mutex.new<std.VecDeque<T>>(std.VecDeque.new<T>()), mine_len: Atomic.new<u64>(0u64)
+        own: Mutex.new<S>(move own)
+    }
+}
+
+/// Ends the mailbox, dropping what waits. Only when no thread can still send.
+pub fn Mailbox.release<T: std.Portable + std.Storable, S: std.Portable>(move m: Mailbox<T, S>) {
+    let Mailbox { cells, spill, mine, own, .. } = move m
+    let _ = Mutex.into_inner<[Option<T>; 4]>(move cells)
+    let _ = Mutex.into_inner<std.VecDeque<T>>(move spill)
+    let _ = Mutex.into_inner<std.VecDeque<T>>(move mine)
+    let _ = Mutex.into_inner<S>(move own)
+}
+
+/// The addresses of place `i`'s ready mark and cell.
+@inline
+priv fn mailbox_place<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>, i: u64) -> (u64, u64) {
+    let k = i & (MAILBOX_RING - 1u64)
+    let mark = match k { 0u64 => atomic_addr_of(m.p0), 1u64 => atomic_addr_of(m.p1), 2u64 => atomic_addr_of(m.p2), _ => atomic_addr_of(m.p3) }
+    (mark, mutex_value_addr<[Option<T>; 4]>(m.cells) + k * std.mem.size_of<Option<T>>())
+}
+
+@inline priv fn mailbox_mine_addr<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) -> u64 { mutex_value_addr<std.VecDeque<T>>(m.mine) }
+@inline priv fn mailbox_spill_addrs<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) -> (u64, u64, u64, u64) { mutex_addrs_id<std.VecDeque<T>>(m.spill) }
+@inline priv fn mailbox_own_addr<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) -> u64 { mutex_value_addr<S>(m.own) }
+
+/// Leaves `item` for the owner. `cap` bounds how many wait, `0` for no bound.
+@inline
+pub fn Mailbox.send<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>, move item: T, cap: u64) -> Posted<T> {
+    loop {
+        let t = m.tail.load(Ordering.Acquire)
+        let h = m.head.load(Ordering.Acquire)
+        // The owner passed the place just read, so `t` is out of date.
+        if h > (t >> BOX_SHIFT) { continue }
+        let used = (t >> BOX_SHIFT) - h
+        if (t & (BOX_STOPPED | BOX_SPILL)) != 0u64 || used >= MAILBOX_RING || (cap != 0u64 && used >= cap) {
+            return mailbox_send_slow<T, S>(m, move item, cap)
+        }
+        let (_, won) = m.tail.compare_exchange(t, (t & (BOX_IDLE ^ 0xFFFF_FFFF_FFFF_FFFFu64)) + BOX_ONE, Ordering.AcqRel, Ordering.Relaxed)
+        if won {
+            let i = t >> BOX_SHIFT
+            let (mark, cell) = mailbox_place<T, S>(m, i)
+            std.rt.cell_store_at<Option<T>>(cell, .Some(move item))
+            std.rt.atomic_store_at<u64>(mark, i + 1u64, Ordering.Release)
+            return if (t & BOX_IDLE) != 0u64 { .Wake } else { .Sent }
+        }
+    }
+}
+
+/// [[Mailbox.send]] when the ring is full, spilling, bounded or stopped. A full or spilling mailbox
+/// has an owner running, so nobody needs waking.
+@cold
+priv fn mailbox_send_slow<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>, move item: T, cap: u64) -> Posted<T> {
+    // The bare lock word: only running out of memory can trap under it, which ends the process.
+    let (sa, _, va, _) = mailbox_spill_addrs<T, S>(m)
+    std.rt.mutex_lock_raw(sa)
+    let q = std.rt.cell_load_at<std.VecDeque<T>>(va)
+    // 0: retry the ring, 1: spill, 2: refuse.
+    let code = loop {
+        let t = m.tail.load(Ordering.Acquire)
+        let h = m.head.load(Ordering.Acquire)
+        if h > (t >> BOX_SHIFT) { continue }
+        let used = (t >> BOX_SHIFT) - h
+        if (t & BOX_STOPPED) != 0u64 { break 2u64 }
+        if cap != 0u64 && used + q.len() + m.mine_len.load(Ordering.Relaxed) >= cap { break 2u64 }
+        if (t & BOX_SPILL) != 0u64 { break 1u64 }
+        if used < MAILBOX_RING { break 0u64 }
+        let (_, won) = m.tail.compare_exchange(t, t | BOX_SPILL, Ordering.AcqRel, Ordering.Relaxed)
+        if won { break 1u64 }
+    }
+    if code == 1u64 {
+        q.push_back(move item)
+        std.rt.cell_store_at<std.VecDeque<T>>(va, move q)
+        std.rt.mutex_unlock_raw(sa)
+        return .Sent
+    }
+    std.rt.cell_store_at<std.VecDeque<T>>(va, move q)
+    std.rt.mutex_unlock_raw(sa)
+    if code == 2u64 { .Refused { item } } else { Mailbox.send<T, S>(m, move item, cap) }
+}
+
+/// The oldest message, for the owner alone. `.None` when none waits, which [[Mailbox.idle]] confirms.
+@inline
+pub fn Mailbox.take<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) -> Option<T> {
+    if m.mine_len.load(Ordering.Relaxed) != 0u64 { return mailbox_take_mine<T, S>(m) }
+    let h = m.head.load(Ordering.Relaxed)
+    let t = m.tail.load(Ordering.Acquire)
+    if (t >> BOX_SHIFT) == h {
+        if (t & BOX_SPILL) == 0u64 { return .None }
+        mailbox_unspill<T, S>(m)
+        return mailbox_take_mine<T, S>(m)
+    }
+    let (mark, cell) = mailbox_place<T, S>(m, h)
+    let spins = 0u64
+    // Claimed but not yet written: the sender is between two instructions, or lost its core there.
+    while std.rt.atomic_load_at<u64>(mark, Ordering.Acquire) != h + 1u64 {
+        spins += 1u64
+        if spins & 127u64 == 0u64 { std.rt.pool_yield_now() } else { std.rt.spin_loop_hint() }
+    }
+    let got = std.rt.cell_load_at<Option<T>>(cell)
+    std.rt.cell_store_at<Option<T>>(cell, .None)
+    m.head.store(h + 1u64, Ordering.Release)
+    got
+}
+
+/// Takes the whole spill queue. The ring is empty and stays so while `BOX_SPILL` is set, so what it
+/// takes is older than any message that reaches the ring after.
+@cold
+priv fn mailbox_unspill<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) {
+    let at = mailbox_mine_addr<T, S>(m)
+    let (sa, _, va, _) = mailbox_spill_addrs<T, S>(m)
+    // `mine` is empty, or the owner would not look here: its buffer goes to the senders to fill.
+    let empty = std.rt.cell_load_at<std.VecDeque<T>>(at)
+    std.rt.mutex_lock_raw(sa)
+    let full = std.rt.cell_load_at<std.VecDeque<T>>(va)
+    std.rt.cell_store_at<std.VecDeque<T>>(va, move empty)
+    let _ = m.tail.fetch_sub(BOX_SPILL, Ordering.AcqRel)
+    std.rt.mutex_unlock_raw(sa)
+    m.mine_len.store(full.len(), Ordering.Relaxed)
+    std.rt.cell_store_at<std.VecDeque<T>>(at, move full)
+}
+
+priv fn mailbox_take_mine<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) -> Option<T> {
+    let at = mailbox_mine_addr<T, S>(m)
+    let mine = std.rt.cell_load_at<std.VecDeque<T>>(at)
+    let got = mine.pop_front()
+    m.mine_len.store(mine.len(), Ordering.Relaxed)
+    std.rt.cell_store_at<std.VecDeque<T>>(at, move mine)
+    got
+}
+
+/// Puts `item` before everything that waits. For the owner alone.
+pub fn Mailbox.put_back<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>, move item: T) {
+    let at = mailbox_mine_addr<T, S>(m)
+    let mine = std.rt.cell_load_at<std.VecDeque<T>>(at)
+    mine.push_front(move item)
+    m.mine_len.store(mine.len(), Ordering.Relaxed)
+    std.rt.cell_store_at<std.VecDeque<T>>(at, move mine)
+}
+
+/// Gives up ownership if nothing waits: `true` and the next send answers `Wake`; `false` when a
+/// message came first and the caller still owns the mailbox. Put `own` in order before calling.
+@inline
+pub fn Mailbox.idle<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) -> bool {
+    if m.mine_len.load(Ordering.Relaxed) != 0u64 { return false }
+    let empty = m.head.load(Ordering.Relaxed) << BOX_SHIFT
+    let (_, won) = m.tail.compare_exchange(empty, empty | BOX_IDLE, Ordering.AcqRel, Ordering.Relaxed)
+    won
+}
+
+/// Refuses every later send and answers how many messages it dropped. For the owner alone.
+pub fn Mailbox.stop<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) -> u64 {
+    let _ = m.tail.fetch_or(BOX_STOPPED, Ordering.AcqRel)
+    let n = 0u64
+    while Mailbox.take<T, S>(m) is .Some(_) { n += 1u64 }
+    n
+}
+
+/// Lends the owner's own value. No lock guards it: only the thread that owns the mailbox may call, or
+/// anyone while no thread runs it. A trap in `body` loses the value.
+@inline
+pub fn Mailbox.own<T: std.Portable + std.Storable, S: std.Portable, R: ?Discard>(m: Mailbox<T, S>, body: (mut S) -> R from { body } fails E) -> R fails E {
+    let at = mailbox_own_addr<T, S>(m)
+    let val: S = std.rt.cell_load_at<S>(at)
+    defer std.rt.cell_store_at<S>(at, move val)
+    body(mut val)?
+}
+
+/// Puts `v` in the owner's value and answers what was there. Under the rule of [[Mailbox.own]].
+@inline
+pub fn Mailbox.swap_own<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>, move v: S) -> S {
+    let at = mailbox_own_addr<T, S>(m)
+    let old: S = std.rt.cell_load_at<S>(at)
+    std.rt.cell_store_at<S>(at, move v)
+    old
+}

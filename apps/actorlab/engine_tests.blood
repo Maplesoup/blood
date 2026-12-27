@@ -26,8 +26,8 @@ fn storm(seed: u64, splits: u64, limits: Limits) -> Seen {
             } else { break }
         }
     }
-    let a = slots[3].with { mut s => s.state.count }
-    let b = slots[4].with { mut s => s.state.count }
+    let a = count_of(slots[3u64].mail)
+    let b = count_of(slots[4u64].mail)
     let seen = Seen { a, b, dead: read(stats.dead), crashes: read(stats.crashes), pending: read(stats.pending), stops: read(stats.stops) }
     queues_drop(move q)
     drop_slots(move slots)
@@ -78,8 +78,8 @@ test "four workers lose nothing while crashing, stealing and sleeping" (seed: u6
     let a = 0u64
     let b = 0u64
     for i in 0u64..4u64 {
-        a += slots[16u64 + i].with { mut s => s.state.count }
-        b += slots[20u64 + i].with { mut s => s.state.count }
+        a += count_of(slots[16u64 + i].mail)
+        b += count_of(slots[20u64 + i].mail)
     }
     assert a == 400u64 && b == 400u64
     assert read(stats.pending) == 0u64 && read(stats.dead) == 0u64 && read(stats.handled) == 1200u64
