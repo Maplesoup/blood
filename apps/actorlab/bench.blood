@@ -47,9 +47,13 @@ pub fn actorlab_run(kind: u64, n: u64, m: u64, size: u64, workers: u64, retry: u
             scope {
                 let r = fork { run_all(slots, q, stats, limits, workers) }
                 for h in 0u64..size { let _ = send(slots, q, stats, limits, h, .Hog { iters: 700_000_000u64 }) }
+                let start = Rt.now()
                 for j in 0u64..m {
-                    let _ = send(slots, q, stats, limits, size + j % (n - size), .Probe { sent: Rt.now() })
-                    try { std.tasks.sleep(std.time.nanos(500_000))? } catch { std.tasks.Cancelled { .. } => () }
+                    // Stamped with when it was due, so a stalled sender cannot hide a wait.
+                    let due = start + (j + 1u64) * 600_000u64
+                    let now = Rt.now()
+                    if now < due { try { std.tasks.sleep(std.time.nanos(due - now))? } catch { std.tasks.Cancelled { .. } => () } }
+                    let _ = send(slots, q, stats, limits, size + j % (n - size), .Probe { sent: due })
                 }
                 settle(stats, q, 1u64)
                 std.tasks.Task.join_ok(move r)
