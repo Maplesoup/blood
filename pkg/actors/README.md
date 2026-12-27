@@ -87,3 +87,19 @@ What to know:
 - `otherwise` means no answer came in time, not that nothing was done: a job already begun is not stopped.
   Make a job safe to do twice before asking for it again.
 - Asks and timers live on the node where they were made, and are lost if it dies.
+
+## Against Elixir 1.20.5 on OTP 29 and Pony 0.78.2
+
+Two cores, all nodes on one machine, medians, December 2026. `apps/actordemo/beam` and `apps/actorlab` have the programs.
+
+| | Blood | Elixir | Pony |
+|---|---|---|---|
+| a message to a random actor, 100 in flight | 0.17us | 1.15us | 0.53us |
+| the same, 1,000 in flight | 0.19us | 0.68us | 0.20us |
+| 10,000 families of four restarted | 0.14s | 0.57s | |
+| 2M payments over three nodes, no backups | 2.4s | 2.8s | |
+| the same, every state kept on a second node | 2.6s | 6.3s | |
+| one message at a time over three nodes, a hop | 65us | 15us | |
+
+Elixir has no backups of its own: here each process sends its state to a twin once it has emptied its mailbox. Its
+restarts run each child's `init`; Blood's wait for the next message. Pony has neither nodes nor restarts.
