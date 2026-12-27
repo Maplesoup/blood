@@ -698,6 +698,8 @@ priv const SMETA_REFS: u64 = 56u64;
 priv const SMETA_DEPTH: u64 = 64u64;
 priv const SMETA_BYTES: u64 = 72u64;
 priv const SMETA_FLAG_SIGNALLED: u64 = 1u64;
+/// The scope absorbs its children's traps: none is published to an enclosing scope.
+priv const SMETA_FLAG_SUPERVISED: u64 = 2u64;
 /// Byte offset of the previous-node pointer inside a `ScopeBoxNode`.
 pub const BNODE_PREV: u64 = 0u64;
 /// Byte offset of the next-node pointer inside a `ScopeBoxNode`.
@@ -7644,6 +7646,19 @@ pub fn scope_meta_register(meta: u64, live: u64, cancel: u64, hub: u64) -> bool 
     scope_meta_register_with_page(pool_page(), meta, live, cancel, hub)
 }
 
+/// Marks the registered scope at `live` as supervised, so [[scope_meta_publish_trap_chain]] stops
+/// there. `false` when no scope is registered under it.
+pub fn scope_meta_supervise(live: u64) -> bool {
+    if live == 0u64 || std.os.target() is .Wasm { return false }
+    let page: u64 = pool_page();
+    if page == 0u64 { return false }
+    pool_lock_no_hint(page + SCOPE_META_LOCK_OFF, page + SCOPE_META_OWNER_OFF);
+    let meta: u64 = scope_meta_find_locked(page, live);
+    if meta != 0u64 { rt_store_u64(meta, SMETA_FLAGS, rt_load_u64(meta, SMETA_FLAGS) | SMETA_FLAG_SUPERVISED) }
+    std.rt.mutex_unlock_at(page + SCOPE_META_LOCK_OFF, page + SCOPE_META_OWNER_OFF);
+    meta != 0u64
+}
+
 @inline
 @overflow(wrap)
 priv fn scope_meta_release_ref(meta: u64) {
@@ -7745,6 +7760,7 @@ priv fn scope_meta_publish_trap_chain(page: u64, live: u64, trap_code: u8, pin_o
             wake_prevs[n] = prev;
             wake_flags[n] = if won { 1u64 } else { 0u64 };
             n = n + 1u64;
+            if (flags & SMETA_FLAG_SUPERVISED) != 0u64 { break }
             let par: u64 = rt_load_u64(meta, SMETA_PARENT);
             if par == 0u64 || par == cur_live || par == live { break }
             cur_live = par;

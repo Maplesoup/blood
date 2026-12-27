@@ -78,6 +78,10 @@ priv fn guard(d: std.sync.Atomic<u64>, sink: std.sync.Atomic<u64>, restarts: std
         if i == max { d.store(1u64, std.sync.Ordering.SeqCst) }
         let t: u8 = 0u8
         scope {
+            // A first empty task names the scope, so it is marked before the child can trap.
+            let probe = fork { () }
+            let _ = std.tasks.supervise_scope(std.tasks.Task.id<(), std.tasks.NoError>(probe))
+            std.tasks.Task.join_ok(move probe)
             let a = fork { child(d, sink) }
             t = std.tasks.supervise_drain(std.tasks.Task.id<(), std.tasks.NoError>(a))
             std.tasks.supervise_retire(move a)

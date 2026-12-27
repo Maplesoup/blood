@@ -2043,6 +2043,10 @@ pub fn std.rt.pool_live_drain(live_addr: u64) -> u8 {
 /// takes the first trap a child recorded, `0` when none did, so the scope's exit does not re-raise it.
 pub fn std.tasks.supervise_drain(scope_id: u64) -> u8 { std.rt.pool_live_drain(scope_id) }
 
+/// Keeps traps in the scope named by `scope_id` ([[Task.id]]) from reaching any enclosing scope. Call
+/// it before forking a child that may trap.
+pub fn std.tasks.supervise_scope(scope_id: u64) -> bool { std.rt.scope_meta_supervise(scope_id) }
+
 /// Retires a task whose scope [[std.tasks.supervise_drain]] has drained, trapped or finished.
 pub fn std.tasks.supervise_retire(move t: Task<(), NoError>) needs { Tasks } { std.rt.pool_task_drop_drained(move t) }
 
