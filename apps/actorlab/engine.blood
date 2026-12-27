@@ -3,6 +3,7 @@
 namespace actorlab
 
 /// What one actor sends another. Closed for the prototype: a real library would be generic.
+@derive(bind.Pack)
 pub enum Msg {
     Add { n: u64 },
     Token { left: u64 },
@@ -10,6 +11,8 @@ pub enum Msg {
     Data { left: u64, bytes: Vec<u8> },
     Boom { hold: u64 },
     Hog { iters: u64 },
+    /// Goes back and forth between actors `a` and `b`, which may live on different nodes.
+    Volley { a: u64, b: u64, left: u64, bytes: Vec<u8> },
     Probe { sent: u64 },
     Split { a: u64, b: u64, n: u64, trap: bool },
 }
@@ -72,6 +75,7 @@ pub shareable extern service Rt {
     fn now() -> u64 = "actorlab_now"
     fn delay(ns: u64) = "actorlab_delay"
     fn mark(what: u64) = "actorlab_mark"
+    fn event(kind: u64, node: u64, value: u64) = "actorlab_event"
     fn report(handled: u64, dead: u64, crashes: u64, stops: u64, escalations: u64, refused: u64) = "actorlab_report"
 }
 
@@ -90,8 +94,8 @@ pub shareable service World {
 pub layer World.Native: World needs { Rt } {
     fn enter(id: u64) { Rt.enter(id) }
     fn leave() { Rt.leave() }
-    fn detach(msg: Msg) { if msg is .Data { bytes, .. } { Rt.detach(bytes) } }
-    fn adopt(id: u64, msg: Msg) { if msg is .Data { bytes, .. } { Rt.adopt(id, bytes) } }
+    fn detach(msg: Msg) { if msg is .Data { bytes, .. } | .Volley { bytes, .. } { Rt.detach(bytes) } }
+    fn adopt(id: u64, msg: Msg) { if msg is .Data { bytes, .. } | .Volley { bytes, .. } { Rt.adopt(id, bytes) } }
     fn kill(id: u64) { Rt.kill(id) }
     fn now() -> u64 { Rt.now() }
     fn delay(ns: u64) { Rt.delay(ns) }
@@ -147,25 +151,30 @@ pub struct Queues {
     beats: Vec<std.sync.Atomic<u64>>
     stuck: std.sync.Atomic<u64>
     used: std.sync.Atomic<u64>
+    /// This node, and messages for actors on others: an address is `node << 32 | actor`, with node 0 for
+    /// here.
+    me: u64
+    away: std.sync.Channel<Mail>
 }
 /// Spare workers that may stand in for stuck ones.
 pub const SPARES: u64 = 32u64
 /// Beats sit this far apart, so two workers never write to one cache line.
 priv const BEAT_STEP: u64 = 8u64
 
-pub fn queues_new(workers: u64) -> Queues {
+pub fn queues_new(workers: u64, me: u64 = 0u64) -> Queues {
     let lanes = Vec.new_linear<std.sync.Mutex<std.VecDeque<u64>>>()
     for _ in 0u64..workers + SPARES + 1u64 { lanes.push_linear(std.sync.Mutex.new(std.VecDeque.new<u64>())) }
     let beats: Vec<std.sync.Atomic<u64>> = Vec.new()
     for _ in 0u64..(workers + SPARES) * BEAT_STEP { beats.push(std.sync.Atomic.new(0u64)) }
     Queues {
         lanes: move lanes, idle: std.sync.Atomic.new(0u64), wake: std.sync.Channel.new(0u64)
-        beats: move beats, stuck: std.sync.Atomic.new(0u64), used: std.sync.Atomic.new(workers)
+        beats: move beats, stuck: std.sync.Atomic.new(0u64), used: std.sync.Atomic.new(workers), me, away: std.sync.Channel.new(0u64)
     }
 }
 
 pub fn queues_drop(move q: Queues) {
-    let Queues { lanes, wake, .. } = move q
+    let Queues { lanes, wake, away, .. } = move q
+    std.sync.Channel.release<Mail>(move away)
     Vec.drain_with(move lanes) { move m => let _ = std.sync.Mutex.into_inner(move m) }
     std.sync.Channel.release<u64>(move wake)
 }
@@ -322,6 +331,13 @@ priv fn book_crash(book: std.sync.Mutex<Book>, limits: Limits, now: u64) -> (Opt
 priv fn deliver(slots: Vec<Slot>, q: Queues, stats: Stats, limits: Limits, me: u64, move m: Mail, mut hold: u64) needs { World } {
     let Mail { to, msg } = move m
     World.detach(msg)
+    let node = to >> 32u64
+    if node != 0u64 && node != q.me {
+        let _ = q.away.try_send(Mail { to, msg: move msg })
+        settle(stats, q, 1u64)
+        return
+    }
+    let to = to & 0xFFFF_FFFFu64
     let (ok, wake) = post(slots, limits, to, move msg)
     if wake { if hold == NOBODY { hold = to } else { enqueue(q, me, to) } }
     if !ok { bump(stats.refused, 1u64); settle(stats, q, 1u64) }

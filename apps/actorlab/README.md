@@ -38,3 +38,18 @@ spill queue. When workers sit in one turn for 2 ms while others wait, `run_all` 
 their place, up to 32, and the operating system shares out the cores. That needs a wide pool: the host
 sets `BLOOD_THREADS=64` unless told otherwise. `hosts/build.sh` deletes old output first, so a refused
 build can never be measured by mistake.
+
+## Clusters
+
+`cluster.blood` is one node's logic with no socket, thread or clock: SWIM-style gossip and failure
+detection, plus numbered links. `cluster_tests.blood` runs five of them on a simulated network that loses,
+repeats, reorders and splits, while nodes crash and return. `node.blood` runs the same code over UDP
+(membership) and TCP (messages, dialled on first use, closed after 30 idle seconds).
+
+    blood test apps/actorlab/cluster_tests.blood --seeds 0:2000
+    sh apps/actorlab/hosts/build.sh && sh apps/actorlab/hosts/try_cluster.sh
+    elixir --sname a --cookie x apps/actorlab/beam/dist.exs      # needs epmd running
+
+An address is `node << 32 | actor`. A message is delivered at most once and in order per pair of nodes; what
+a dead node had not confirmed is counted in `stats.dead`. `hosts/node.c` only uses 127.0.0.1 so far, and a
+node talks to at most 12 others at once.

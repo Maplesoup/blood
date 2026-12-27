@@ -89,7 +89,7 @@ priv const NEWS: u64 = 6u64
 priv const TELL: u64 = 12u64
 
 pub fn cluster_new(node: u64, epoch: u64, port: u64, schema: u64, seed: u64) -> Cluster {
-    Cluster { me: Rumour { node, epoch, inc: 0u64, health: .Alive, port }, schema, rng: seed * 0x9E37_79B9u64 + 1u64 }
+    Cluster { me: Rumour { node, epoch, inc: 0u64, health: .Alive, port }, schema, rng: (seed ^ 0x9E37_79B9_7F4A_7C15u64) | 1u64 }
 }
 
 priv fn dice(mut c: Cluster, n: u64) -> u64 {

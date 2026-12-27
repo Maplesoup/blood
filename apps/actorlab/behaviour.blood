@@ -33,6 +33,10 @@ pub fn handle(id: u64, n: u64, mut st: State, move msg: Msg, mut out: Outbox) ne
             st.count += bytes.len()
             if left > 0u64 { out.push(Mail { to: (id + 1u64) % n, msg: .Data { left: left - 1u64, bytes: move bytes } }) }
         }
+        .Volley { a, b, left, bytes } => {
+            st.count += 1u64
+            if left == 0u64 { World.delay(0u64) } else { out.push(Mail { to: b, msg: .Volley { a: b, b: a, left: left - 1u64, bytes: move bytes } }) }
+        }
         .Boom { hold } => {
             st.notes = [7u8 for _ in 0u64..hold]
             st.count = boom(st.notes.len() - hold)
