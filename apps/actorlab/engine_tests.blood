@@ -1,0 +1,51 @@
+/// Seeded crash tests: one thread, a random ready actor each step, crashes at random points.
+/// The engine code is the one the workers run; a failure repeats with `--seed N`.
+namespace actorlab
+
+struct Seen { a: u64, b: u64, dead: u64, crashes: u64, pending: u64, stops: u64 }
+
+/// Actors 0..3 split messages between actors 3 and 4, which never crash.
+fn storm(seed: u64, splits: u64, limits: Limits) -> Seen {
+    let rng = std.sync.Atomic.new((seed + 1u64) * 0x9E37_79B9u64)
+    let slots = make_slots(5u64)
+    let ready: std.sync.Channel<u64> = std.sync.Channel.new(0u64)
+    let stats = stats_new()
+    let faults = std.sync.Atomic.new((seed + 7u64) * 0xD1B5_4A33u64)
+    provide { World.Chaos(move faults, 3u64) } {
+        for _ in 0u64..splits { let _ = send(slots, ready, stats, limits, roll(rng, 3u64), .Split { a: 3u64, b: 4u64, n: 1u64, trap: false }) }
+        while true {
+            // Rotate the queue a random way, so any ready actor can be next.
+            let skip = roll(rng, 5u64)
+            for _ in 0u64..skip { if ready.try_recv() is .Ok(x) { let _ = ready.try_send(x) } }
+            if ready.try_recv() is .Ok(id) {
+                if run_actor(slots, ready, stats, limits, id) { recover(slots, ready, stats, limits, id) }
+            } else { break }
+        }
+    }
+    let a = slots[3].with { mut s => s.state.count }
+    let b = slots[4].with { mut s => s.state.count }
+    let seen = Seen { a, b, dead: read(stats.dead), crashes: read(stats.crashes), pending: read(stats.pending), stops: read(stats.stops) }
+    std.sync.Channel.release<u64>(move ready)
+    drop_slots(move slots)
+    seen
+}
+
+const STEADY: Limits = Limits { retry: 1000u64, max: 1_000_000u64, window: 1u64, batch: 3u64, cap: 0u64 }
+
+test "with retries every split lands exactly once on both sides" (seed: u64) {
+    let r = storm(seed, 20u64, STEADY)
+    assert r.a == 20u64 && r.b == 20u64
+    assert r.dead == 0u64 && r.pending == 0u64
+}
+
+test "without retries a crashed split is counted dead and never half sent" (seed: u64) {
+    let r = storm(seed, 20u64, Limits { retry: 0u64, max: 1_000_000u64, window: 1u64, batch: 3u64, cap: 0u64 })
+    assert r.a == r.b
+    assert r.a + r.dead == 20u64 && r.dead == r.crashes && r.pending == 0u64
+}
+
+test "past the crash limit an actor stops and its mailbox is counted dead" (seed: u64) {
+    let r = storm(seed, 60u64, Limits { retry: 0u64, max: 1u64, window: 1u64, batch: 3u64, cap: 0u64 })
+    assert r.a == r.b && r.a + r.dead == 60u64 && r.pending == 0u64
+    assert r.stops <= 3u64 && r.crashes <= 6u64
+}

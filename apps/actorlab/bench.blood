@@ -1,0 +1,64 @@
+/// Scenarios the C host times. `kind`: 0 idle then one message each, 1 token ring, 2 data ring,
+/// 3 crash and restart, 4 hogs beside probes, 5 crash limit with a parent, 6 bounded mailbox.
+namespace actorlab
+
+pub fn make_slots(n: u64) -> Vec<std.sync.Mutex<Slot>> {
+    let slots = Vec.new_linear<std.sync.Mutex<Slot>>()
+    for _ in 0u64..n { slots.push_linear(std.sync.Mutex.new(Slot {})) }
+    slots
+}
+
+pub fn drop_slots(move slots: Vec<std.sync.Mutex<Slot>>) {
+    Vec.drain_with(move slots) { move m => let _ = std.sync.Mutex.into_inner(move m) }
+}
+
+@export("actorlab_run")
+pub fn actorlab_run(kind: u64, n: u64, m: u64, size: u64, workers: u64, retry: u64, max: u64, batch: u64) {
+    provide { Rt, World.Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+        Rt.table(n)
+        let limits = Limits { retry, max, window: 1_000_000_000_000u64, batch, cap: if kind == 6u64 { size } else { 0u64 } }
+        let slots = make_slots(n)
+        let ready: std.sync.Channel<u64> = std.sync.Channel.new(0u64)
+        let stats = stats_new()
+        Rt.mark(1u64)
+        // Held until everything is queued, so an early finish cannot close the ready queue.
+        bump(stats.pending, 1u64)
+        if kind == 5u64 { slots[0].with { mut s => s.parent = .Some(1u64); s.stopped = false } }
+        if kind == 0u64 || kind == 6u64 {
+            for j in 0u64..m { for i in 0u64..n { let _ = send(slots, ready, stats, limits, i, .Add { n: j + 1u64 }) } }
+        } else if kind == 1u64 {
+            for i in 0u64..size { let _ = send(slots, ready, stats, limits, i * n / size, .Token { left: m / size - 1u64 }) }
+        } else if kind == 2u64 {
+            let bytes: Vec<u8> = [7u8 for _ in 0u64..size]
+            let _ = send(slots, ready, stats, limits, 0u64, .Data { left: m - 1u64, bytes: move bytes })
+        } else if kind == 3u64 {
+            for j in 0u64..m {
+                let _ = send(slots, ready, stats, limits, j % n, .Boom { hold: size })
+                let _ = send(slots, ready, stats, limits, j % n, .Add { n: 1u64 })
+            }
+        } else if kind == 5u64 {
+            let _ = send(slots, ready, stats, limits, 1u64, .Add { n: 5u64 })
+            for _ in 0u64..m { let _ = send(slots, ready, stats, limits, 0u64, .Boom { hold: 64u64 }) }
+        }
+        if kind == 4u64 {
+            scope {
+                let r = fork { run_all(slots, ready, stats, limits, workers) }
+                for h in 0u64..size { let _ = send(slots, ready, stats, limits, h, .Hog { iters: 700_000_000u64 }) }
+                for j in 0u64..m {
+                    let _ = send(slots, ready, stats, limits, size + j % (n - size), .Probe { sent: Rt.now() })
+                    try { std.tasks.sleep(std.time.nanos(500_000))? } catch { std.tasks.Cancelled { .. } => () }
+                }
+                settle(stats, ready, 1u64)
+                std.tasks.Task.join_ok(move r)
+            }
+        } else {
+            Rt.mark(2u64)
+            settle(stats, ready, 1u64)
+            run_all(slots, ready, stats, limits, workers)
+        }
+        Rt.mark(3u64)
+        Rt.report(read(stats.handled), read(stats.dead), read(stats.crashes), read(stats.stops), read(stats.escalations), read(stats.refused))
+        std.sync.Channel.release<u64>(move ready)
+        drop_slots(move slots)
+    }
+}

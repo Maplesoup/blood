@@ -1,0 +1,37 @@
+/// The actors under test.
+namespace actorlab
+
+priv fn spin(n: u64) -> u64 {
+    let x: u64 = 88172645463325252u64
+    for _ in 0u64..n {
+        x = x ^ (x << 13u64)
+        x = x ^ (x >> 7u64)
+        x = x ^ (x << 17u64)
+    }
+    x
+}
+
+pub fn handle(id: u64, n: u64, mut st: State, move msg: Msg, mut out: Vec<Mail>) needs { World } {
+    match move msg {
+        .Add { n: k } => st.count += k
+        .Token { left } => {
+            st.count += 1u64
+            if left > 0u64 { out.push(Mail { to: (id + 1u64) % n, msg: .Token { left: left - 1u64 } }) }
+        }
+        .Data { left, bytes } => {
+            st.count += bytes.len()
+            if left > 0u64 { out.push(Mail { to: (id + 1u64) % n, msg: .Data { left: left - 1u64, bytes: move bytes } }) }
+        }
+        .Boom { hold } => {
+            st.notes = [7u8 for _ in 0u64..hold]
+            st.count = boom(st.notes.len() - hold)
+        }
+        .Hog { iters } => st.count = spin(iters)
+        .Probe { sent } => World.delay(World.now() - sent)
+        .Split { a, b, n: k, trap } => {
+            out.push(Mail { to: a, msg: .Add { n: k } })
+            if trap { st.count = boom(0u64) }
+            out.push(Mail { to: b, msg: .Add { n: k } })
+        }
+    }
+}

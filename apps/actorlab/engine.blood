@@ -1,0 +1,277 @@
+/// Many actors on a few workers. A mailbox outlives the actor's crash, sends leave only when a
+/// handler succeeds, and each actor's memory is a region dropped whole when it traps.
+namespace actorlab
+
+/// What one actor sends another. Closed for the prototype: a real library would be generic.
+pub enum Msg {
+    Add { n: u64 },
+    Token { left: u64 },
+    Data { left: u64, bytes: Vec<u8> },
+    Boom { hold: u64 },
+    Hog { iters: u64 },
+    Probe { sent: u64 },
+    Split { a: u64, b: u64, n: u64, trap: bool },
+}
+
+pub struct State { count: u64 = 0u64, notes: Vec<u8> = [] }
+
+/// `eager` sends straight from the handler, to show what the outbox prevents. Restart limits: more than `max` crashes inside `window` nanoseconds stop the actor.
+@derive(Copy) pub struct Limits { retry: u64, max: u64, window: u64, batch: u64, cap: u64, eager: bool = false }
+
+pub struct Mail { to: u64, msg: Msg }
+
+pub struct Slot {
+    state: State = State {}
+    mail: std.VecDeque<Msg> = std.VecDeque.new()
+    /// A copy of the message being handled, kept only when crashes are retried.
+    keep: Option<Msg> = .None
+    scheduled: bool = false
+    stopped: bool = false
+    reset: bool = false
+    attempts: u64 = 0u64
+    crashes: u64 = 0u64
+    since: u64 = 0u64
+    parent: Option<u64> = .None
+}
+
+pub struct Stats {
+    handled: std.sync.Atomic<u64>
+    dead: std.sync.Atomic<u64>
+    crashes: std.sync.Atomic<u64>
+    stops: std.sync.Atomic<u64>
+    escalations: std.sync.Atomic<u64>
+    refused: std.sync.Atomic<u64>
+    pending: std.sync.Atomic<u64>
+}
+
+pub shareable extern service Rt {
+    fn table(n: u64) = "actorlab_region_table"
+    fn enter(id: u64) = "actorlab_region_enter"
+    fn leave() = "actorlab_region_leave"
+    fn detach(xs: [u8]) = "actorlab_region_detach"
+    fn adopt(id: u64, xs: [u8]) = "actorlab_region_adopt"
+    fn kill(id: u64) = "actorlab_region_kill"
+    fn now() -> u64 = "actorlab_now"
+    fn delay(ns: u64) = "actorlab_delay"
+    fn mark(what: u64) = "actorlab_mark"
+    fn report(handled: u64, dead: u64, crashes: u64, stops: u64, escalations: u64, refused: u64) = "actorlab_report"
+}
+
+/// The outside world the engine needs, so tests can run it without C, threads or real time.
+pub shareable service World {
+    fn enter(id: u64)
+    fn leave()
+    fn detach(msg: Msg)
+    fn adopt(id: u64, msg: Msg)
+    fn kill(id: u64)
+    fn now() -> u64
+    fn delay(ns: u64)
+    /// Where to crash a handler that queued `sends` messages: after that many left. Tests only.
+    fn fault(id: u64, sends: u64) -> Option<u64>
+}
+pub layer World.Native: World needs { Rt } {
+    fn enter(id: u64) { Rt.enter(id) }
+    fn leave() { Rt.leave() }
+    fn detach(msg: Msg) { if msg is .Data { bytes, .. } { Rt.detach(bytes) } }
+    fn adopt(id: u64, msg: Msg) { if msg is .Data { bytes, .. } { Rt.adopt(id, bytes) } }
+    fn kill(id: u64) { Rt.kill(id) }
+    fn now() -> u64 { Rt.now() }
+    fn delay(ns: u64) { Rt.delay(ns) }
+    fn fault(_id: u64, _sends: u64) -> Option<u64> { .None }
+}
+/// Crashes an actor numbered below `victims` about one time in four, as the seed in `rng` decides.
+pub layer World.Chaos(move rng: std.sync.Atomic<u64>, victims: u64): World {
+    fn enter(_id: u64) {}
+    fn leave() {}
+    fn detach(_msg: Msg) {}
+    fn adopt(_id: u64, _msg: Msg) {}
+    fn kill(_id: u64) {}
+    fn now() -> u64 { 0u64 }
+    fn delay(_ns: u64) {}
+    fn fault(id: u64, sends: u64) -> Option<u64> {
+        if id >= victims || roll(rng, 4u64) != 0u64 { return .None }
+        .Some(roll(rng, sends + 1u64))
+    }
+}
+
+/// The next number below `n` from the generator in `rng`.
+pub fn roll(rng: std.sync.Atomic<u64>, n: u64) -> u64 {
+    let x = read(rng)
+    x = x ^ (x << 13u64)
+    x = x ^ (x >> 7u64)
+    x = x ^ (x << 17u64)
+    rng.store(x, std.sync.Ordering.SeqCst)
+    (x >> 11u64) % n
+}
+
+pub fn stats_new() -> Stats {
+    Stats {
+        handled: std.sync.Atomic.new(0u64), dead: std.sync.Atomic.new(0u64), crashes: std.sync.Atomic.new(0u64),
+        stops: std.sync.Atomic.new(0u64), escalations: std.sync.Atomic.new(0u64), refused: std.sync.Atomic.new(0u64),
+        pending: std.sync.Atomic.new(0u64),
+    }
+}
+
+pub fn bump(a: std.sync.Atomic<u64>, n: u64) { let _ = a.fetch_add(n, std.sync.Ordering.SeqCst) }
+pub fn read(a: std.sync.Atomic<u64>) -> u64 { a.load(std.sync.Ordering.SeqCst) }
+
+
+/// Takes `n` messages off the count in flight, closing the ready queue at zero.
+pub fn settle(stats: Stats, ready: std.sync.Channel<u64>, n: u64) {
+    if n > 0u64 && stats.pending.fetch_sub(n, std.sync.Ordering.SeqCst) == n { std.sync.Channel.close(ready) }
+}
+
+/// Queues `msg` for actor `to`: `false` when that actor has stopped or its mailbox is full.
+pub fn send(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, stats: Stats, limits: Limits, to: u64, move msg: Msg) -> bool {
+    bump(stats.pending, 1u64)
+    let (ok, wake) = slots[to].with { mut s =>
+        if s.stopped || (limits.cap != 0u64 && s.mail.len() >= limits.cap) {
+            (false, false)
+        } else {
+            s.mail.push_back(move msg)
+            let first = !s.scheduled
+            s.scheduled = true
+            (true, first)
+        }
+    }
+    if wake { let _ = ready.try_send(to) }
+    if !ok { bump(stats.refused, 1u64); settle(stats, ready, 1u64) }
+    ok
+}
+
+/// Next message for `id`, keeping a copy when crashes are retried. With none left the actor's state
+/// goes back into its slot and it leaves the ready queue.
+pub fn next(slots: Vec<std.sync.Mutex<Slot>>, limits: Limits, id: u64, mut st: State) -> Option<Msg> {
+    slots[id].with { mut s =>
+        s.keep = .None
+        if s.reset { s.reset = false; st = State {} }
+        let m = if s.stopped { Option<Msg>.None } else { s.mail.pop_front() }
+        if limits.retry > 0u64 && m is .Some(x) { s.keep = .Some(x.clone()) }
+        if m is .None { std.mem.swap(mut s.state, mut st); s.scheduled = false }
+        m
+    }
+}
+
+/// Publishes what a finished handler sent.
+pub fn commit(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, stats: Stats, limits: Limits, move out: Vec<Mail>) needs { World } {
+    for m in move out {
+        let Mail { to, msg } = move m
+        World.detach(msg)
+        let _ = send(slots, ready, stats, limits, to, move msg)
+    }
+}
+
+/// Runs up to one batch of `id`'s messages; `true` when a test's fault stopped it as a trap would.
+pub fn run_actor(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, stats: Stats, limits: Limits, id: u64) -> bool needs { World } {
+    let st = State {}
+    slots[id].with { mut s => std.mem.swap(mut s.state, mut st) }
+    let left = limits.batch
+    loop {
+        if left == 0u64 {
+            slots[id].with { mut s => s.keep = .None; std.mem.swap(mut s.state, mut st) }
+            let _ = ready.try_send(id)
+            break
+        }
+        let got = next(slots, limits, id, mut st)
+        match move got {
+            .None => break
+            .Some(msg) => {
+                World.adopt(id, msg)
+                World.enter(id)
+                let out: Vec<Mail> = []
+                handle(id, slots.len(), mut st, move msg, mut out)
+                World.leave()
+                if World.fault(id, out.len()) is .Some(sent) {
+                    if limits.eager { out.truncate(sent); commit(slots, ready, stats, limits, move out) }
+                    return true
+                }
+                commit(slots, ready, stats, limits, move out)
+                if limits.retry > 0u64 { slots[id].with { mut s => s.attempts = 0u64 } }
+                bump(stats.handled, 1u64)
+                settle(stats, ready, 1u64)
+                left -= 1u64
+            }
+        }
+    }
+    false
+}
+
+/// Puts a crashed actor back in service: its memory is dropped, its mailbox kept, its message retried
+/// or counted dead. Past the limit it stops for good and its parent starts afresh.
+pub fn recover(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, stats: Stats, limits: Limits, id: u64) needs { World } {
+    World.leave()
+    World.kill(id)
+    bump(stats.crashes, 1u64)
+    let now = World.now()
+    let (lost, stopped, wake, parent) = slots[id].with { mut s =>
+        s.state = State {}
+        if s.crashes == 0u64 || now - s.since > limits.window { s.crashes = 0u64; s.since = now }
+        s.crashes += 1u64
+        let lost = 0u64
+        let keep = std.mem.replace(mut s.keep, Option<Msg>.None)
+        s.attempts += 1u64
+        if s.attempts <= limits.retry && keep is .Some(_) {
+            if move keep is .Some(m) { s.mail.push_front(move m) }
+        } else {
+            s.attempts = 0u64
+            lost += 1u64
+        }
+        if s.crashes > limits.max {
+            s.stopped = true
+            lost += s.mail.len()
+            s.mail.clear()
+        }
+        s.scheduled = s.mail.len() > 0u64
+        (lost, s.stopped, s.scheduled, s.parent)
+    }
+    if wake { let _ = ready.try_send(id) }
+    if stopped {
+        bump(stats.stops, 1u64)
+        if parent is .Some(p) {
+            bump(stats.escalations, 1u64)
+            slots[p].with { mut s => s.reset = true }
+        }
+    }
+    bump(stats.dead, lost)
+    settle(stats, ready, lost)
+}
+
+priv fn worker(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, stats: Stats, limits: Limits, at: std.sync.Atomic<u64>) needs { World } {
+    World.leave()
+    loop {
+        let id = try { ready.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        at.store(id + 1u64, std.sync.Ordering.SeqCst)
+        let _ = run_actor(slots, ready, stats, limits, id)
+        at.store(0u64, std.sync.Ordering.SeqCst)
+    }
+}
+
+/// Keeps one worker alive: when an actor traps under it, recovers that actor and starts another.
+priv fn keeper(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, stats: Stats, limits: Limits) needs { World, std.tasks.Tasks } {
+    let at = std.sync.Atomic.new(0u64)
+    loop {
+        let t: u8 = 0u8
+        scope {
+            let probe = fork { () }
+            let scope_id = std.tasks.Task.id<(), std.tasks.NoError>(probe)
+            let _ = std.tasks.supervise_scope(scope_id)
+            std.tasks.Task.join_ok(move probe)
+            let w = fork { worker(slots, ready, stats, limits, at) }
+            t = std.tasks.supervise_drain(scope_id)
+            std.tasks.supervise_retire(move w)
+        }
+        if t == 0u8 { break }
+        let who = at.load(std.sync.Ordering.SeqCst)
+        at.store(0u64, std.sync.Ordering.SeqCst)
+        if who > 0u64 { recover(slots, ready, stats, limits, who - 1u64) }
+    }
+}
+
+/// Runs until no message is left anywhere.
+pub fn run_all(slots: Vec<std.sync.Mutex<Slot>>, ready: std.sync.Channel<u64>, stats: Stats, limits: Limits, workers: u64) needs { World, std.tasks.Tasks } {
+    scope {
+        let ks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
+        for _ in 0u64..workers { ks.push(fork { keeper(slots, ready, stats, limits) }) }
+        for k in move ks { std.tasks.Task.join_ok(move k) }
+    }
+}

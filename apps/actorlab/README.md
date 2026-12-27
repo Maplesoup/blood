@@ -1,0 +1,19 @@
+# actorlab: an actor system prototype for Blood
+
+Prototype, not a library: one closed `Msg` type, Linux x86-64 and glibc only, library builds only.
+
+- `engine.blood`: workers, mailboxes, outbox, restart limits, crash recovery.
+- `behaviour.blood`: the actors under test. `bench.blood`: the timed scenarios.
+- `engine_tests.blood`: seeded crash schedules. `main.blood`, `review.blood`: the first trap experiments.
+- `hosts/region.c`: per-actor memory regions, as a `malloc` replacement in the host.
+- `beam/bench.exs`: the same workloads in Elixir.
+
+From the repository root:
+
+    blood test apps/actorlab/engine_tests.blood --seeds 0:2000
+    sh apps/actorlab/hosts/build.sh
+    BLOOD_RT_NOCACHE=1 /tmp/actorbench KIND N M SIZE WORKERS RETRY MAXCRASH BATCH REPEAT
+    elixir apps/actorlab/beam/bench.exs
+
+`BLOOD_RT_NOCACHE=1` is required: Blood's free lists would pass one actor's block to another unseen.
+Set `BLOOD_THREADS` above the number of actors that may hog a worker at once.
