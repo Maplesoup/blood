@@ -31,11 +31,31 @@ succeeds, like any message.
 
 `write_out` may use any service, block, fail or trap.
 
+## Families
+
+An actor may say who looks after it and whom it looks after:
+
+    fn family(key: u64) -> actors.Family {
+        if key == TEAM { actors.Family { parent: .Some(BOSS), kids: [TEAM + 1u64, TEAM + 2u64], how: .All } } else { .. }
+    }
+
+One that crashes more than `Limits.max` times in a row (at once, where its fall concerns the others) has
+fallen: it is held, and its mailbox kept, until its parent restarts it (`.One`), all its kids (`.All`), or it and those
+after it (`.Rest`), each with its own kids. More than `max` falls within `window`, and the parent falls too. At the
+top everything below is halted, until `pool_revive`. `told(child)` can give the parent a message about it.
+It works the same with parent and kids on different nodes, and while they move or a node dies.
+
+- A restarted actor starts at its next message. Nothing runs before that, and kids come back in no set order.
+- An order given again after a node's death can restart an actor twice.
+- A handler that is running finishes before its actor is restarted or halted.
+
 ## Parts
+
 
 - `pool.blood`: mailboxes, workers, crashes, and opening, closing and emptying shards.
 - `cluster.blood`: membership and ordered links. `grid.blood`: which node holds which shard. Neither has
   a socket, thread or clock, so their tests run whole clusters on a simulated network.
+- `tree.blood`: families: falls, restarts and halts.
 - `node.blood`: the pool, the grid and real sockets together.
 - `hosts/region.c`: memory regions, linked into the host program. Needs `BLOOD_RT_NOCACHE=1`.
 
@@ -44,6 +64,8 @@ succeeds, like any message.
     BLOOD_THREADS=64 blood test pkg/actors/pool_tests.blood --seeds 0:200
     BLOOD_THREADS=64 blood test pkg/actors/ask_tests.blood --seeds 0:100
     sh apps/actordemo/hosts/build.sh && sh apps/actordemo/hosts/try_cluster.sh
+    BLOOD_THREADS=64 blood test pkg/actors/tree_tests.blood --seeds 0:50
+    KILL=1 sh apps/actordemo/hosts/try_tree.sh       # families restart while a node dies
     sh apps/actordemo/hosts/try_asks.sh              # answers follow actors to a node that joins
     KILL=1 sh apps/actordemo/hosts/bench_cluster.sh   # what a death under load costs; without KILL, speed
 
@@ -55,7 +77,7 @@ What to know:
   dies takes with it the changes since, and the messages on their way to it. Those not yet sent go to its heir.
 - Messages between nodes that are ready at the same moment share a frame, and none waits for company.
   `NodeSpec.window` (1,024) is how many may be on their way to one node: more for a longer way, fewer to lose less.
-- A crashed actor starts afresh, though its last copy may come back if the shard then moves.
+- A crashed actor starts afresh, and stays so when it moves.
 - `Letter.buffer` must name every heap buffer of a message or answer `.None`, which copies it.
 - Handlers do no I/O themselves: they ask for it, as above.
 - `otherwise` means no answer came in time, not that nothing was done: a job already begun is not stopped.

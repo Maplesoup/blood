@@ -22,7 +22,7 @@ struct Shop {
 
 fn shop_new() -> Shop { Shop { open: [false for _ in 0u64..SHARDS], closing: [false for _ in 0u64..SHARDS], gen: [0u64 for _ in 0u64..SHARDS] } }
 
-fn kept_of(count: u64) -> Kept { let b: Vec<u8> = []; b.push_u64_le(count); Kept { version: count, state: move b } }
+fn kept_of(count: u64) -> Kept { let b: Vec<u8> = []; b.push_u64_le(count); Kept { version: count, what: 0u64, state: move b } }
 
 struct GridWorld {
     nodes: Vec<Grid>

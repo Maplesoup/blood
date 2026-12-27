@@ -20,6 +20,10 @@ pub trait Letter {
 pub trait Actor<M> {
     fn fresh(key: u64) -> Self;
     fn handle(mut s: Self, key: u64, move m: M, mut out: Outbox<M>);
+    /// Who looks after this actor, and whom it looks after. Must say the same every time.
+    fn family(_key: u64) -> Family { Family {} }
+    /// What this actor is sent when it has dealt with the fall of `child`, if anything.
+    fn told(_child: u64) -> Option<M> { .None }
 }
 
 pub struct Mail<M> { key: u64, msg: M }
@@ -95,11 +99,11 @@ pub layer Room.Chaos(move rng: std.sync.Atomic<u64>, victims: u64): Room needs {
 }
 
 /// `retry` more tries for a message that crashes its actor; more than `max` crashes within `window`
-/// nanoseconds stop the actor; `batch` messages at most in one turn; `cap` waiting ones, `0` for any.
+/// nanoseconds and the actor has fallen (see `tree.blood`); `batch` messages at most in one turn; `cap` waiting ones, `0` for any.
 @derive(Copy) pub struct Limits { retry: u64 = 0u64, max: u64 = 5u64, window: u64 = 1_000_000_000u64, batch: u64 = 64u64, cap: u64 = 0u64 }
 
 /// An actor at work or at rest.
-pub struct Seat<S> { key: u64, shard: u64, version: u64, state: S }
+pub struct Seat<S> { key: u64, shard: u64, state: S }
 
 priv struct Book<M> { keep: Option<M> = .None, attempts: u64 = 0u64, crashes: u64 = 0u64, since: u64 = 0u64 }
 
@@ -111,6 +115,11 @@ pub struct Slot<S, M> {
     shard: std.sync.Atomic<u64>
     owed: std.sync.Atomic<u64>
     nudge: std.sync.Atomic<u64>
+    /// Grows with every change, crashes included.
+    version: std.sync.Atomic<u64>
+    /// Whether it is live or down, and what it has been told to do about it.
+    what: std.sync.Atomic<u64>
+    order: std.sync.Atomic<u64>
 }
 
 priv enum Slip<M> {
@@ -156,6 +165,14 @@ pub struct Pool<S, M> {
     desk: std.sync.Channel<Slip<M>>
     jobs: std.sync.Channel<Errand<M>>
     tickets: std.sync.Atomic<u64>
+    /// Families: calls for actors here and elsewhere, and what is being done about them.
+    calls: std.sync.Channel<Call>
+    calls_away: std.sync.Channel<Call>
+    wards: std.sync.Mutex<Wards>
+    /// Calls not dealt with, things unfinished, and fallen actors.
+    posted: std.sync.Atomic<u64>
+    unrest: std.sync.Atomic<u64>
+    held: std.sync.Atomic<u64>
     /// Asks and waits not over yet.
     pending: std.sync.Atomic<u64>
     /// One lane per worker, one per spare, one for sends from outside.
@@ -179,6 +196,7 @@ pub struct Pool<S, M> {
 @inline priv fn bump(a: std.sync.Atomic<u64>, n: u64) { let _ = a.fetch_add(n, std.sync.Ordering.SeqCst) }
 @inline priv fn lower(a: std.sync.Atomic<u64>, n: u64) { let _ = a.fetch_sub(n, std.sync.Ordering.SeqCst) }
 @inline priv fn set(a: std.sync.Atomic<u64>, v: u64) { a.store(v, std.sync.Ordering.SeqCst) }
+@inline priv fn swapped(a: std.sync.Atomic<u64>, v: u64) -> u64 { a.swap(v, std.sync.Ordering.SeqCst) }
 @inline priv fn turned(a: std.sync.Atomic<u64>, from: u64, to: u64) -> bool { let (_, won) = a.compare_exchange(from, to, std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst); won }
 @inline pub fn read(a: std.sync.Atomic<u64>) -> u64 { a.load(std.sync.Ordering.SeqCst) }
 
@@ -192,6 +210,7 @@ pub fn pool_new<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter
         slots.push_linear(Slot<S, M> {
             mail: std.sync.Mailbox.new<M, Option<Seat<S>>>(.None), book: std.sync.Mutex.new(Book<M> {})
             key: std.sync.Atomic.new(0u64), shard: std.sync.Atomic.new(0u64), owed: std.sync.Atomic.new(0u64), nudge: std.sync.Atomic.new(0u64)
+            version: std.sync.Atomic.new(0u64), what: std.sync.Atomic.new(LIVE), order: std.sync.Atomic.new(NONE)
         })
     }
     let doors = Vec.new_linear<std.sync.Mutex<Door>>()
@@ -204,6 +223,8 @@ pub fn pool_new<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter
         slots: move slots, free: std.sync.Mutex.new([room - 1u64 - i for i in 0u64..room]), doors: move doors, busy: atomics(SHARDS)
         gates: atomics(SHARDS), known: atomics((workers + SPARES) * KNOWN * 3u64)
         away: std.sync.Channel.new(0u64), changed: move changed, copies: std.sync.Channel.new(0u64), copying: std.sync.Atomic.new(0u64)
+        calls: std.sync.Channel.new(0u64), calls_away: std.sync.Channel.new(0u64), wards: std.sync.Mutex.new(Wards {})
+        posted: std.sync.Atomic.new(0u64), unrest: std.sync.Atomic.new(0u64), held: std.sync.Atomic.new(0u64)
         desk: std.sync.Channel.new(0u64), jobs: std.sync.Channel.new(0u64), tickets: std.sync.Atomic.new(0u64), pending: std.sync.Atomic.new(0u64)
         lanes: move lanes, idle: std.sync.Atomic.new(0u64), wake: std.sync.Channel.new(0u64)
         beats: atomics((workers + SPARES) * STEP), tallies: atomics((workers + SPARES) * STEP)
@@ -214,7 +235,7 @@ pub fn pool_new<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter
 
 /// Ends a pool no worker runs any more.
 pub fn pool_drop<S: std.Portable, M: std.Portable + std.Storable>(move p: Pool<S, M>) {
-    let Pool { slots, free, doors, away, changed, copies, desk, jobs, lanes, wake, .. } = move p
+    let Pool { slots, free, doors, away, changed, copies, calls, calls_away, wards, desk, jobs, lanes, wake, .. } = move p
     Vec.drain_with(move slots) { move s =>
         let Slot { mail, book, .. } = move s
         std.sync.Mailbox.release<M, Option<Seat<S>>>(move mail)
@@ -226,6 +247,9 @@ pub fn pool_drop<S: std.Portable, M: std.Portable + std.Storable>(move p: Pool<S
     Vec.drain_with(move changed) { move l => let _ = std.sync.Mutex.into_inner(move l) }
     std.sync.Channel.release<Mail<M>>(move away)
     std.sync.Channel.release<(u64, Kept)>(move copies)
+    std.sync.Channel.release<Call>(move calls)
+    std.sync.Channel.release<Call>(move calls_away)
+    let _ = std.sync.Mutex.into_inner(move wards)
     std.sync.Channel.release<Slip<M>>(move desk)
     std.sync.Channel.release<Errand<M>>(move jobs)
     std.sync.Channel.release<u64>(move wake)
@@ -241,6 +265,7 @@ pub fn pool_halt<S, M>(p: Pool<S, M>) {
     bump(p.halted, 1u64)
     std.sync.Channel.close(p.wake)
     std.sync.Channel.close(p.desk)
+    std.sync.Channel.close(p.calls)
     std.sync.Channel.close(p.jobs)
 }
 
@@ -477,10 +502,12 @@ pub fn io_run<S: std.Portable, M: std.Portable + std.Storable>(p: Pool<S, M>, at
 
 // ---- Running ----
 
-priv fn pack_state<S: bind.Pack>(seat: Seat<S>) -> Kept {
+/// The actor in place `i` as another node would keep it.
+priv fn pack_state<S: bind.Pack, M>(p: Pool<S, M>, i: u64, seat: Option<Seat<S>>) -> Kept {
     let state: Vec<u8> = []
-    bind.Pack.pack(seat.state, mut state.items)
-    Kept { version: seat.version, state: move state }
+    let what = read(p.slots[i].what)
+    if seat is .Some(at) { bind.Pack.pack(at.state, mut state.items) } else if what == LIVE { what = BLANK }
+    Kept { version: peek(p.slots[i].version), what, state: move state }
 }
 
 // What a place's `nudge` says: its last change is copied; it is on a list of changed ones; or the copier has
@@ -497,11 +524,11 @@ priv fn list_change<S, M>(p: Pool<S, M>, lane: u64, i: u64) {
 }
 
 /// After a turn: makes known that the actor changed, and copies it if that is overdue.
-priv fn show<S: bind.Pack, M>(p: Pool<S, M>, me: u64, i: u64, seat: Seat<S>) {
+priv fn show<S: bind.Pack, M>(p: Pool<S, M>, me: u64, i: u64, seat: Option<Seat<S>>) {
     if peek(p.copying) == 0u64 { return }
     if read(p.slots[i].nudge) == WANTED {
         set(p.slots[i].nudge, COPIED)
-        let _ = p.copies.try_send((seat.key, pack_state(seat)))
+        let _ = p.copies.try_send((peek(p.slots[i].key), pack_state(p, i, seat)))
     } else { list_change(p, me, i) }
 }
 
@@ -526,16 +553,19 @@ pub fn pool_changes<S: std.Portable + std.Storable + bind.Pack, M: std.Portable 
 }
 
 priv fn fetch<S: std.Portable + std.Storable + bind.Pack, M: std.Portable + std.Storable>(p: Pool<S, M>, i: u64, mut late: Vec<u64>, mut out: Vec<(u64, Kept)>) {
-    if !std.sync.Mailbox.claim<M, Option<Seat<S>>>(p.slots[i].mail) {
-        if std.sync.Mailbox.stopped<M, Option<Seat<S>>>(p.slots[i].mail) { set(p.slots[i].nudge, COPIED) } else { late.push(i) }
+    if read(p.slots[i].what) == FALLEN {
+        let got: Option<(u64, Kept)> = p.wards.with { mut _w =>
+            if read(p.slots[i].what) != FALLEN { .None } else { set(p.slots[i].nudge, COPIED); .Some((peek(p.slots[i].key), Kept { version: peek(p.slots[i].version), what: FALLEN, state: [] })) }
+        }
+        if move got is .Some(k) { out.push(move k) } else { late.push(i) }
         return
     }
+    if !std.sync.Mailbox.claim<M, Option<Seat<S>>>(p.slots[i].mail) { late.push(i); return }
     set(p.slots[i].nudge, COPIED)
     let shard = peek(p.slots[i].shard)
-    if move std.sync.Mailbox.swap_own<M, Option<Seat<S>>>(p.slots[i].mail, .None) is .Some(seat) {
-        out.push((seat.key, pack_state(seat)))
-        let _ = std.sync.Mailbox.swap_own<M, Option<Seat<S>>>(p.slots[i].mail, .Some(move seat))
-    }
+    let seat = std.sync.Mailbox.swap_own<M, Option<Seat<S>>>(p.slots[i].mail, .None)
+    out.push((peek(p.slots[i].key), pack_state(p, i, seat)))
+    let _ = std.sync.Mailbox.swap_own<M, Option<Seat<S>>>(p.slots[i].mail, move seat)
     if !rest(p, i, shard) { enqueue(p, outside(p), i) }
 }
 
@@ -556,20 +586,24 @@ priv fn rest<S: std.Portable, M: std.Portable + std.Storable>(p: Pool<S, M>, i: 
 priv fn turn<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone>(p: Pool<S, M>, me: u64, i: u64, mut hold: u64) -> bool needs { Room } {
     let key = peek(p.slots[i].key)
     let shard = peek(p.slots[i].shard)
+    if peek(p.slots[i].order) != NONE { if !obey(p, me, i) { leave_be(p, me, i) }; return false }
+    if peek(p.slots[i].what) == HALTED { discard(p, i); leave_be(p, me, i); return false }
     Room.enter(i)
     let seat = match std.sync.Mailbox.swap_own<M, Option<Seat<S>>>(p.slots[i].mail, .None) {
         .Some(s) => s
-        .None => Seat<S> { key, shard, version: 0u64, state: Actor.fresh(key) }
+        .None => Seat<S> { key, shard, state: Actor.fresh(key) }
     }
     Room.leave()
     let left = p.limits.batch
     loop {
         let got = std.sync.Mailbox.take<M, Option<Seat<S>>>(p.slots[i].mail)
-        if left == 0u64 || got is .None {
+        if left == 0u64 || got is .None || peek(p.slots[i].order) != NONE {
+            let told = peek(p.slots[i].order) != NONE
             if move got is .Some(m) { std.sync.Mailbox.put_back<M, Option<Seat<S>>>(p.slots[i].mail, move m) }
-            show(p, me, i, seat)
-            let _ = std.sync.Mailbox.swap_own<M, Option<Seat<S>>>(p.slots[i].mail, .Some(move seat))
-            if left > 0u64 { if rest(p, i, shard) { return false } }
+            let back: Option<Seat<S>> = .Some(move seat)
+            show(p, me, i, back)
+            let _ = std.sync.Mailbox.swap_own<M, Option<Seat<S>>>(p.slots[i].mail, move back)
+            if left > 0u64 && !told { if rest(p, i, shard) { return false } }
             enqueue(p, me, i)
             return false
         }
@@ -582,7 +616,7 @@ priv fn turn<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + 
         seat.state.handle(key, move msg, mut out)
         Room.leave()
         if Room.fault(key) { return true }
-        seat.version += 1u64
+        put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
         let Outbox { one, two, more, asks } = move out
         if move one is .Some(m) { post_out(p, me, move m, mut hold) }
         if move two is .Some(m) { post_out(p, me, move m, mut hold) }
@@ -615,29 +649,42 @@ priv fn book_crash<M: std.Portable + std.Storable>(b: std.sync.Mutex<Book<M>>, l
     }
 }
 
-/// Puts the crashed actor in place `i` back in service, starting afresh, or stops it for good.
-priv fn recover<S: std.Portable, M: std.Portable + std.Storable>(p: Pool<S, M>, me: u64, i: u64) needs { Room } {
+/// Puts the crashed actor in place `i` back in service, starting afresh, or leaves it to its parent.
+priv fn recover<S: Actor<M> + std.Portable, M: std.Portable + std.Storable>(p: Pool<S, M>, me: u64, i: u64) needs { Room } {
     Room.leave()
     Room.kill(i)
     bump(p.crashes, 1u64)
     let shard = peek(p.slots[i].shard)
-    let (again, stop) = book_crash(p.slots[i].book, p.limits, Room.now())
+    let family = Actor.family<S>(peek(p.slots[i].key))
+    let limits = p.limits
+    // Where one falling concerns the others, its parent must see every fall.
+    if family.parent is .Some(sup) && Actor.family<S>(sup).how != .One { limits.max = 0u64 }
+    put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
+    if peek(p.copying) != 0u64 { list_change(p, me, i) }
+    let (again, stop) = book_crash(p.slots[i].book, limits, Room.now())
     let lost = 0u64
     match move again {
         .Some(m) => std.sync.Mailbox.put_back<M, Option<Seat<S>>>(p.slots[i].mail, move m)
         .None => lost = 1u64
     }
-    if stop {
-        lost += std.sync.Mailbox.stop<M, Option<Seat<S>>>(p.slots[i].mail)
-        bump(p.stops, 1u64)
-    }
     bump(p.dead, lost)
     put(p.slots[i].owed, peek(p.slots[i].owed) + lost)
+    let key = peek(p.slots[i].key)
+    if stop && family.parent is .Some(_) {
+        // Counted before it is held, so that [[pool_calm]] never misses it.
+        bump(p.posted, 1u64)
+        hold(p, i)
+        call(p, .Down { key })
+        lower(p.posted, 1u64)
+        return
+    }
     if stop {
-        let owed = peek(p.slots[i].owed)
-        put(p.slots[i].owed, 0u64)
-        lower(p.busy[shard], owed)
-    } else if !rest(p, i, shard) { enqueue(p, me, i) }
+        bump(p.stops, 1u64)
+        become(p, i, HALTED)
+        discard(p, i)
+        if family.kids.len() > 0u64 { call(p, .Down { key }) }
+    }
+    if !rest(p, i, shard) { enqueue(p, me, i) }
 }
 
 priv fn worker<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone>(p: Pool<S, M>, me: u64, at: std.sync.Atomic<u64>, spare: bool) needs { Room } {
@@ -645,7 +692,9 @@ priv fn worker<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter 
     let hold = NOBODY
     let run = 0u64
     let turns = 0u64
-    let beat = peek(p.beats[me * STEP]) / 2u64 * 2u64
+    // Odd means at work, as whoever crashed here was.
+    let beat = peek(p.beats[me * STEP]) / 2u64 * 2u64 + 2u64
+    put(p.beats[me * STEP], beat)
     loop {
         if hold != NOBODY && run >= HOLD_RUN {
             // Give way to whoever waits here. With nobody waiting, handing over only moves the work.
@@ -699,6 +748,7 @@ pub fn pool_run<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter
         let ks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
         for me in 0u64..workers { ks.push(fork { keeper(p, me, false) }) }
         let desk = fork { desk_loop(p) }
+        let wards = fork { ward_loop(p) }
         let last: Vec<u64> = [0u64 for _ in 0u64..workers + SPARES]
         let looks: Vec<u64> = [0u64 for _ in 0u64..workers + SPARES]
         let task: Vec<u64> = [i for i in 0u64..workers]
@@ -711,8 +761,9 @@ pub fn pool_run<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter
                 let b = peek(p.beats[i * STEP])
                 looks[i] = if b % 2u64 == 1u64 && b == last[i] { looks[i] + 1u64 } else { 0u64 }
                 last[i] = b
+                if std.tasks.Task.is_finished(ks[task[i]]) { free = i; continue }
+                live += 1u64
                 if looks[i] >= STUCK_LOOKS { stuck += 1u64 }
-                if std.tasks.Task.is_finished(ks[task[i]]) { free = i } else { live += 1u64 }
             }
             put(p.stuck, stuck)
             if stuck > 0u64 && live - stuck < workers && free < workers + SPARES && work_waits(p) {
@@ -722,6 +773,7 @@ pub fn pool_run<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter
         }
         for k in move ks { std.tasks.Task.join_ok(move k) }
         std.tasks.Task.join_ok(move desk)
+        std.tasks.Task.join_ok(move wards)
     }
 }
 
@@ -729,35 +781,60 @@ pub fn pool_run<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter
 
 /// Opens shard `shard` with `actors` in it.
 pub fn shard_open<S: std.Portable + std.Storable + bind.Pack, M: std.Portable + std.Storable>(p: Pool<S, M>, shard: u64, actors: Vec<(u64, Kept)>) {
+    let down: Vec<u64> = []
     for (key, k) in actors {
-        let state: Option<S> = try { let r = bind.reader(k.state.view_of())?; .Some(bind.Pack.unpack(k.state.view_of(), mut r)?) } catch { _ => .None }
-        let .Some(st) = move state else { bump(p.dead, 1u64); continue }
+        let live = k.what == LIVE
+        let state: Option<S> = if !live { .None } else { try { let r = bind.reader(k.state.view_of())?; .Some(bind.Pack.unpack(k.state.view_of(), mut r)?) } catch { _ => .None } }
+        if live && state is .None { bump(p.dead, 1u64); continue }
+        let seat: Option<Seat<S>> = match move state { .Some(st) => .Some(Seat<S> { key, shard, state: move st }), .None => .None }
         let i = p.free.with { mut f => f.pop() ?? NOBODY }
         if i == NOBODY { bump(p.dead, 1u64); continue }
         // Only a look by the copier or by [[pool_sum]] can be in the way, and not for long.
         let _ = std.sync.Mailbox.seize<M, Option<Seat<S>>>(p.slots[i].mail)
         put(p.slots[i].key, key)
         put(p.slots[i].shard, shard)
-        let _ = std.sync.Mailbox.swap_own<M, Option<Seat<S>>>(p.slots[i].mail, .Some(Seat<S> { key, shard, version: k.version, state: move st }))
-        std.sync.Mailbox.restart<M, Option<Seat<S>>>(p.slots[i].mail)
+        let _ = std.sync.Mailbox.swap_own<M, Option<Seat<S>>>(p.slots[i].mail, move seat)
+        put(p.slots[i].version, k.version)
+        if k.what == FALLEN || k.what == HALTED { become(p, i, k.what); down.push(key) }
+        if k.what != FALLEN { std.sync.Mailbox.restart<M, Option<Seat<S>>>(p.slots[i].mail) }
         p.doors[shard].with { mut d => let _ = d.map.insert(key, i) }
     }
     open_door(p, shard)
+    for key in down { call(p, .Down { key }) }
 }
 
 /// Lets no new message into shard `shard`. What comes goes `away`.
 pub fn shard_close<S, M>(p: Pool<S, M>, shard: u64) { p.doors[shard].with { mut d => if d.open { d.open = false; bump(p.gates[shard], 1u64) } } }
 
 /// Takes the actors out of a closed shard once it has nothing left to do. `.None` until then.
-pub fn shard_empty<S: std.Portable + std.Storable + bind.Pack, M: std.Portable + std.Storable>(p: Pool<S, M>, shard: u64) -> Option<Vec<(u64, Kept)>> needs { Room } {
-    if read(p.busy[shard]) != 0u64 { return .None }
+pub fn shard_empty<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: std.Portable + std.Storable>(p: Pool<S, M>, shard: u64) -> Option<Vec<(u64, Kept)>> needs { Room } {
+    if read(p.busy[shard]) != 0u64 && read(p.held) == 0u64 { return .None }
+    p.wards.with { mut _w => empty_out(p, shard) }
+}
+
+/// Under `wards`, whose the fallen actors are.
+priv fn empty_out<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: std.Portable + std.Storable>(p: Pool<S, M>, shard: u64) -> Option<Vec<(u64, Kept)>> needs { Room } {
+    if read(p.busy[shard]) != 0u64 {
+        // What waits for a fallen actor goes ahead: its parent's answer may only find it where it is going.
+        let here = p.doors[shard].with { mut d => d.map.entries() }
+        for (key, i) in here {
+            if read(p.slots[i].what) != FALLEN { continue }
+            while move std.sync.Mailbox.take<M, Option<Seat<S>>>(p.slots[i].mail) is .Some(m) { let _ = p.away.try_send(Mail<M> { key, msg: move m }); lower(p.busy[shard], 1u64) }
+        }
+        if read(p.busy[shard]) != 0u64 { return .None }
+    }
     let all = p.doors[shard].with { mut d => std.mem.replace(mut d.map, std.Map.new<u64, u64>()) }
     let out: Vec<(u64, Kept)> = []
     for (key, i) in all.entries() {
-        let _ = std.sync.Mailbox.seize<M, Option<Seat<S>>>(p.slots[i].mail)
-        // A crashed actor has no state here. The last copy its keeper has is the best there is.
-        if move std.sync.Mailbox.swap_own<M, Option<Seat<S>>>(p.slots[i].mail, .None) is .Some(seat) { out.push((key, pack_state(seat))) }
+        if read(p.slots[i].what) != FALLEN { let _ = std.sync.Mailbox.seize<M, Option<Seat<S>>>(p.slots[i].mail) }
+        let _ = obey(p, outside(p), i)
+        let seat = std.sync.Mailbox.swap_own<M, Option<Seat<S>>>(p.slots[i].mail, .None)
+        out.push((key, pack_state(p, i, seat)))
+        // Before its memory goes.
+        let _ = move seat
         Room.kill(i)
+        become(p, i, LIVE)
+        put(p.slots[i].version, 0u64)
         put(p.slots[i].nudge, COPIED)
         clear_book(p.slots[i].book)
         std.sync.Mailbox.restart<M, Option<Seat<S>>>(p.slots[i].mail)
@@ -780,6 +857,7 @@ pub fn pool_sum<S: std.Portable + std.Storable + bind.Pack, M: std.Portable + st
     for s in 0u64..SHARDS {
         let all = p.doors[s].with { mut d => d.map.values() }
         for i in all {
+            if read(p.slots[i].what) == FALLEN { continue }
             if !std.sync.Mailbox.claim<M, Option<Seat<S>>>(p.slots[i].mail) { return .None }
             let seat = std.sync.Mailbox.swap_own<M, Option<Seat<S>>>(p.slots[i].mail, .None)
             if seat is .Some(at) { sum += f(at.state) }

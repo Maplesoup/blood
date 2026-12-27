@@ -29,8 +29,8 @@ priv const GRID_AT: u64 = 0xFFFF_FFFFu64
 priv const HOPS: u64 = 4u64
 priv const REST: u64 = 100u64
 
-/// An actor at rest. A higher version is later.
-@derive(bind.Pack) pub struct Kept { version: u64, state: Vec<u8> }
+/// An actor at rest. A higher version is later. `what` tells a live one from one that is down.
+@derive(bind.Pack) pub struct Kept { version: u64, what: u64, state: Vec<u8> }
 
 @derive(bind.Pack) pub enum GridMsg {
     /// A message for the actor `key`.

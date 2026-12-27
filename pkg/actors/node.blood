@@ -110,8 +110,13 @@ priv fn flush<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter +
             .Open { shard, actors } => shard_open(p, shard, actors)
             .Close { shard } => shard_close(p, shard)
             .Recopy { shard } => shard_recopy(p, shard)
+            // The first byte tells a letter from a call.
+            .Deliver { body, .. } if body.len() > 0u64 && body[0] == CALL => {
+                let r: Option<Call> = try { let at = bind.reader(body.view_of()[1u64..body.len()])?; .Some(bind.Pack.unpack(body.view_of()[1u64..body.len()], mut at)?) } catch { _ => .None }
+                if r is .Some(c) { call(p, c) }
+            }
             .Deliver { key, body, .. } => {
-                let m: Option<M> = try { let r = bind.reader(body.view_of())?; .Some(bind.Pack.unpack(body.view_of(), mut r)?) } catch { _ => .None }
+                let m: Option<M> = try { let r = bind.reader(body.view_of()[1u64..body.len()])?; .Some(bind.Pack.unpack(body.view_of()[1u64..body.len()], mut r)?) } catch { _ => .None }
                 if move m is .Some(msg) { tell(p, key, move msg) } else { bump(p.dead, 1u64) }
             }
         }
@@ -234,7 +239,7 @@ priv fn away_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Lett
         while batch.len() < 256u64 { if p.away.try_recv() is .Ok(m) { batch.push(move m) } else { break } }
         let ready: Vec<(u64, Vec<u8>)> = []
         for m in batch {
-            let bytes: Vec<u8> = []
+            let bytes: Vec<u8> = [LETTER]
             bind.Pack.pack(m.msg, mut bytes.items)
             ready.push((m.key, move bytes))
         }
@@ -245,6 +250,20 @@ priv fn away_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Lett
             for (key, body) in move ready { cast(mut c, now, key, move body) }
             flush(w, mut c, udp, p)
         }
+    }
+}
+
+priv const LETTER: u8 = 0u8
+priv const CALL: u8 = 1u8
+
+/// Sends calls about families to the nodes they are for.
+priv fn call_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, udp: std.os.Fd, p: Pool<S, M>) needs { Room, Watch, std.sys.Net } {
+    loop {
+        let c = try { p.calls_away.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        let to = match c { .Down { key } => key, .Fell { sup, .. } => sup, .Do { key, .. } => key, .Done { sup, .. } => sup }
+        let bytes: Vec<u8> = [CALL]
+        bind.Pack.pack(c, mut bytes.items)
+        w.core.with { mut g => cast(mut g, Room.now() / 1_000_000u64, to, bytes.clone()); flush(w, mut g, udp, p) }
     }
 }
 
@@ -285,6 +304,7 @@ pub fn serve<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + 
         ts.push(fork { accept_loop(w, tcp) })
         ts.push(fork { away_loop(w, udp, p) })
         ts.push(fork { copy_loop(w, udp, p) })
+        ts.push(fork { call_loop(w, udp, p) })
         for s in 0u64..PEERS {
             ts.push(fork { lane_loop(w, s, udp, p) })
             ts.push(fork { guest_loop(w, udp, p) })

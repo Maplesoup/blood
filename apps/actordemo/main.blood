@@ -20,6 +20,8 @@ namespace actordemo
 
 impl actors.Letter for Order { fn buffer(m: Order) -> Option<[u8]> { if m is .Memo { .. } | .Write { .. } { .None } else { .Some([]) } } }
 
+const FAMILIES: u64 = 1_000_000u64
+
 impl actors.Actor<Order> for Account {
     fn fresh(_key: u64) -> Account { Account { paid: 0u64, seen: 0u64, memo: "" } }
     fn handle(mut s: Account, key: u64, move m: Order, mut out: actors.Outbox<Order>) {
@@ -51,6 +53,13 @@ impl actors.Actor<Order> for Account {
             }
         }
     }
+    /// From `FAMILIES` on, tens look after four accounts each, which start afresh together, and one looks after all.
+    fn family(key: u64) -> actors.Family {
+        if key < FAMILIES { return actors.Family {} }
+        let sup = key / 10u64 * 10u64
+        if key != sup { return actors.Family { parent: .Some(sup) } }
+        actors.Family { parent: .Some(FAMILIES - 1u64), kids: [sup + 1u64, sup + 2u64, sup + 3u64, sup + 4u64], how: .All }
+    }
 }
 
 shareable extern service Host { fn say(what: u64, a: u64, b: u64) = "demo_say" }
@@ -67,6 +76,34 @@ priv fn write_out(job: Order) -> Order needs { std.sys.Fs, std.sys.Clock } {
     if how == 4u64 { std.sys.Clock.sleep(std.time.millis(20)); return .Saved { bytes: 1u64 } }
     if how == 3u64 { std.sys.Clock.sleep(std.time.millis(600)) }
     try { std.sys.write_text(path, text)?; .Saved { bytes: 1u64 } } catch { _ => .Refused }
+}
+
+/// `n` families of four lose one of theirs each, and all four of each start afresh.
+@export("demo_tree") pub fn demo_tree(n: u64) {
+    provide { Host, actors.RegionSys, actors.Room.Regions, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        actors.Room.table(n * 5u64 + 1u64)
+        let p: actors.Pool<Account, Order> = actors.pool_new<Account, Order>(n * 5u64 + 1u64, 2u64, actors.Limits {})
+        actors.pool_open_all(p)
+        scope {
+            let r = fork { actors.pool_run(p) }
+            for f in 0u64..n { for k in 1u64..5u64 { actors.tell(p, FAMILIES + f * 10u64 + k, .Pay { amount: 1u64 }) } }
+            at_peace(p)
+            let start = actors.Room.now()
+            for f in 0u64..n { actors.tell(p, FAMILIES + f * 10u64 + 2u64, .Bust { size: 1000u64 }) }
+            at_peace(p)
+            Host.say(19u64, n, actors.Room.now() - start)
+            Host.say(18u64, actors.pool_down(p).0, actors.pool_down(p).1)
+            Host.say(20u64, actors.pool_sum(p, paid_of) ?? 9u64, 0u64)
+            actors.pool_halt(p)
+            std.tasks.Task.join_ok(move r)
+        }
+        actors.pool_drop(move p)
+    }
+}
+
+priv fn at_peace(p: actors.Pool<Account, Order>) needs { std.sys.Clock } {
+    let n = 0u64
+    while n < 3u64 { n = if actors.pool_quiet(p) && actors.pool_calm(p) { n + 1u64 } else { 0u64 }; std.sys.Clock.sleep(std.time.nanos(20_000)) }
 }
 
 /// `n` accounts save themselves, each content to wait `wait` milliseconds; then one of each kind of trouble; then hops while every I/O worker is stuck.
@@ -151,7 +188,7 @@ priv fn paid_of(a: Account) -> u64 { a.paid }
 }
 
 /// Serves as a node. With `payments`, sends that many to `accounts` accounts once `wait` nodes are up.
-@export("demo_node") pub fn demo_node(node: u64, epoch: u64, addr: u64, seed_node: u64, seed_addr: u64, wait: u64, payments: u64, accounts: u64, asks: u64) {
+@export("demo_node") pub fn demo_node(node: u64, epoch: u64, addr: u64, seed_node: u64, seed_addr: u64, wait: u64, payments: u64, accounts: u64, asks: u64, families: u64) {
     provide { Host, actors.RegionSys, actors.Room.Regions, Tell, std.sys.Net.Live, std.sys.SystemFs, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         actors.Room.table(50_000u64)
         let p: actors.Pool<Account, Order> = actors.pool_new<Account, Order>(50_000u64, 2u64, actors.Limits {})
@@ -167,6 +204,7 @@ priv fn paid_of(a: Account) -> u64 { a.paid }
                 let io = fork { actors.io_run(p, 16u64) { _key, job => write_out(job) } }
                 let sent = payments == 0u64
                 let told = (0u64, 0u64, 0u64)
+                let lying = (0u64, 0u64)
                 while true {
                     try { std.tasks.sleep(std.time.millis(100))? } catch { std.tasks.Cancelled { .. } => break }
                     if !sent && actors.wire_alive(w) >= wait && actors.wire_holds(w) > 0u64 {
@@ -175,6 +213,14 @@ priv fn paid_of(a: Account) -> u64 { a.paid }
                         let start = actors.Room.now()
                         for i in 0u64..payments { actors.tell(p, i % accounts, .Pay { amount: 1u64 }) }
                         Host.say(6u64, payments, actors.Room.now() - start)
+                        if families > 0u64 {
+                            for f in 0u64..families { for k in 1u64..5u64 { actors.tell(p, FAMILIES + f * 10u64 + k, .Pay { amount: 1u64 }) } }
+                            try { std.tasks.sleep(std.time.seconds(2))? } catch { std.tasks.Cancelled { .. } => break }
+                            for f in 0u64..families { actors.tell(p, FAMILIES + f * 10u64 + 2u64, .Bust { size: 1000u64 }) }
+                            Host.say(17u64, families, 0u64)
+                            try { std.tasks.sleep(std.time.seconds(8))? } catch { std.tasks.Cancelled { .. } => break }
+                            for f in 0u64..families { for k in 1u64..5u64 { actors.tell(p, FAMILIES + f * 10u64 + k, .Pay { amount: 1u64 }) } }
+                        }
                         if asks > 0u64 {
                             try { std.tasks.sleep(std.time.seconds(3))? } catch { std.tasks.Cancelled { .. } => break }
                             // Half ask for a slow job, half to be woken: each is worth 1 when its answer comes.
@@ -182,6 +228,8 @@ priv fn paid_of(a: Account) -> u64 { a.paid }
                             Host.say(16u64, asks, 0u64)
                         }
                     }
+                    let down = actors.pool_down(p)
+                    if down != lying { lying = down; Host.say(18u64, down.0, down.1) }
                     if actors.pool_sum(p, paid_of) is .Some(paid) {
                         let now = (actors.wire_holds(w), actors.pool_actors(p), paid)
                         if now != told { told = now; Host.say(7u64, now.0, now.1); Host.say(8u64, paid, actors.pool_handled(p)) }
