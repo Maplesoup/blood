@@ -1,6 +1,11 @@
-#!/bin/sh
-# One message at a time hopping between random accounts on three nodes.   sh hop_cluster.sh [HOPS]
-export BLOOD_RT_NOCACHE=1; N="${DEMO:-/tmp/actordemo} node"; rm -f /tmp/actordemo_hop
-$N 2 7602 1 7601 >/dev/null 2>&1 & A=$!; $N 3 7603 1 7601 >/dev/null 2>&1 & B=$!
-$N 1 7601 0 0 3 10000 10000 0 0 ${1:-50000} > /tmp/actordemo_hop 2>&1 & C=$!
-k=0; while [ $(grep -c hopping /tmp/actordemo_hop) -lt 3 ] && [ $k -lt 90 ]; do sleep 1; k=$((k+1)); done; grep hopping /tmp/actordemo_hop; kill -9 $A $B $C
+#!/bin/bash
+# Messages hopping between random accounts on NODES nodes, TOKENS (1) at a time.   bash hop_cluster.sh [HOPS] [NODES]
+# SPIN: how long guests stay awake, in nanoseconds. GRIND: first give account KEY this many steps of work.
+# PIN=1 gives every node a core of its own.
+export BLOOD_RT_NOCACHE=1; L=$(mktemp); NODES=${2:-3}; PIDS=""
+cpu() { cat /proc/$1/stat | awk '{print $14+$15}'; }
+i=2; while [ $i -le $NODES ]; do ${PIN:+taskset -c $((i-1))} ${DEMO:-/tmp/actordemo} node $i $((7600+i)) 1 7601 >/dev/null 2>&1 & PIDS="$PIDS $!"; i=$((i+1)); done
+${PIN:+taskset -c 0} ${DEMO:-/tmp/actordemo} node 1 7601 0 0 $NODES 10000 10000 0 0 ${1:-50000} > $L 2>&1 & PIDS="$PIDS $!"
+k=0; while [ "$(grep -c hopping $L)" -lt 3 ] && [ $k -lt 90 ]; do sleep 1; k=$((k+1)); done; grep hopping $L
+C=0; for p in $PIDS; do C=$((C+$(cpu $p))); done; echo "  processor time in all: $((C*10))ms"
+kill -9 $PIDS; rm -f $L

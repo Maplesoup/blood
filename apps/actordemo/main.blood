@@ -12,6 +12,8 @@ namespace actordemo
     Memo { text: str },
     /// Writes a memo of `size` bytes and then divides by zero.
     Bust { size: u64 },
+    /// Keeps the account busy.
+    Grind { steps: u64 },
     /// Asks for this account to be written to a file, or for a job that goes wrong in some `how`.
     Save { how: u64, wait: u64 },
     /// The job, what it answers, and what comes without an answer.
@@ -38,6 +40,11 @@ impl actors.Actor<Order> for Account {
             .Refused => s.paid += 1_000_000u64
             .NoAnswer => s.paid += 1_000_000_000u64
             .Write { .. } => ()
+            .Grind { steps } => {
+                let x = 88_172_645_463_325_252u64
+                for _ in 0u64..steps { x = x ^ (x << 13u64); x = x ^ (x >> 7u64); x = x ^ (x << 17u64) }
+                if x == 0u64 { s.paid += 1u64 }
+            }
             .Bust { size } => {
                 for _ in 0u64..size { s.memo.push("x") }
                 s.paid = 100u64 / (s.memo.len() - size)
@@ -62,7 +69,12 @@ impl actors.Actor<Order> for Account {
     }
 }
 
-shareable extern service Host { fn say(what: u64, a: u64, b: u64) = "demo_say" }
+shareable extern service Host {
+    fn say(what: u64, a: u64, b: u64) = "demo_say"
+    /// Settings from outside: 0 `SPIN` nanoseconds, 1 `TOKENS` hopping at once, 2 `GRIND` steps of
+    /// work, 3 `KEY` of the account to do it.
+    fn knob(which: u64) -> u64 = "demo_knob"
+}
 layer Tell: actors.Watch needs { Host } {
     fn note(what: actors.Notice) {
         match what { .Up { node } => Host.say(1u64, node, 0u64), .Down { node } => Host.say(2u64, node, 0u64), .Connected { node } => Host.say(3u64, node, 0u64), .Ended { node } => Host.say(4u64, node, 0u64) }
@@ -191,7 +203,7 @@ priv fn paid_of(a: Account) -> u64 { a.paid }
 @export("demo_node") pub fn demo_node(node: u64, epoch: u64, addr: u64, seed_node: u64, seed_addr: u64, wait: u64, payments: u64, accounts: u64, asks: u64, families: u64, hops: u64) {
     provide { Host, actors.RegionSys, actors.Room.Regions, Tell, std.sys.Net.Live, std.sys.SystemFs, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         actors.Room.table(50_000u64)
-        let p: actors.Pool<Account, Order> = actors.pool_new<Account, Order>(50_000u64, 2u64, actors.Limits {})
+        let p: actors.Pool<Account, Order> = actors.pool_new<Account, Order>(50_000u64, 2u64, actors.Limits { spin: Host.knob(0u64) })
         let w = actors.wire_new(actors.NodeSpec { node, epoch, addr, seed_node, seed_addr }, actors.Room.now())
         let up = try {
             let udp = std.sys.Net.socket(.V4, .Datagram)?
@@ -218,8 +230,13 @@ priv fn paid_of(a: Account) -> u64 { a.paid }
                             try { std.tasks.sleep(std.time.seconds(3))? } catch { std.tasks.Cancelled { .. } => break }
                             let from = actors.Room.now()
                             let last = (from, actors.pool_handled(p))
-                            actors.tell(p, 0u64, .Hop { left: hops - 1u64, among: accounts, x: 0x9E37_79B9u64 })
-                            while actors.Room.now() - last.0 < 300_000_000u64 {
+                            let tokens = std.num.max(Host.knob(1u64), 1u64)
+                            let grind = Host.knob(2u64)
+                            // One account is kept busy for a while first, and nobody else should mind.
+                            if grind > 0u64 { actors.tell(p, Host.knob(3u64), .Grind { steps: grind }); try { std.tasks.sleep(std.time.millis(30))? } catch { std.tasks.Cancelled { .. } => break } }
+                            from = actors.Room.now()
+                            for i in 0u64..tokens { actors.tell(p, i + 10u64, .Hop { left: hops / tokens - 1u64, among: accounts, x: (i + 1u64) * 0x9E37_79B9u64 }) }
+                            while actors.Room.now() - last.0 < (if grind > 0u64 { 6_000_000_000u64 } else { 300_000_000u64 }) {
                                 try { std.tasks.sleep(std.time.millis(1))? } catch { std.tasks.Cancelled { .. } => break }
                                 let n = actors.pool_handled(p)
                                 if n != last.1 { last = (actors.Room.now(), n) }

@@ -99,8 +99,9 @@ pub layer Room.Chaos(move rng: std.sync.Atomic<u64>, victims: u64): Room needs {
 }
 
 /// `retry` more tries for a message that crashes its actor; more than `max` crashes within `window`
-/// nanoseconds and the actor has fallen (see `tree.blood`); `batch` messages at most in one turn; `cap` waiting ones, `0` for any.
-@derive(Copy) pub struct Limits { retry: u64 = 0u64, max: u64 = 5u64, window: u64 = 1_000_000_000u64, batch: u64 = 64u64, cap: u64 = 0u64 }
+/// nanoseconds and the actor has fallen (see `tree.blood`); `batch` messages at most in one turn; `cap` waiting ones, `0` for any. A node's
+/// guests look out for `spin` nanoseconds for another message before they sleep, which costs that much of a core.
+@derive(Copy) pub struct Limits { retry: u64 = 0u64, max: u64 = 5u64, window: u64 = 1_000_000_000u64, batch: u64 = 64u64, cap: u64 = 0u64, spin: u64 = 0u64 }
 
 /// An actor at work or at rest.
 pub struct Seat<S> { key: u64, shard: u64, state: S }

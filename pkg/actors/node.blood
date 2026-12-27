@@ -270,7 +270,7 @@ priv fn guest_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Let
         if at == NOBODY { continue }
         while read(w.sitting[at]) == g + 1u64 {
             let frames: Vec<Frame> = []
-            let sane = w.chairs[at].with { mut h => read_some(mut h, mut frames) }
+            let sane = w.chairs[at].with { mut h => read_some(mut h, mut frames, p.limits.spin) }
             if frames.len() > 0u64 { serve_some(w, g, udp, p, move frames) }
             // Whoever reads it now will find the same end.
             if !sane && read(w.sitting[at]) == g + 1u64 {
@@ -283,9 +283,18 @@ priv fn guest_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Let
     }
 }
 
+/// Waits for something to read, awake for the first `spin` nanoseconds. `0` when there will be no more.
+priv fn look_out(fd: std.os.Fd, mut buf: std.bytes.Bytes, spin: u64) -> u64 needs { Room, std.sys.Net } {
+    if spin > 0u64 {
+        let end = Room.now() + spin
+        while Room.now() < end { if try { std.sys.Net.recv_now(fd, mut buf, 1_048_576u64)? } catch { std.sys.IoError { .. } => return 0u64 } is .Some(n) { return n } }
+    }
+    std.sys.Net.recv_upto(fd, mut buf, 1_048_576u64) ?? 0u64
+}
+
 /// Waits for more from a connection and takes the whole frames out of it. `false` at its end.
-priv fn read_some(mut c: Chair, mut frames: Vec<Frame>) -> bool needs { std.sys.Net } {
-    let n = if c.fd is .Some(fd) { std.sys.Net.recv_upto(fd, mut c.buf, 1_048_576u64) ?? 0u64 } else { 0u64 }
+priv fn read_some(mut c: Chair, mut frames: Vec<Frame>, spin: u64) -> bool needs { Room, std.sys.Net } {
+    let n = if c.fd is .Some(fd) { look_out(fd, mut c.buf, spin) } else { 0u64 }
     if n == 0u64 { return false }
     let at = 0u64
     let sane = true

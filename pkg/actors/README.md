@@ -79,7 +79,11 @@ What to know:
   sender can change places while their actor moves.
 - Changed actors are copied to a second node every 5ms, one copy each however often they changed. A node that
   dies takes with it the changes since, and the messages on their way to it. Those not yet sent go to its heir.
-- Messages between nodes that are ready at the same moment share a frame, and none waits for company.
+- Messages between nodes that are ready at the same moment share a frame, and none waits for company. A worker with
+  nothing else to do writes its own to the connection. While a worker sleeps, the thread that reads a message
+  runs the actor it is for, and another goes on reading if that takes more than 10ms or so.
+- `Limits.spin` keeps such a thread awake for so long after a message. 20us halved a lone hop with a core for every
+  node (13us to 6.5us), and made it slower with fewer cores than nodes.
   `NodeSpec.window` (1,024) is how many may be on their way to one node: more for a longer way, fewer to lose less.
 - A crashed actor starts afresh, and stays so when it moves.
 - `Letter.buffer` must name every heap buffer of a message or answer `.None`, which copies it.
@@ -99,7 +103,7 @@ Two cores, all nodes on one machine, medians, December 2026. `apps/actordemo/bea
 | 10,000 families of four restarted | 0.14s | 0.57s | |
 | 2M payments over three nodes, no backups | 2.4s | 2.8s | |
 | the same, every state kept on a second node | 2.6s | 6.3s | |
-| one message at a time over three nodes, a hop | 65us | 15us | |
+| one message at a time over three nodes, a hop | 17us | 15us | |
 
 Elixir has no backups of its own: here each process sends its state to a twin once it has emptied its mailbox. Its
 restarts run each child's `init`; Blood's wait for the next message. Pony has neither nodes nor restarts.
