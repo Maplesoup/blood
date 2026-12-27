@@ -299,6 +299,12 @@ impl Pack for u64 {
     }
 }
 
+/// A `Duration` packs as its nanoseconds.
+impl Pack for std.time.Duration {
+    @inline fn pack(x: Self, mut out: buf<u8>) { Pack.pack(x.ns, mut out) }
+    @inline fn unpack(bytes: [u8], mut r: Reader) -> std.time.Duration fails { Malformed } { std.time.Duration { ns: Pack.unpack(bytes, mut r)? } }
+}
+
 /// Bulk byte-buffer wire helpers used by derived `Pack` impls for `buf<u8>` and `Vec<u8>` fields.
 @overflow(wrap)
 pub fn pack_u8_buf(x: buf<u8>, mut out: buf<u8>) {

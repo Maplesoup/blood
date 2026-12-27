@@ -5,7 +5,7 @@ namespace actors
 struct Sky { lose: u64, slow: u64 }
 
 /// Work an actor has been given and will have done at `at`.
-struct Job { at: u64, shard: u64, key: u64, id: u64 }
+struct Chore5 { at: u64, shard: u64, key: u64, id: u64 }
 
 /// What runs the actors of one node, slowly. An actor's state is how many messages it has handled.
 struct Shop {
@@ -14,7 +14,7 @@ struct Shop {
     /// Which opening of the shard this is.
     gen: Vec<u64>
     actors: std.Map<u64, u64> = std.Map.new()
-    jobs: Vec<Job> = []
+    jobs: Vec<Chore5> = []
     gens: u64 = 0u64
     /// Things that must not happen.
     bad: u64 = 0u64
@@ -103,7 +103,7 @@ fn work_off(mut w: GridWorld, i: u64) {
             .Deliver { shard, key, body } => {
                 if !w.shops[i].open[shard] { w.shops[i].bad += 1u64 }
                 let at = w.now + roll5(mut w, 80u64)
-                w.shops[i].jobs.push(Job { at, shard, key, id: std.bytes.load_u64_le(body.view_of(), 0u64) })
+                w.shops[i].jobs.push(Chore5 { at, shard, key, id: std.bytes.load_u64_le(body.view_of(), 0u64) })
             }
             .Close { shard } => { w.shops[i].open[shard] = false; w.shops[i].closing[shard] = true }
             .Recopy { shard } => {
@@ -115,7 +115,7 @@ fn work_off(mut w: GridWorld, i: u64) {
     }
     let jobs = std.mem.take(mut w.shops[i].jobs)
     for d in jobs {
-        if d.at > w.now { w.shops[i].jobs.push(Job { at: d.at, shard: d.shard, key: d.key, id: d.id }); continue }
+        if d.at > w.now { w.shops[i].jobs.push(Chore5 { at: d.at, shard: d.shard, key: d.key, id: d.id }); continue }
         let n = (w.shops[i].actors.get(d.key) ?? 0u64) + 1u64
         let _ = w.shops[i].actors.insert(d.key, n)
         changed(mut w.nodes[i], w.now, [(d.key, kept_of(n))])

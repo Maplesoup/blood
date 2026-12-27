@@ -1,0 +1,227 @@
+/// What a writer of actors uses. An actor is a service whose first parameter is its state:
+///
+///     @derive(bind.Pack) pub struct Account { paid: u64, seen: u64 }
+///
+///     @derive(actors.Actor)
+///     pub service Bank {
+///         fn start(_me: actors.Id) -> Account { Account { paid: 0u64, seen: 0u64 } }
+///         // Told: returns nothing.
+///         fn pay(mut s: Account, amount: u64) { s.paid += amount }
+///         // Asked: what it returns is the answer.
+///         fn balance(s: Account) -> u64 { s.paid }
+///         fn check(mut _s: Account, other: actors.Id, mut out: actors.Out<Account>) {
+///             Bank.ask_balance(mut out, other, std.time.millis(500), Bank.then_checked(other))
+///         }
+///         // Gets an answer: takes an `actors.Reply`. What else it takes was said when asking.
+///         fn checked(mut s: Account, reply: actors.Reply<u64>, _other: actors.Id) {
+///             match reply { .Got(n) => s.seen = n, .TooLate => (), .Down => () }
+///         }
+///     }
+///
+/// That gives, for functions `x` of each kind:
+///
+///     told:    Bank.send_x(mut out, to, ..)    Bank.after_x(mut out, delay, ..)    Bank.pool_send_x(bank, to, ..)
+///     asked:   Bank.ask_x(mut out, to, .., within, then)                           Bank.pool_ask_x(bank, to, .., within)
+///     answer:  Bank.then_x(..)
+///
+/// A function may also take `me: actors.Id`, and `mut out: actors.Out<Account>` to send. What it sends leaves
+/// when it has finished, or not at all if it crashes. `start` makes the state. `family(me: actors.Id) -> actors.Family` and
+/// `child_fell(mut s: Account, child: actors.Id)` are optional (see `tree.blood`).
+///
+/// Input and output are done by jobs: a service with `@derive(actors.Jobs)`, whose layer may use what it likes.
+/// `Disk.job_save(..)` names one, and `actors.run(mut out, job, within, then)` has it done.
+namespace actors
+
+/// Who an actor is. It starts when something is first sent to it, on whichever node it belongs. Its
+/// `number` can be read, and two of them compared.
+@derive(Copy, Eq, Ord, Show, bind.Pack) pub struct Id { number: u64 }
+
+pub fn id(number: u64) -> Id { Id { number } }
+
+/// The end of a question. `Down` means that the one asked crashed on it or is not running.
+@derive(bind.Pack) pub enum Reply<R> { Got(R), TooLate, Down }
+
+/// Where a question came from. `ticket` 0 is nowhere.
+@derive(Copy, Eq, bind.Pack) pub struct Asker { node: u64 = 0u64, ticket: u64 = 0u64 }
+
+/// Values on their way, each kind in the order they were put in. The first few numbers need no memory, texts and
+/// bytes go along as they are, and anything else is packed.
+pub struct Parcel {
+    priv near: [u64; 6] = [0u64; 6], priv far: Vec<u64> = [], priv count: u64 = 0u64, priv taken: u64 = 0u64
+    priv bytes: Vec<u8> = [], priv at: u64 = 0u64
+    priv texts: Vec<str> = [], priv text_at: u64 = 0u64
+    priv blobs: Vec<Vec<u8>> = [], priv blob_at: u64 = 0u64
+}
+/// What of a parcel crosses to another node: one that nobody has taken anything from.
+@derive(bind.Pack) priv struct Crate { numbers: Vec<u64>, bytes: Vec<u8>, texts: Vec<str>, blobs: Vec<Vec<u8>> }
+impl bind.Pack for Parcel {
+    fn pack(x: Parcel, mut out: buf<u8>) {
+        let numbers: Vec<u64> = []
+        for i in 0u64..std.num.min(x.count, 6u64) { numbers.push(x.near[i]) }
+        for n in x.far { numbers.push(n) }
+        bind.Pack.pack(Crate { numbers, bytes: x.bytes.clone(), texts: x.texts.clone(), blobs: x.blobs.clone() }, mut out)
+    }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Parcel fails { std.Malformed } {
+        let c: Crate = bind.Pack.unpack(bytes, mut r)?
+        let Crate { numbers, bytes: b, texts, blobs } = move c
+        let p = Parcel { bytes: move b, texts: move texts, blobs: move blobs }
+        for n in numbers { pack_in_word(mut p, n) }
+        p
+    }
+}
+
+/// What a question comes back with.
+@derive(bind.Pack) pub enum Answer { Got { parcel: Parcel }, Down }
+
+/// What an actor sends while it handles something. `S` is its state, so that one kind of actor cannot send
+/// what only another understands.
+pub struct Out<S> { priv data: Parcel = Parcel {}, priv one: Option<Sent> = .None, priv two: Option<Sent> = .None, priv more: Vec<Sent> = [], priv thens: Vec<Parcel> = [], priv jobs: Vec<RawJob> = [] }
+
+@derive(Copy) priv enum Sent { To { key: u64 }, Later { ns: u64 }, Ask { key: u64, ns: u64 }, Run { ns: u64 } }
+
+/// What to do with an answer of type `R`: made by `then_x`, for the function `x` that takes a `Reply<R>`.
+pub struct Then<R> { priv data: Parcel }
+
+/// A job that answers `R`, made by `job_x`.
+pub struct Job<R> { priv raw: RawJob }
+pub struct RawJob { service: u64, data: Parcel }
+
+/// Has `job` done on another thread. Its answer goes to `then`, or `TooLate` after `within`.
+pub fn run<S, R>(mut out: Out<S>, move job: Job<R>, within: std.time.Duration, move then: Then<R>) {
+    let Job { raw } = move job
+    let Then { data } = move then
+    note(mut out, .Run { ns: ns_of(within) })
+    out.jobs.push(move raw)
+    out.thens.push(move data)
+}
+
+/// Nanoseconds; a negative time is none.
+pub fn ns_of(d: std.time.Duration) -> u64 { if d.ns > 0i64 { d.ns.to_u64() } else { 0u64 } }
+
+// What a function made for the wrong kind takes instead of its arguments, so that the compiler says what to use.
+
+/// This function is asked: use `ask_x`, or `pool_ask_x` outside actors.
+pub struct ItIsAsked { priv why: u64 }
+/// This function is told: use `send_x` or `after_x`, or `pool_send_x` outside actors.
+pub struct ItIsTold { priv why: u64 }
+/// This function gets an answer: name it with `then_x` when asking.
+pub struct ItGetsAnAnswer { priv why: u64 }
+/// Only a function that takes an `actors.Reply` can be given an answer.
+pub struct ItTakesNoReply { priv why: u64 }
+/// `start`, `family` and `child_fell` are called by the pool alone.
+pub struct ThePoolCallsIt { priv why: u64 }
+
+priv fn note<S>(mut o: Out<S>, x: Sent) { if o.one is .None { o.one = .Some(x) } else if o.two is .None { o.two = .Some(x) } else { o.more.push(x) } }
+
+// ---- What `@derive(actors.Actor)` writes, and what it calls ----
+
+/// Everything the pool asks of a kind of actor. Its messages and its state are one type, so that this needs no
+/// type parameters. Derived, never written by hand.
+pub trait Protocol {
+    fn start(me: Id) -> Self;
+    fn handle(mut s: Self, me: Id, move m: Self, mut out: Outbox<Self>);
+    fn family(me: Id) -> Family;
+    fn child_fell(child: Id) -> Option<Self>;
+    /// The one heap buffer `m` owns, or an empty slice for none. `.None` when it may own more.
+    fn buffer(m: Self) -> Option<[u8]>;
+    fn asker(m: Self) -> Asker;
+    fn asked_by(move m: Self, a: Asker) -> Self;
+    fn answered(move m: Self, move a: Answer) -> Self;
+    fn read(mut p: Parcel) -> Self;
+}
+
+pub fn pack_in<T: bind.Pack>(mut p: Parcel, x: T) { bind.Pack.pack(x, mut p.bytes.items) }
+pub fn pack_in_text(mut p: Parcel, move x: str) { p.texts.push(move x) }
+pub fn pack_in_blob(mut p: Parcel, move x: Vec<u8>) { p.blobs.push(move x) }
+
+pub fn pack_in_word(mut p: Parcel, x: u64) { if p.count < 6u64 { p.near[p.count] = x } else { p.far.push(x) }; p.count += 1u64 }
+pub fn pack_in_id(mut p: Parcel, x: Id) { pack_in_word(mut p, x.number) }
+
+/// Takes out what [[pack_in]] put in. A parcel is only opened by the code that filled it, or by its twin on a node
+/// with the same `schema`; anything else is a fault in the program.
+pub fn unpack_from<T: bind.Pack>(mut p: Parcel) -> T {
+    try {
+        let r = bind.reader(p.bytes.view_of())?
+        r.at = p.at
+        let x: T = bind.Pack.unpack(p.bytes.view_of(), mut r)?
+        p.at = r.at
+        x
+    } catch { _ => corrupt<T>() }
+}
+/// Ends the actor or the job that opened a parcel which is not what it should be.
+priv fn corrupt<T>() -> T { let none: Vec<u64> = []; let _ = none[none.len()]; corrupt<T>() }
+pub fn unpack_from_word(mut p: Parcel) -> u64 {
+    let i = p.taken
+    if i >= p.count { return corrupt<u64>() }
+    p.taken += 1u64
+    if i < 6u64 { p.near[i] } else { p.far[i - 6u64] }
+}
+pub fn unpack_from_id(mut p: Parcel) -> Id { Id { number: unpack_from_word(mut p) } }
+pub fn unpack_from_text(mut p: Parcel) -> str { let i = p.text_at; p.text_at += 1u64; std.mem.take(mut p.texts[i]) }
+pub fn unpack_from_blob(mut p: Parcel) -> Vec<u8> { let i = p.blob_at; p.blob_at += 1u64; std.mem.take(mut p.blobs[i]) }
+
+pub fn new_out<S>() -> Out<S> { Out<S> {} }
+pub fn send_begin<S>(mut o: Out<S>, to: Id) { note(mut o, .To { key: to.number }) }
+pub fn after_begin<S>(mut o: Out<S>, delay: std.time.Duration) { note(mut o, .Later { ns: ns_of(delay) }) }
+pub fn ask_begin<S, R>(mut o: Out<S>, to: Id, within: std.time.Duration, move then: Then<R>) {
+    let Then { data } = move then
+    note(mut o, .Ask { key: to.number, ns: ns_of(within) })
+    o.thens.push(move data)
+}
+pub fn out_put<S, T: bind.Pack>(mut o: Out<S>, x: T) { pack_in(mut o.data, x) }
+pub fn out_put_text<S>(mut o: Out<S>, move x: str) { pack_in_text(mut o.data, move x) }
+pub fn out_put_blob<S>(mut o: Out<S>, move x: Vec<u8>) { pack_in_blob(mut o.data, move x) }
+pub fn out_put_word<S>(mut o: Out<S>, x: u64) { pack_in_word(mut o.data, x) }
+pub fn out_put_id<S>(mut o: Out<S>, x: Id) { pack_in_word(mut o.data, x.number) }
+pub fn then_of<R>(move data: Parcel) -> Then<R> { Then<R> { data } }
+pub fn job_of<R>(service: u64, move data: Parcel) -> Job<R> { Job<R> { raw: RawJob { service, data } } }
+pub fn new_parcel() -> Parcel { Parcel {} }
+pub fn nobody() -> Asker { Asker {} }
+pub fn late<R>() -> Reply<R> { .TooLate }
+
+pub fn opened<R: bind.Pack>(move a: Answer) -> Reply<R> { match move a { .Got { parcel } => .Got(unpack_from<R>(mut parcel)), .Down => .Down } }
+pub fn opened_text(move a: Answer) -> Reply<str> { match move a { .Got { parcel } => .Got(unpack_from_text(mut parcel)), .Down => .Down } }
+pub fn opened_blob(move a: Answer) -> Reply<Vec<u8>> { match move a { .Got { parcel } => .Got(unpack_from_blob(mut parcel)), .Down => .Down } }
+
+pub fn opened_word(move a: Answer) -> Reply<u64> { match move a { .Got { parcel } => .Got(unpack_from_word(mut parcel)), .Down => .Down } }
+pub fn opened_id(move a: Answer) -> Reply<Id> { match move a { .Got { parcel } => .Got(unpack_from_id(mut parcel)), .Down => .Down } }
+
+pub fn answer_word(x: u64) -> Answer { let p = Parcel {}; pack_in_word(mut p, x); .Got { parcel: p } }
+pub fn answer_id(x: Id) -> Answer { answer_word(x.number) }
+pub fn answer<R: bind.Pack>(x: R) -> Answer { let p = Parcel {}; pack_in(mut p, x); .Got { parcel: p } }
+pub fn answer_text(move x: str) -> Answer { .Got { parcel: Parcel { texts: [move x] } } }
+pub fn answer_blob(move x: Vec<u8>) -> Answer { .Got { parcel: Parcel { blobs: [move x] } } }
+
+pub fn no_buffer() -> [u8] { [] }
+/// A short text has no buffer of its own.
+pub fn text_buffer(t: str) -> [u8] from { t } { let all = same(t); if all.len() <= 23u64 { all[0u64..0u64] } else { all } }
+priv fn same(b: [u8]) -> [u8] { b }
+pub fn blob_buffer(b: Vec<u8>) -> [u8] { b.view_of() }
+
+/// Hands over what a function sent, once it has finished.
+pub fn close_out<S, M: Protocol + std.Storable>(move o: Out<S>, mut out: Outbox<M>) {
+    let Out { data, one, two, more, thens, jobs } = move o
+    let then_at = 0u64
+    let job_at = 0u64
+    let n = (if one is .Some(_) { 1u64 } else { 0u64 }) + (if two is .Some(_) { 1u64 } else { 0u64 }) + more.len()
+    for i in 0u64..n {
+        let s: Sent = if i == 0u64 { one ?? more[0u64] } else if i == 1u64 { two ?? more[0u64] } else { more[i - 2u64] }
+        match s {
+            .To { key } => out.send(key, Protocol.read(mut data))
+            .Later { ns } => out.asks.push(Ask<M> { what: .Wait, within: ns, otherwise: Protocol.read(mut data) })
+            .Ask { key, ns } => {
+                let question: M = Protocol.read(mut data)
+                out.asks.push(Ask<M> { what: .Actor { key, question }, within: ns, otherwise: Protocol.read(mut thens[then_at]) })
+                then_at += 1u64
+            }
+            .Run { ns } => {
+                let raw = std.mem.replace(mut jobs[job_at], RawJob { service: 0u64, data: Parcel {} })
+                job_at += 1u64
+                out.asks.push(Ask<M> { what: .Job { raw }, within: ns, otherwise: Protocol.read(mut thens[then_at]) })
+                then_at += 1u64
+            }
+        }
+    }
+}
+
+pub fn give_answer<M>(mut out: Outbox<M>, q: Asker, move a: Answer) { out.answers.push(Given { to: q, answer: a }) }

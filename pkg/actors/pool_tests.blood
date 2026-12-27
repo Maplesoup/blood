@@ -1,29 +1,29 @@
 namespace actors
 
 /// A state with text of its own, and messages with and without memory behind them.
-@derive(bind.Pack) struct Tally { count: u64, words: str }
-@derive(bind.Pack) enum Note { Add { n: u64 }, Word { s: str }, Fan { a: u64, b: u64 }, Spin { n: u64 } }
+@derive(bind.Pack) pub struct Tally { count: u64, words: str }
 
-impl Letter for Note { fn buffer(m: Note) -> Option<[u8]> { if m is .Word { .. } { .None } else { .Some([]) } } }
-impl Actor<Note> for Tally {
-    fn fresh(_key: u64) -> Tally { Tally { count: 0u64, words: "" } }
-    fn handle(mut s: Tally, _key: u64, move m: Note, mut out: Outbox<Note>) {
-        match move m {
-            .Add { n } => s.count += n
-            .Word { s: w } => { s.count += 1u64; s.words.push(w) }
-            .Fan { a, b } => { out.send(a, .Add { n: 1u64 }); out.send(b, .Word { s: "a word too long to be kept inside the message itself" }) }
-            .Spin { n } => { let x = 1u64; for _ in 0u64..n { x = (x ^ (x << 13u64)) ^ (x >> 7u64) }; s.count += 1u64 + x / 0xFFFF_FFFF_FFFF_FFFFu64 }
-        }
+@derive(Actor)
+pub service Count {
+    fn start(_me: Id) -> Tally { Tally { count: 0u64, words: "" } }
+    fn add(mut s: Tally, n: u64) { s.count += n }
+    fn word(mut s: Tally, move t: str) { s.count += 1u64; s.words.push(t) }
+    fn fan(mut _s: Tally, a: u64, b: u64, mut out: Out<Tally>) {
+        Count.send_add(mut out, id(a), 1u64)
+        Count.send_word(mut out, id(b), "a word too long to be kept inside the message itself")
     }
+    fn spin(mut s: Tally, n: u64) { let x = 1u64; for _ in 0u64..n { x = (x ^ (x << 13u64)) ^ (x >> 7u64) }; s.count += 1u64 + x / 0xFFFF_FFFF_FFFF_FFFFu64 }
 }
 
+priv fn counted(m: Count.Msg) -> u64 { if m is .state__ { it } { it[0u64].count } else { 0u64 } }
+
 /// What `key` has counted in a pool that has gone quiet.
-fn count_in(p: Pool<Tally, Note>, key: u64) -> u64 {
+fn count_in(p: Pool<Count.Msg>, key: u64) -> u64 {
     let i = p.doors[shard_of(key)].with { mut d => d.map.get(key) ?? NOBODY }
     if i == NOBODY { return 0u64 }
-    let seat = std.sync.Mailbox.swap_own<Note, Option<Seat<Tally>>>(p.slots[i].mail, .None)
-    let n = if seat is .Some(s) { s.state.count } else { 0u64 }
-    let _ = std.sync.Mailbox.swap_own<Note, Option<Seat<Tally>>>(p.slots[i].mail, move seat)
+    let seat = std.sync.Mailbox.swap_own<Count.Msg, Option<Seat<Count.Msg>>>(p.slots[i].mail, .None)
+    let n = if seat is .Some(s) { counted(s.state) } else { 0u64 }
+    let _ = std.sync.Mailbox.swap_own<Count.Msg, Option<Seat<Count.Msg>>>(p.slots[i].mail, move seat)
     n
 }
 
@@ -31,12 +31,12 @@ fn nap(ns: u64) needs { std.tasks.Tasks } { try { std.tasks.sleep(std.time.nanos
 
 test "a crashing pool of any type handles every message once" (seed: u64) {
     let limits = Limits { retry: 1_000_000u64, max: 1_000_000_000u64, batch: 3u64 }
-    let p: Pool<Tally, Note> = pool_new<Tally, Note>(64u64, 4u64, limits)
+    let p: Pool<Count.Msg> = pool_new<Count.Msg>(64u64, 4u64, limits)
     pool_open_all(p)
     provide { std.sys.Clock.Live, Room.Chaos(std.sync.Atomic.new((seed + 7u64) * 0xD1B5_4A33u64), 20u64), std.tasks.Tasks = std.tasks.PoolTasks } {
         scope {
             let r = fork { pool_run(p) }
-            for i in 0u64..400u64 { tell(p, i % 20u64, .Fan { a: 100u64 + i % 4u64, b: 200u64 + i % 4u64 }); if i % 37u64 == seed % 37u64 { nap(30_000u64) } }
+            for i in 0u64..400u64 { tell(p, i % 20u64, .fan { a: 100u64 + i % 4u64, b: 200u64 + i % 4u64 }); if i % 37u64 == seed % 37u64 { nap(30_000u64) } }
             while !pool_quiet(p) { nap(50_000u64) }
             pool_halt(p)
             std.tasks.Task.join_ok(move r)
@@ -51,16 +51,16 @@ test "a crashing pool of any type handles every message once" (seed: u64) {
 }
 
 /// Carries letters that found no open door to the pool that has the shard, as nodes do.
-fn ferry(from: Pool<Tally, Note>, to: Pool<Tally, Note>) -> u64 {
+fn ferry(from: Pool<Count.Msg>, to: Pool<Count.Msg>) -> u64 {
     let n = 0u64
-    let batch: Vec<Mail<Note>> = Vec.new()
+    let batch: Vec<Mail<Count.Msg>> = Vec.new()
     let _ = std.sync.Channel.drain(from.away, mut batch)
     for m in move batch { let Mail { key, msg } = move m; tell(to, key, move msg); n += 1u64 }
     n
 }
 
 /// Keeps the latest copy of every actor of `p`, as another node would, and answers how many came.
-fn keep_copies(p: Pool<Tally, Note>, kept: std.sync.Mutex<std.Map<u64, Kept>>, over: std.sync.Atomic<u64>) -> u64 needs { std.tasks.Tasks } {
+fn keep_copies(p: Pool<Count.Msg>, kept: std.sync.Mutex<std.Map<u64, Kept>>, over: std.sync.Atomic<u64>) -> u64 needs { std.tasks.Tasks } {
     let late: Vec<u64> = []
     let n = 0u64
     loop {
@@ -79,13 +79,13 @@ fn keep_copies(p: Pool<Tally, Note>, kept: std.sync.Mutex<std.Map<u64, Kept>>, o
 fn kept_count(kept: std.sync.Mutex<std.Map<u64, Kept>>, key: u64) -> u64 {
     let k: Option<Kept> = kept.with { mut m => if m.get_view(key) is .Some(x) { .Some(x.to_owned()) } else { .None } }
     let .Some(at) = move k else { return 0u64 }
-    try { let r = bind.reader(at.state.view_of())?; let t: Tally = bind.Pack.unpack(at.state.view_of(), mut r)?; t.count } catch { _ => 0u64 }
+    try { let r = bind.reader(at.state.view_of())?; let t: Count.Msg = bind.Pack.unpack(at.state.view_of(), mut r)?; counted(t) } catch { _ => 0u64 }
 }
 
 test "shards move between two busy pools and nothing is lost, doubled or forgotten" (seed: u64) {
     let limits = Limits { retry: 1_000_000u64, max: 1_000_000_000u64, batch: 5u64 }
-    let a: Pool<Tally, Note> = pool_new<Tally, Note>(400u64, 2u64, limits)
-    let b: Pool<Tally, Note> = pool_new<Tally, Note>(400u64, 2u64, limits)
+    let a: Pool<Count.Msg> = pool_new<Count.Msg>(400u64, 2u64, limits)
+    let b: Pool<Count.Msg> = pool_new<Count.Msg>(400u64, 2u64, limits)
     pool_open_all(a)
     put(a.copying, 1u64)
     put(b.copying, 1u64)
@@ -111,7 +111,7 @@ test "shards move between two busy pools and nothing is lost, doubled or forgott
                 x = x ^ (x << 17u64)
                 if sent < 3000u64 {
                     for _ in 0u64..5u64 {
-                        let m: Note = if sent % 9u64 == 0u64 { .Spin { n: 20_000u64 } } else { .Fan { a: 1000u64 + sent % 60u64, b: 2000u64 + sent % 60u64 } }
+                        let m: Count.Msg = if sent % 9u64 == 0u64 { .spin { n: 20_000u64 } } else { .fan { a: 1000u64 + sent % 60u64, b: 2000u64 + sent % 60u64 } }
                         let key = if sent % 9u64 == 0u64 { 3000u64 + sent % 10u64 } else { sent % 30u64 }
                         if (x >> 40u64) % 2u64 == 0u64 { tell(a, key, move m) } else { tell(b, key, move m) }
                         sent += 1u64

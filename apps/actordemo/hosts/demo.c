@@ -21,7 +21,7 @@ void demo_tree(uint64_t);
 static uint64_t me; static double t0;
 static double wall(void){struct timespec t;clock_gettime(CLOCK_REALTIME,&t);return (t.tv_sec%100000)+t.tv_nsec/1e9;}
 uint64_t actors_now(void){struct timespec a;clock_gettime(CLOCK_MONOTONIC,&a);return a.tv_sec*1000000000ull+a.tv_nsec;}
-uint64_t demo_knob(uint64_t k){const char*n[]={"SPIN","TOKENS","GRIND","KEY"},*s=getenv(n[k]);return s?strtoull(s,0,10):0;}
+uint64_t demo_knob(uint64_t k){const char*n[]={"SPIN","TOKENS","GRIND","KEY","POLL"},*s=getenv(n[k]);return s?strtoull(s,0,10):0;}
 void demo_say(uint64_t k,uint64_t a,uint64_t b){
   const char*w[]={"","up","down","connected to","connection ended to"};
   if(k==10)printf("  %lu hops in %.1fms: %.3f us each\n",b,a/1e6,a/1e3/b);
@@ -39,6 +39,7 @@ void demo_say(uint64_t k,uint64_t a,uint64_t b){
   else if(k==19)printf("  %lu families restarted in %.1fms\n",a,b/1e6);
   else if(k==20)printf("  what is left of their %lu payments\n",a);
   else if(k==21)printf("  one message hopping %lu times: %.1fus a hop\n",a,b/1e3/a);
+  else if(k==22)printf("  %lu questions and answers: %.1fus each\n",a,b/1e3/a);
   else if(k==9)printf("n%lu could not open its port\n",me);
   else printf("%.3f n%lu %s n%lu\n",wall(),me,w[k],a);}
 int main(int c,char**v){setvbuf(stdout,0,_IOLBF,0);setenv("BLOOD_THREADS","64",0);signal(SIGPIPE,SIG_IGN);

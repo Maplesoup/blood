@@ -6,14 +6,14 @@ namespace actors
 struct Flight { at: u64, to: u64, bytes: Vec<u8> }
 
 /// One message sent: from which life of whom, to which life of whom.
-struct Sent { from: u64, from_epoch: u64, to: u64, to_epoch: u64, got: u64, failed: u64, never: bool }
+struct SentFrame { from: u64, from_epoch: u64, to: u64, to_epoch: u64, got: u64, failed: u64, never: bool }
 
 struct World5 {
     nodes: Vec<Cluster>
     up: Vec<bool>
     epoch: Vec<u64>
     air: Vec<Flight> = []
-    sent: Vec<Sent> = []
+    sent: Vec<SentFrame> = []
     /// Highest message each life of a receiver has had from each life of a sender.
     last: std.Map<(u64, u64, u64, u64), u64> = std.Map.new()
     /// Which side of a split each node is on.
@@ -114,7 +114,7 @@ fn pass(mut w: World5, ms: u64, sky: Weather, talk: bool) {
                     let bytes: Vec<u8> = []
                     bytes.push_u64_le(id)
                     if cluster_send(mut w.nodes[i], w.now, to.node, to.epoch, 0u64, move bytes) {
-                        w.sent.push(Sent { from: i + 1u64, from_epoch: w.epoch[i], to: to.node, to_epoch: to.epoch, got: 0u64, failed: 0u64, never: false })
+                        w.sent.push(SentFrame { from: i + 1u64, from_epoch: w.epoch[i], to: to.node, to_epoch: to.epoch, got: 0u64, failed: 0u64, never: false })
                     }
                 }
             }

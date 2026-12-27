@@ -1,8 +1,9 @@
 /// Families of actors: who looks after whom, and what happens when one falls.
 ///
-///     fn family(key: u64) -> actors.Family {
-///         if key < 10u64 { actors.Family { kids: [key * 100u64 + i for i in 1u64..6u64], how: .All } }
-///         else if key < 1000u64 { actors.Family { parent: .Some(key / 100u64) } } else { actors.Family {} }
+///     fn family(me: actors.Id) -> actors.Family {
+///         let n = me.number
+///         if n < 10u64 { actors.Family { kids: [actors.id(n * 100u64 + i) for i in 1u64..6u64], how: .All } }
+///         else if n < 1000u64 { actors.Family { parent: .Some(actors.id(n / 100u64)) } } else { actors.Family {} }
 ///     }
 ///
 /// An actor that crashes starts afresh by itself, up to `Limits.max` times in a row. Then it has fallen: it
@@ -10,7 +11,7 @@
 /// those from it on, each with its own kids. When kids fall too often the parent falls itself: its kids are halted
 /// and its own parent decides in turn. One without a parent stays halted, until [[pool_revive]].
 ///
-/// A family is a function of the key, so every node knows it, whoever dies. A `Call` goes to the node that
+/// A family is a function of who the actor is, so every node knows it, whoever dies. A `Call` goes to the node that
 /// has the actor it is for. Any may get lost with a node, so whoever is down says so again until it is seen to,
 /// and an order is given again until it is done. It may then be carried out twice, never not at all.
 ///
@@ -23,8 +24,8 @@ namespace actors
 @derive(Copy, Eq) pub enum How { One, All, Rest }
 
 /// `kids` need listing only for `All` and `Rest`, and for the kids to go down and come back with their
-/// parent. More than `max` falls within `window` nanoseconds and the parent falls too.
-pub struct Family { parent: Option<u64> = .None, kids: Vec<u64> = [], how: How = .One, max: u64 = 3u64, window: u64 = 5_000_000_000u64 }
+/// parent. More than `max` falls within `window` and the parent falls too.
+pub struct Family { parent: Option<Id> = .None, kids: Vec<Id> = [], how: How = .One, max: u64 = 3u64, window: std.time.Duration = std.time.seconds(5) }
 
 @derive(Copy, bind.Pack) pub enum Call {
     /// The actor here is down. Only within a node.
@@ -82,23 +83,23 @@ pub struct Wards {
 }
 
 /// Makes a call, to be passed on if the actor is not here.
-pub fn call<S, M>(p: Pool<S, M>, c: Call) { bump(p.posted, 1u64); let _ = p.calls.try_send(c) }
+pub fn call<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, c: Call) { bump(p.posted, 1u64); let _ = p.calls.try_send(c) }
 
 /// Makes a call once the state of `key`, which is here, is safe on another node, if there is any.
-priv fn once_safe<S, M>(p: Pool<S, M>, key: u64, c: Call) {
+priv fn once_safe<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, key: u64, c: Call) {
     if peek(p.copying) == 0u64 { call(p, c); return }
     bump(p.posted, 1u64)
     let _ = p.vows.try_send((key, c))
 }
 
 /// Restarts the actor `key` and its kids, whatever state they are in.
-pub fn pool_revive<S, M>(p: Pool<S, M>, key: u64) needs { Room } { call(p, .Do { key, sup: NOBODY, id: new_id(p), order: RESTART }) }
+pub fn pool_revive<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, key: u64) needs { Room } { call(p, .Do { key, sup: NOBODY, id: new_id(p), order: RESTART }) }
 
 /// Whether no fall is being dealt with here.
-pub fn pool_calm<S, M>(p: Pool<S, M>) -> bool { read(p.posted) == 0u64 && read(p.unrest) == 0u64 }
+pub fn pool_calm<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> bool { read(p.posted) == 0u64 && read(p.unrest) == 0u64 }
 
 /// Actors here that are fallen, and halted.
-pub fn pool_down<S, M>(p: Pool<S, M>) -> (u64, u64) {
+pub fn pool_down<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> (u64, u64) {
     let (a, b) = (0u64, 0u64)
     for i in 0u64..p.slots.len() { let w = read(p.slots[i].what); if w == FALLEN { a += 1u64 } else if w == HALTED { b += 1u64 } }
     (a, b)
@@ -106,15 +107,17 @@ pub fn pool_down<S, M>(p: Pool<S, M>) -> (u64, u64) {
 
 /// Unlike any other, also from another node.
 @overflow(wrap)
-priv fn new_id<S, M>(p: Pool<S, M>) -> u64 needs { Room } { blend(Room.now() ^ (p.tickets.fetch_add(1u64, std.sync.Ordering.Relaxed) << 40u64)) | 1u64 }
+priv fn new_id<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> u64 needs { Room } { blend(Room.now() ^ (p.tickets.fetch_add(1u64, std.sync.Ordering.Relaxed) << 40u64)) | 1u64 }
 
-priv fn place_of<S, M>(p: Pool<S, M>, key: u64) -> u64 { p.doors[shard_of(key)].with { mut d => d.map.get(key) ?? NOBODY } }
-priv fn is_open<S, M>(p: Pool<S, M>, key: u64) -> bool { read(p.gates[shard_of(key)]) % 2u64 == 1u64 }
+priv fn place_of<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, key: u64) -> u64 { p.doors[shard_of(key)].with { mut d => d.map.get(key) ?? NOBODY } }
+priv fn is_open<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, key: u64) -> bool { read(p.gates[shard_of(key)]) % 2u64 == 1u64 }
+
+priv fn kids_of<M: Protocol>(key: u64) -> Vec<u64> { let f = Protocol.family<M>(id(key)); let v: Vec<u64> = []; for k in f.kids { v.push(k.number) }; v }
 
 // ---- For the owner of a place ----
 
 /// Changes what the place says. Falling comes last: from then on it belongs to `wards`.
-priv fn become<S, M>(p: Pool<S, M>, i: u64, what: u64) {
+priv fn become<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, i: u64, what: u64) {
     let was = read(p.slots[i].what)
     if was == what { return }
     if what == FALLEN { bump(p.held, 1u64) }
@@ -124,17 +127,17 @@ priv fn become<S, M>(p: Pool<S, M>, i: u64, what: u64) {
 
 /// Carries out an order: the state goes, and what waits stays. After `true` the actor has fallen, and its
 /// place is no longer the caller's.
-priv fn obey<S: Actor<M> + std.Portable, M: std.Portable + std.Storable>(p: Pool<S, M>, lane: u64, i: u64) -> bool needs { Room } {
+priv fn obey<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, lane: u64, i: u64) -> bool needs { Room } {
     let order = swapped(p.slots[i].order, NONE)
     if order == NONE { return false }
-    let _ = std.sync.Mailbox.swap_own<M, Option<Seat<S>>>(p.slots[i].mail, .None)
+    let _ = std.sync.Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, .None)
     Room.kill(i)
     p.slots[i].book.with { mut s => s.crashes = 0u64; s.since = 0u64 }
     put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
     if peek(p.copying) != 0u64 { list_change(p, lane, i) }
     if order == RESTART { become(p, i, LIVE); return false }
     if order == FALL {
-        if Actor.family<S>(peek(p.slots[i].key)).parent is .Some(_) { hold(p, i); return true }
+        if Protocol.family<M>(id(peek(p.slots[i].key))).parent is .Some(_) { hold(p, i); return true }
         bump(p.stops, 1u64)
     }
     become(p, i, HALTED)
@@ -142,7 +145,7 @@ priv fn obey<S: Actor<M> + std.Portable, M: std.Portable + std.Storable>(p: Pool
 }
 
 /// Holds a fallen actor for its parent to decide about.
-priv fn hold<S, M>(p: Pool<S, M>, i: u64) {
+priv fn hold<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, i: u64) {
     let owed = peek(p.slots[i].owed)
     put(p.slots[i].owed, 0u64)
     if owed > 0u64 { lower(p.busy[peek(p.slots[i].shard)], owed) }
@@ -150,21 +153,21 @@ priv fn hold<S, M>(p: Pool<S, M>, i: u64) {
 }
 
 /// Leaves a place that has been seen to.
-priv fn leave_be<S: std.Portable, M: std.Portable + std.Storable>(p: Pool<S, M>, lane: u64, i: u64) {
+priv fn leave_be<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, lane: u64, i: u64) {
     if !rest(p, i, peek(p.slots[i].shard)) { enqueue(p, lane, i) }
 }
 
 /// Drops what a halted actor has got.
-priv fn discard<S: std.Portable, M: std.Portable + std.Storable>(p: Pool<S, M>, i: u64) {
+priv fn discard<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, i: u64) {
     let n = 0u64
-    while std.sync.Mailbox.take<M, Option<Seat<S>>>(p.slots[i].mail) is .Some(_) { n += 1u64 }
+    while move std.sync.Mailbox.take<M, Option<Seat<M>>>(p.slots[i].mail) is .Some(m) { n += 1u64; drop_message(p, move m) }
     bump(p.dead, n)
     put(p.slots[i].owed, peek(p.slots[i].owed) + n)
 }
 
 // ---- The one thread that looks after families ----
 
-priv fn ward_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: std.Portable + std.Storable>(p: Pool<S, M>) needs { Room } {
+priv fn ward_loop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) needs { Room } {
     let busy = false
     loop {
         let wait = if busy { 500_000u64 } else { 50_000_000u64 }
@@ -182,7 +185,7 @@ priv fn ward_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: std.
     }
 }
 
-priv fn on_call<S: Actor<M> + std.Portable + std.Storable, M: std.Portable + std.Storable>(p: Pool<S, M>, mut w: Wards, c: Call) needs { Room } {
+priv fn on_call<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, mut w: Wards, c: Call) needs { Room } {
     let to = match c { .Down { key } => key, .Fell { sup, .. } => sup, .Do { key, .. } => key, .Done { sup, .. } => sup }
     if !is_open(p, to) {
         // An actor that is down takes that along to where it goes.
@@ -198,8 +201,8 @@ priv fn on_call<S: Actor<M> + std.Portable + std.Storable, M: std.Portable + std
             for d in w.doing { if d.id == id { return } }
             if order != RESTART { drop_plan(mut w, key); give_order(p, mut w, key, sup, id, order); return }
             if w.plans.get_view(key) is .Some(l) && l.here { if l.id == id { return } }
-            let f = Actor.family<S>(key)
-            plan(p, mut w, key, sup, id, true, f.kids)
+            let kids = kids_of<M>(key)
+            plan(p, mut w, key, sup, id, true, kids)
         }
         .Done { key, id, .. } => {
             let order = if w.todo.get_view(key) is .Some(t) && t.id == id { t.order } else { NONE }
@@ -210,20 +213,21 @@ priv fn on_call<S: Actor<M> + std.Portable + std.Storable, M: std.Portable + std
 }
 
 /// The actor `key` here is down: its kids go down with it, and its parent hears of it.
-priv fn lie_down<S: Actor<M>, M>(p: Pool<S, M>, mut w: Wards, key: u64) needs { Room } {
+priv fn lie_down<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, mut w: Wards, key: u64) needs { Room } {
     let i = place_of(p, key)
     if i == NOBODY || read(p.slots[i].what) == LIVE { return }
-    let f = Actor.family<S>(key)
+    let f = Protocol.family<M>(id(key))
     // On its way back already, and its kids before it.
     let back = w.plans.get_view(key) is .Some(l) && l.here
-    if !back { for k in f.kids { drop_plan(mut w, k); ask_of(p, mut w, key, k, HALT) } }
-    let .Some(sup) = f.parent else { return }
+    if !back { for kid in f.kids { let k = kid.number; drop_plan(mut w, k); ask_of(p, mut w, key, k, HALT) } }
+    let .Some(boss) = f.parent else { return }
+    let sup = boss.number
     let halted = read(p.slots[i].what) == HALTED
     let _ = w.down.insert(key, Room.now() + if halted { WONDER_NS } else { AGAIN_NS })
     if !halted { once_safe(p, key, .Fell { sup, child: key, version: peek(p.slots[i].version), halted }) }
 }
 
-priv fn fell<S: Actor<M> + std.Portable, M: std.Portable + std.Storable>(p: Pool<S, M>, mut w: Wards, sup: u64, child: u64, version: u64, halted: bool) needs { Room } {
+priv fn fell<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, mut w: Wards, sup: u64, child: u64, version: u64, halted: bool) needs { Room } {
     let i = place_of(p, sup)
     // Down itself: whoever restarts it restarts its kids too.
     if i != NOBODY && (read(p.slots[i].what) != LIVE || read(p.slots[i].order) != NONE) { return }
@@ -233,18 +237,18 @@ priv fn fell<S: Actor<M> + std.Portable, M: std.Portable + std.Storable>(p: Pool
     if halted { let _ = w.by.insert(sup, move ward); ask_of(p, mut w, sup, child, RESTART); return }
     // Dealt with before, but it came to nothing: again, and not counted twice.
     let again = (ward.seen.get(child) ?? NOBODY) == version
-    let f = Actor.family<S>(sup)
+    let f = Protocol.family<M>(id(sup))
     let now = Room.now()
     let _ = ward.seen.insert(child, version)
-    ward.times.retain { t => now - t < f.window }
+    ward.times.retain { t => now - t < ns_of(f.window) }
     if !again { ward.times.push(now) }
     let many = ward.times.len() > f.max
     let _ = w.by.insert(sup, move ward)
     if many { give_order(p, mut w, sup, NOBODY, new_id(p), FALL); return }
-    if !again { if move Actor.told<S>(child) is .Some(m) { tell(p, sup, move m) } }
+    if !again { if move Protocol.child_fell<M>(id(child)) is .Some(m) { tell(p, sup, move m) } }
     let others: Vec<u64> = []
     let on = f.how == .All
-    for k in f.kids {
+    for kid in f.kids { let k = kid.number;
         if k == child && f.how == .Rest { on = true }
         if on && k != child { others.push(k) }
     }
@@ -252,7 +256,7 @@ priv fn fell<S: Actor<M> + std.Portable, M: std.Portable + std.Storable>(p: Pool
 }
 
 /// Restarts `first`, and when all of them are back `key`.
-priv fn plan<S: Actor<M>, M>(p: Pool<S, M>, mut w: Wards, key: u64, sup: u64, id: u64, here: bool, first: Vec<u64>) needs { Room } {
+priv fn plan<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, mut w: Wards, key: u64, sup: u64, id: u64, here: bool, first: Vec<u64>) needs { Room } {
     drop_plan(mut w, key)
     let left: std.Map<u64, bool> = std.Map.new()
     for k in first { let _ = left.insert(k, true) }
@@ -271,7 +275,7 @@ priv fn plan<S: Actor<M>, M>(p: Pool<S, M>, mut w: Wards, key: u64, sup: u64, id
     }
 }
 
-priv fn carry_on<S: Actor<M>, M>(p: Pool<S, M>, mut w: Wards, key: u64, sup: u64, id: u64, here: bool) needs { Room } {
+priv fn carry_on<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, mut w: Wards, key: u64, sup: u64, id: u64, here: bool) needs { Room } {
     if here {
         // It may have moved while its kids came back.
         if is_open(p, key) { give_order(p, mut w, key, sup, id, RESTART) } else { call(p, .Do { key, sup, id, order: RESTART }) }
@@ -281,7 +285,7 @@ priv fn carry_on<S: Actor<M>, M>(p: Pool<S, M>, mut w: Wards, key: u64, sup: u64
 priv fn drop_plan(mut w: Wards, key: u64) { let _ = w.plans.remove(key) }
 
 /// `k` has been restarted: whoever waited for that is a step nearer.
-priv fn nearer<S: Actor<M>, M>(p: Pool<S, M>, mut w: Wards, k: u64) needs { Room } {
+priv fn nearer<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, mut w: Wards, k: u64) needs { Room } {
     let who = w.leads.remove(k) ?? []
     for key in who {
         let .Some(l) = w.plans.remove(key) else { continue }
@@ -292,14 +296,14 @@ priv fn nearer<S: Actor<M>, M>(p: Pool<S, M>, mut w: Wards, k: u64) needs { Room
 }
 
 /// Has `sup` give `key` an order, in place of any it gave before.
-priv fn ask_of<S, M>(p: Pool<S, M>, mut w: Wards, sup: u64, key: u64, order: u64) needs { Room } {
+priv fn ask_of<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, mut w: Wards, sup: u64, key: u64, order: u64) needs { Room } {
     let id = new_id(p)
     let _ = w.todo.insert(key, Chore { sup, id, order, at: Room.now() + AGAIN_NS, tries: 1u64 })
     call(p, .Do { key, sup, id, order })
 }
 
 /// Leaves an order for an actor here.
-priv fn give_order<S: Actor<M>, M>(p: Pool<S, M>, mut w: Wards, key: u64, sup: u64, id: u64, order: u64) needs { Room } {
+priv fn give_order<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, mut w: Wards, key: u64, sup: u64, id: u64, order: u64) needs { Room } {
     let shard = shard_of(key)
     // One that never started needs no restart, but must not start while its parent is down.
     let i = if order == RESTART { place_of(p, key) } else {
@@ -311,13 +315,13 @@ priv fn give_order<S: Actor<M>, M>(p: Pool<S, M>, mut w: Wards, key: u64, sup: u
 }
 
 /// Goes on with everything unfinished. Answers whether some of it is waiting for actors at work.
-priv fn tend<S: Actor<M> + std.Portable + std.Storable, M: std.Portable + std.Storable>(p: Pool<S, M>, mut w: Wards) -> bool needs { Room } {
+priv fn tend<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, mut w: Wards) -> bool needs { Room } {
     let now = Room.now()
     let out = outside(p)
     let doing = std.mem.take(mut w.doing)
     for d in doing {
         if d.i != NOBODY && place_of(p, d.key) == d.i && read(p.slots[d.i].order) != NONE {
-            if read(p.slots[d.i].what) != FALLEN && !std.sync.Mailbox.claim<M, Option<Seat<S>>>(p.slots[d.i].mail) { w.doing.push(d); continue }
+            if read(p.slots[d.i].what) != FALLEN && !std.sync.Mailbox.claim<M, Option<Seat<M>>>(p.slots[d.i].mail) { w.doing.push(d); continue }
             if !obey(p, out, d.i) { leave_be(p, out, d.i) }
         }
         // Done, here or by its worker, or on its way out of here.
@@ -331,14 +335,14 @@ priv fn tend<S: Actor<M> + std.Portable + std.Storable, M: std.Portable + std.St
 }
 
 /// Says again what has had no answer.
-priv fn remind<S: Actor<M>, M>(p: Pool<S, M>, mut w: Wards, now: u64) {
+priv fn remind<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, mut w: Wards, now: u64) {
     for (key, at) in w.down.entries() {
         let i = place_of(p, key)
         let what = if i == NOBODY || !is_open(p, key) { LIVE } else { read(p.slots[i].what) }
         if what == LIVE { let _ = w.down.remove(key); continue }
         if at > now { continue }
         let _ = w.down.insert(key, now + if what == FALLEN { AGAIN_NS } else { WONDER_NS })
-        if Actor.family<S>(key).parent is .Some(sup) { once_safe(p, key, .Fell { sup, child: key, version: peek(p.slots[i].version), halted: what == HALTED }) }
+        if Protocol.family<M>(id(key)).parent is .Some(boss) { let sup = boss.number; once_safe(p, key, .Fell { sup, child: key, version: peek(p.slots[i].version), halted: what == HALTED }) }
     }
     for (key, t) in w.todo.entries() {
         if t.at > now { continue }
