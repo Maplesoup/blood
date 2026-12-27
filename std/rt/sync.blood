@@ -1472,6 +1472,9 @@ priv fn rt_try_run(parts: (u64, u64, u64)) -> u8 {
     trap
 }
 
+/// [[rt_try_run]] for [[std.tasks.catch_trap]].
+pub fn std.rt.try_run_parts(parts: (u64, u64, u64)) -> u8 { rt_try_run(parts) }
+
 /// Frees `addr`, catching any guarded-vault `rt_guard_free` trap under native `RtMode.Library`
 /// and returning its 1-based trap kind (`0` on success or host-allocator free).
 @inline

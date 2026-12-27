@@ -12,9 +12,13 @@ namespace actordemo
     Memo { text: str },
     /// Writes a memo of `size` bytes and then divides by zero.
     Bust { size: u64 },
+    /// Asks for this account to be written to a file, or for a job that goes wrong in some `how`.
+    Save { how: u64, wait: u64 },
+    /// The job, what it answers, and what comes without an answer.
+    Write { path: str, text: str, how: u64 }, Saved { bytes: u64 }, Refused, NoAnswer,
 }
 
-impl actors.Letter for Order { fn buffer(m: Order) -> Option<[u8]> { if m is .Memo { .. } { .None } else { .Some([]) } } }
+impl actors.Letter for Order { fn buffer(m: Order) -> Option<[u8]> { if m is .Memo { .. } | .Write { .. } { .None } else { .Some([]) } } }
 
 impl actors.Actor<Order> for Account {
     fn fresh(_key: u64) -> Account { Account { paid: 0u64, seen: 0u64, memo: "" } }
@@ -23,6 +27,15 @@ impl actors.Actor<Order> for Account {
         match move m {
             .Pay { amount } => s.paid += amount
             .Memo { text } => s.memo = move text
+            .Save { how, wait } => {
+                let path = if how == 1u64 { "/no/such/folder/$key" } else { "/tmp/actordemo_files/$key.txt" }
+                out.ask(.Write { path, text: "account $key was paid ${s.paid} in ${s.seen} orders\n", how }, if how == 0u64 { wait } else { 300u64 }, .NoAnswer)
+            }
+            .Saved { bytes } => s.paid += bytes
+            // Counted apart, for the demo to show: thousands are refusals, millions silence.
+            .Refused => s.paid += 1_000_000u64
+            .NoAnswer => s.paid += 1_000_000_000u64
+            .Write { .. } => ()
             .Bust { size } => {
                 for _ in 0u64..size { s.memo.push("x") }
                 s.paid = 100u64 / (s.memo.len() - size)
@@ -45,6 +58,51 @@ layer Tell: actors.Watch needs { Host } {
     fn note(what: actors.Notice) {
         match what { .Up { node } => Host.say(1u64, node, 0u64), .Down { node } => Host.say(2u64, node, 0u64), .Connected { node } => Host.say(3u64, node, 0u64), .Ended { node } => Host.say(4u64, node, 0u64) }
     }
+}
+
+/// Does what an account asks for. This may use any service, block, fail or trap.
+priv fn write_out(job: Order) -> Order needs { std.sys.Fs, std.sys.Clock } {
+    let .Write { path, text, how } = job else { return .Refused }
+    if how == 2u64 { return .Saved { bytes: 100u64 / (how - 2u64) } }
+    if how == 3u64 { std.sys.Clock.sleep(std.time.millis(600)) }
+    try { std.sys.write_text(path, text)?; .Saved { bytes: 1u64 } } catch { _ => .Refused }
+}
+
+/// `n` accounts save themselves, each content to wait `wait` milliseconds; then one of each kind of trouble; then hops while every I/O worker is stuck.
+@export("demo_io") pub fn demo_io(n: u64, at_once: u64, wait: u64) {
+    provide { Host, actors.RegionSys, actors.Room.Regions, std.sys.SystemFs, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        actors.Room.table(n)
+        let p: actors.Pool<Account, Order> = actors.pool_new<Account, Order>(n, 2u64, actors.Limits {})
+        actors.pool_open_all(p)
+        scope {
+            let r = fork { actors.pool_run(p) }
+            let io = fork { actors.io_run(p, at_once) { _key, job => write_out(job) } }
+            let start = actors.Room.now()
+            for i in 0u64..n { actors.tell(p, i, .Save { how: 0u64, wait }) }
+            settle(p)
+            Host.say(13u64, n, actors.Room.now() - start)
+            Host.say(14u64, actors.pool_sum(p, paid_of) ?? 0u64, 0u64)
+            for how in 1u64..4u64 { actors.tell(p, how, .Save { how, wait }) }
+            settle(p)
+            Host.say(14u64, actors.pool_sum(p, paid_of) ?? 0u64, 1u64)
+            for round in 0u64..2u64 {
+                if round == 1u64 { for i in 0u64..at_once { actors.tell(p, i, .Save { how: 3u64, wait }) }; std.sys.Clock.sleep(std.time.millis(20)) }
+                let before = (actors.Room.now(), actors.pool_handled(p))
+                for i in 0u64..100u64 { actors.tell(p, i, .Hop { left: 19_999u64, among: n, x: i + 1u64 }) }
+                while actors.pool_handled(p) < before.1 + 2_000_000u64 { std.sys.Clock.sleep(std.time.nanos(100_000)) }
+                Host.say(15u64, actors.Room.now() - before.0, round)
+            }
+            settle(p)
+            actors.pool_halt(p)
+            std.tasks.Task.join_ok(move io)
+            std.tasks.Task.join_ok(move r)
+        }
+        actors.pool_drop(move p)
+    }
+}
+
+priv fn settle(p: actors.Pool<Account, Order>) needs { std.sys.Clock } {
+    while !(actors.pool_pending(p) == 0u64 && actors.pool_quiet(p) && actors.pool_pending(p) == 0u64) { std.sys.Clock.sleep(std.time.nanos(100_000)) }
 }
 
 priv fn paid_of(a: Account) -> u64 { a.paid }

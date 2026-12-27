@@ -2042,6 +2042,11 @@ pub fn std.rt.pool_live_drain(live_addr: u64) -> u8 {
 /// takes the first trap a child recorded, `0` when none did, so the scope's exit does not re-raise it.
 pub fn std.tasks.supervise_drain(scope_id: u64) -> u8 { std.rt.pool_live_drain(scope_id) }
 
+/// Runs `job` on this thread and answers the code of a trap that ended it, `0` for none. Only library
+/// builds can catch one: elsewhere a trap ends the program. What `job` had open is abandoned, as `defer`
+/// does not run, and a lock it held is poisoned.
+pub fn std.tasks.catch_trap(job: || -> () from {}) -> u8 { std.rt.try_run_parts(job_parts(job)) }
+
 /// Keeps traps in the scope named by `scope_id` ([[Task.id]]) from reaching any enclosing scope. Call
 /// it before forking a child that may trap.
 pub fn std.tasks.supervise_scope(scope_id: u64) -> bool { std.rt.scope_meta_supervise(scope_id) }

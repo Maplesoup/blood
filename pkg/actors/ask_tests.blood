@@ -1,0 +1,131 @@
+namespace actors
+
+@derive(bind.Pack) struct Clerk { got: u64, gave_up: u64, rang: u64, last: u64, disorder: u64, name: str }
+@derive(bind.Pack) enum Desk {
+    /// Please look `n` up; it takes `ms`, and the clerk waits `within`.
+    Look { n: u64, ms: u64, within: u64 },
+    /// The job, and its two ends.
+    Find { n: u64, ms: u64 }, Found { text: str }, NoAnswer { n: u64 },
+    Ring { ms: u64, tag: u64 }, Rang { tag: u64 },
+}
+impl Letter for Desk { fn buffer(m: Desk) -> Option<[u8]> { if m is .Found { .. } { .None } else { .Some([]) } } }
+impl Actor<Desk> for Clerk {
+    fn fresh(_key: u64) -> Clerk { Clerk { got: 0u64, gave_up: 0u64, rang: 0u64, last: 0u64, disorder: 0u64, name: "" } }
+    fn handle(mut s: Clerk, key: u64, move m: Desk, mut out: Outbox<Desk>) {
+        match move m {
+            .Look { n, ms, within } => out.ask(.Find { n, ms }, within, .NoAnswer { n })
+            // The answer goes to whoever asked; counts are kept by a clerk that never crashes.
+            .Found { text } => if key < 50u64 { out.send(100u64 + key, .Found { text: move text }) } else { s.got += 1u64; s.name = move text }
+            .NoAnswer { n } => if key < 50u64 { out.send(100u64 + key, .NoAnswer { n }) } else { s.gave_up += 1u64 }
+            .Ring { ms, tag } => out.after(ms, .Rang { tag })
+            .Rang { tag } => { if tag < s.last { s.disorder += 1u64 }; s.last = tag; s.rang += 1u64 }
+            .Find { .. } => ()
+        }
+    }
+}
+
+fn clerk(p: Pool<Clerk, Desk>, key: u64) -> (u64, u64, u64, u64) {
+    let i = p.doors[shard_of(key)].with { mut d => d.map.get(key) ?? NOBODY }
+    if i == NOBODY { return (0u64, 0u64, 0u64, 0u64) }
+    let seat = std.sync.Mailbox.swap_own<Desk, Option<Seat<Clerk>>>(p.slots[i].mail, .None)
+    let r = if seat is .Some(s) { (s.state.got, s.state.gave_up, s.state.rang, s.state.disorder) } else { (0u64, 0u64, 0u64, 0u64) }
+    let _ = std.sync.Mailbox.swap_own<Desk, Option<Seat<Clerk>>>(p.slots[i].mail, move seat)
+    r
+}
+
+fn done_all(p: Pool<Clerk, Desk>) needs { std.tasks.Tasks } { while !(pool_pending(p) == 0u64 && pool_quiet(p) && pool_pending(p) == 0u64) { nap(100_000u64) } }
+
+test "every ask ends in one message, through crashes of whoever asked" (seed: u64) {
+    let p: Pool<Clerk, Desk> = pool_new<Clerk, Desk>(300u64, 2u64, Limits { retry: 1_000_000u64, max: 1_000_000_000u64, batch: 3u64 })
+    pool_open_all(p)
+    provide { std.sys.Clock.Live, Room.Chaos(std.sync.Atomic.new((seed + 7u64) * 0xD1B5_4A33u64), 50u64), std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let r = fork { pool_run(p) }
+            let io = fork { io_run(p, 6u64) { key, job => if job is .Find { n, ms } { if ms > 0u64 { nap(ms * 1_000_000u64) }; Desk.Found { text: "clerk $key found number $n in the long corridor" } } else { Desk.NoAnswer { n: 0u64 } } } }
+            for i in 0u64..600u64 { tell(p, i % 50u64, .Look { n: i, ms: if i % 50u64 == 7u64 { 3u64 } else { 0u64 }, within: 60_000u64 }) }
+            done_all(p)
+            pool_halt(p)
+            std.tasks.Task.join_ok(move io)
+            std.tasks.Task.join_ok(move r)
+        }
+    }
+    let got = 0u64
+    let gave = 0u64
+    for i in 0u64..50u64 { let c = clerk(p, 100u64 + i); got += c.0; gave += c.1 }
+    assert got == 600u64 && gave == 0u64 && read(p.dead) == 0u64
+    pool_drop(move p)
+}
+
+test "a slow answer is given up in time, and then never comes" (seed: u64) {
+    let _ = seed
+    let p: Pool<Clerk, Desk> = pool_new<Clerk, Desk>(100u64, 2u64, Limits {})
+    pool_open_all(p)
+    let took = 0u64
+    provide { std.sys.Clock.Live, Room.Chaos(std.sync.Atomic.new(1u64), 0u64), std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let r = fork { pool_run(p) }
+            let io = fork { io_run(p, 8u64) { _key, job => if job is .Find { ms, .. } { nap(ms * 1_000_000u64) }; Desk.Found { text: "late or not" } } }
+            let start = std.sys.Clock.now()
+            // Four take far too long, four are quick.
+            for i in 0u64..8u64 { tell(p, i, .Look { n: i, ms: if i < 4u64 { 150u64 } else { 1u64 }, within: 40u64 }) }
+            done_all(p)
+            took = std.sys.Clock.now() - start
+            nap(150_000_000u64)
+            done_all(p)
+            pool_halt(p)
+            std.tasks.Task.join_ok(move io)
+            std.tasks.Task.join_ok(move r)
+        }
+    }
+    let got = 0u64
+    let gave = 0u64
+    for i in 0u64..8u64 { let c = clerk(p, 100u64 + i); got += c.0; gave += c.1 }
+    assert got == 4u64 && gave == 4u64
+    assert took >= 40_000_000u64 && took < 140_000_000u64
+    pool_drop(move p)
+}
+
+test "timers ring once each and in order" (seed: u64) {
+    let p: Pool<Clerk, Desk> = pool_new<Clerk, Desk>(100u64, 2u64, Limits {})
+    pool_open_all(p)
+    provide { std.sys.Clock.Live, Room.Chaos(std.sync.Atomic.new(1u64), 0u64), std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let r = fork { pool_run(p) }
+            // Set in an order the seed decides, to ring two milliseconds apart.
+            for i in 0u64..40u64 { let k = (i * 7u64 + seed) % 40u64; tell(p, 60u64, .Ring { ms: 20u64 + k * 2u64, tag: k + 1u64 }) }
+            done_all(p)
+            pool_halt(p)
+            std.tasks.Task.join_ok(move r)
+        }
+    }
+    let c = clerk(p, 60u64)
+    assert c.2 == 40u64 && c.3 == 0u64
+    pool_drop(move p)
+}
+
+test "a job past its deadline is never begun" (seed: u64) {
+    let _ = seed
+    let p: Pool<Clerk, Desk> = pool_new<Clerk, Desk>(100u64, 2u64, Limits {})
+    let begun = std.sync.Atomic.new(0u64)
+    pool_open_all(p)
+    provide { std.sys.Clock.Live, Room.Chaos(std.sync.Atomic.new(1u64), 0u64), std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let r = fork { pool_run(p) }
+            // One worker, busy with the first for longer than the rest will wait.
+            let io = fork { io_run(p, 1u64) { _key, job => let _ = begun.fetch_add(1u64, std.sync.Ordering.SeqCst); if job is .Find { ms, .. } { nap(ms * 1_000_000u64) }; Desk.Found { text: "found" } } }
+            tell(p, 0u64, .Look { n: 0u64, ms: 60u64, within: 5000u64 })
+            nap(10_000_000u64)
+            for i in 1u64..20u64 { tell(p, i, .Look { n: i, ms: 0u64, within: 20u64 }) }
+            done_all(p)
+            nap(20_000_000u64)
+            pool_halt(p)
+            std.tasks.Task.join_ok(move io)
+            std.tasks.Task.join_ok(move r)
+        }
+    }
+    let got = 0u64
+    let gave = 0u64
+    for i in 0u64..20u64 { let c = clerk(p, 100u64 + i); got += c.0; gave += c.1 }
+    assert got == 1u64 && gave == 19u64 && begun.load(std.sync.Ordering.SeqCst) == 1u64
+    pool_drop(move p)
+}

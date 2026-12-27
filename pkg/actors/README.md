@@ -18,6 +18,21 @@ A prototype: Linux x86-64 with glibc, library builds only, not reviewed for prod
 By itself a pool opens every shard (`pool_open_all`) and runs (`pool_run`). As a node it is run by `serve`,
 which joins a cluster and opens the shards that are its share. `apps/actordemo` does both.
 
+## Files, networks and timers
+
+A handler asks for a job, and carries on. Workers of their own do it, and exactly one message comes back:
+the job's answer, or `otherwise` if the job trapped or its time ran out. An ask leaves only if the handler
+succeeds, like any message.
+
+    out.ask(.Write { path, text }, 300u64, .NoAnswer)          // in a handler: at most 300ms
+    out.after(1000u64, .Tick)                                  // or just a message to itself, later
+
+    fork { actors.io_run(p, 16u64) { key, job => write_out(job) } }   // beside pool_run or serve
+
+`write_out` may use any service, block, fail or trap.
+
+## Parts
+
 - `pool.blood`: mailboxes, workers, crashes, and opening, closing and emptying shards.
 - `cluster.blood`: membership and ordered links. `grid.blood`: which node holds which shard. Neither has
   a socket, thread or clock, so their tests run whole clusters on a simulated network.
@@ -27,6 +42,7 @@ which joins a cluster and opens the shards that are its share. `apps/actordemo` 
     blood test pkg/actors/cluster_tests.blood --seeds 0:500
     blood test pkg/actors/grid_tests.blood --seeds 0:250
     BLOOD_THREADS=64 blood test pkg/actors/pool_tests.blood --seeds 0:200
+    BLOOD_THREADS=64 blood test pkg/actors/ask_tests.blood --seeds 0:100
     sh apps/actordemo/hosts/build.sh && sh apps/actordemo/hosts/try_cluster.sh
 
 What to know:
@@ -36,4 +52,7 @@ What to know:
 - A node that dies takes with it what it had not yet copied: the last few changes, and messages on their way.
 - A crashed actor starts afresh, though its last copy may come back if the shard then moves.
 - `Letter.buffer` must name every heap buffer of a message or answer `.None`, which copies it.
-- Handlers are pure: they cannot do I/O yet.
+- Handlers do no I/O themselves: they ask for it, as above.
+- `otherwise` means no answer came in time, not that nothing was done: a job already begun is not stopped.
+  Make a job safe to do twice before asking for it again.
+- Asks and timers live on the node where they were made, and are lost if it dies.

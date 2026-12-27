@@ -33,7 +33,7 @@ test "a crashing pool of any type handles every message once" (seed: u64) {
     let limits = Limits { retry: 1_000_000u64, max: 1_000_000_000u64, batch: 3u64 }
     let p: Pool<Tally, Note> = pool_new<Tally, Note>(64u64, 4u64, limits)
     pool_open_all(p)
-    provide { Room.Chaos(std.sync.Atomic.new((seed + 7u64) * 0xD1B5_4A33u64), 20u64), std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Clock.Live, Room.Chaos(std.sync.Atomic.new((seed + 7u64) * 0xD1B5_4A33u64), 20u64), std.tasks.Tasks = std.tasks.PoolTasks } {
         scope {
             let r = fork { pool_run(p) }
             for i in 0u64..400u64 { tell(p, i % 20u64, .Fan { a: 100u64 + i % 4u64, b: 200u64 + i % 4u64 }); if i % 37u64 == seed % 37u64 { nap(30_000u64) } }
@@ -66,7 +66,7 @@ test "shards move between two busy pools and nothing is lost, doubled or forgott
     pool_open_all(a)
     let x = (seed + 1u64) * 0x9E37_79B9u64
     let moves = 0u64
-    provide { Room.Chaos(std.sync.Atomic.new((seed + 7u64) * 0xD1B5_4A33u64), 30u64), std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Clock.Live, Room.Chaos(std.sync.Atomic.new((seed + 7u64) * 0xD1B5_4A33u64), 30u64), std.tasks.Tasks = std.tasks.PoolTasks } {
         scope {
             let ra = fork { pool_run(a) }
             let rb = fork { pool_run(b) }
