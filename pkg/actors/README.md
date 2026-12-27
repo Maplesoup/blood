@@ -47,6 +47,8 @@ It works the same with parent and kids on different nodes, and while they move o
 
 - A restarted actor starts at its next message. Nothing runs before that, and kids come back in no set order.
 - An order given again after a node's death can restart an actor twice.
+- When a node dies while a family restarts, some of an `.All` family may keep their old state: a fall or restart is
+  acted on before it has been copied. Nobody stays down for it.
 - A handler that is running finishes before its actor is restarted or halted.
 
 ## Parts
