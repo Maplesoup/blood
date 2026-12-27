@@ -168,6 +168,8 @@ pub struct Pool<S, M> {
     /// Families: calls for actors here and elsewhere, and what is being done about them.
     calls: std.sync.Channel<Call>
     calls_away: std.sync.Channel<Call>
+    /// Calls to make once the state of an actor is safe elsewhere. The node sees to that.
+    vows: std.sync.Channel<(u64, Call)>
     wards: std.sync.Mutex<Wards>
     /// Calls not dealt with, things unfinished, and fallen actors.
     posted: std.sync.Atomic<u64>
@@ -223,7 +225,7 @@ pub fn pool_new<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter
         slots: move slots, free: std.sync.Mutex.new([room - 1u64 - i for i in 0u64..room]), doors: move doors, busy: atomics(SHARDS)
         gates: atomics(SHARDS), known: atomics((workers + SPARES) * KNOWN * 3u64)
         away: std.sync.Channel.new(0u64), changed: move changed, copies: std.sync.Channel.new(0u64), copying: std.sync.Atomic.new(0u64)
-        calls: std.sync.Channel.new(0u64), calls_away: std.sync.Channel.new(0u64), wards: std.sync.Mutex.new(Wards {})
+        calls: std.sync.Channel.new(0u64), calls_away: std.sync.Channel.new(0u64), vows: std.sync.Channel.new(0u64), wards: std.sync.Mutex.new(Wards {})
         posted: std.sync.Atomic.new(0u64), unrest: std.sync.Atomic.new(0u64), held: std.sync.Atomic.new(0u64)
         desk: std.sync.Channel.new(0u64), jobs: std.sync.Channel.new(0u64), tickets: std.sync.Atomic.new(0u64), pending: std.sync.Atomic.new(0u64)
         lanes: move lanes, idle: std.sync.Atomic.new(0u64), wake: std.sync.Channel.new(0u64)
@@ -235,7 +237,7 @@ pub fn pool_new<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter
 
 /// Ends a pool no worker runs any more.
 pub fn pool_drop<S: std.Portable, M: std.Portable + std.Storable>(move p: Pool<S, M>) {
-    let Pool { slots, free, doors, away, changed, copies, calls, calls_away, wards, desk, jobs, lanes, wake, .. } = move p
+    let Pool { slots, free, doors, away, changed, copies, calls, calls_away, vows, wards, desk, jobs, lanes, wake, .. } = move p
     Vec.drain_with(move slots) { move s =>
         let Slot { mail, book, .. } = move s
         std.sync.Mailbox.release<M, Option<Seat<S>>>(move mail)
@@ -249,6 +251,7 @@ pub fn pool_drop<S: std.Portable, M: std.Portable + std.Storable>(move p: Pool<S
     std.sync.Channel.release<(u64, Kept)>(move copies)
     std.sync.Channel.release<Call>(move calls)
     std.sync.Channel.release<Call>(move calls_away)
+    std.sync.Channel.release<(u64, Call)>(move vows)
     let _ = std.sync.Mutex.into_inner(move wards)
     std.sync.Channel.release<Slip<M>>(move desk)
     std.sync.Channel.release<Errand<M>>(move jobs)
@@ -527,8 +530,9 @@ priv fn list_change<S, M>(p: Pool<S, M>, lane: u64, i: u64) {
 priv fn show<S: bind.Pack, M>(p: Pool<S, M>, me: u64, i: u64, seat: Option<Seat<S>>) {
     if peek(p.copying) == 0u64 { return }
     if read(p.slots[i].nudge) == WANTED {
-        set(p.slots[i].nudge, COPIED)
+        // In this order, so that what counts as copied has at least been handed over.
         let _ = p.copies.try_send((peek(p.slots[i].key), pack_state(p, i, seat)))
+        set(p.slots[i].nudge, COPIED)
     } else { list_change(p, me, i) }
 }
 

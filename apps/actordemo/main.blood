@@ -214,12 +214,13 @@ priv fn paid_of(a: Account) -> u64 { a.paid }
                         for i in 0u64..payments { actors.tell(p, i % accounts, .Pay { amount: 1u64 }) }
                         Host.say(6u64, payments, actors.Room.now() - start)
                         if families > 0u64 {
-                            for f in 0u64..families { for k in 1u64..5u64 { actors.tell(p, FAMILIES + f * 10u64 + k, .Pay { amount: 1u64 }) } }
+                            // Each of the four is paid a number of its own, so that the sum tells how many of each still have it.
+                            for f in 0u64..families { let amount = 1u64; for k in 1u64..5u64 { actors.tell(p, FAMILIES + f * 10u64 + k, .Pay { amount }); amount *= 2048u64 } }
                             try { std.tasks.sleep(std.time.seconds(2))? } catch { std.tasks.Cancelled { .. } => break }
                             for f in 0u64..families { actors.tell(p, FAMILIES + f * 10u64 + 2u64, .Bust { size: 1000u64 }) }
                             Host.say(17u64, families, 0u64)
                             try { std.tasks.sleep(std.time.seconds(8))? } catch { std.tasks.Cancelled { .. } => break }
-                            for f in 0u64..families { for k in 1u64..5u64 { actors.tell(p, FAMILIES + f * 10u64 + k, .Pay { amount: 1u64 }) } }
+                            for f in 0u64..families { for k in 1u64..5u64 { actors.tell(p, FAMILIES + f * 10u64 + k, .Pay { amount: 2048u64 * 2048u64 * 2048u64 * 2048u64 }) } }
                         }
                         if asks > 0u64 {
                             try { std.tasks.sleep(std.time.seconds(3))? } catch { std.tasks.Cancelled { .. } => break }

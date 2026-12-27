@@ -13,6 +13,10 @@
 /// A family is a function of the key, so every node knows it, whoever dies. A `Call` goes to the node that
 /// has the actor it is for. Any may get lost with a node, so whoever is down says so again until it is seen to,
 /// and an order is given again until it is done. It may then be carried out twice, never not at all.
+///
+/// A family restarts whole though any one node dies meanwhile. A fall is told, and an order called done, only
+/// once another node has the copy that says so ([[once_safe]]). And whoever fell is restarted after all the
+/// others, a parent after its kids: until then the fall stands, and whoever takes over begins again.
 namespace actors
 
 /// What a parent restarts when a kid falls: that kid, every kid, or that kid and those listed after it.
@@ -57,7 +61,14 @@ priv struct Ward { times: Vec<u64> = [], seen: std.Map<u64, u64> = std.Map.new()
 @derive(Copy) priv struct Chore { sup: u64, id: u64, order: u64, at: u64, tries: u64 }
 @derive(Copy) priv struct Doing { i: u64, key: u64, sup: u64, id: u64, order: u64 }
 
+/// An order for `key` that waits until those in `left` have been restarted. From `sup` to be asked, or, with
+/// `here`, to be carried out.
+priv struct Plan { sup: u64, id: u64, here: bool, left: std.Map<u64, bool> }
+
 pub struct Wards {
+    /// By the actor the order is for, and the ones that each actor's restart brings nearer.
+    plans: std.Map<u64, Plan> = std.Map.new()
+    leads: std.Map<u64, Vec<u64>> = std.Map.new()
     by: std.Map<u64, Ward> = std.Map.new()
     /// Orders given and not known to be done, by the actor they are for, and orders for actors here that are
     /// at work.
@@ -72,6 +83,13 @@ pub struct Wards {
 
 /// Makes a call, to be passed on if the actor is not here.
 pub fn call<S, M>(p: Pool<S, M>, c: Call) { bump(p.posted, 1u64); let _ = p.calls.try_send(c) }
+
+/// Makes a call once the state of `key`, which is here, is safe on another node, if there is any.
+priv fn once_safe<S, M>(p: Pool<S, M>, key: u64, c: Call) {
+    if peek(p.copying) == 0u64 { call(p, c); return }
+    bump(p.posted, 1u64)
+    let _ = p.vows.try_send((key, c))
+}
 
 /// Restarts the actor `key` and its kids, whatever state they are in.
 pub fn pool_revive<S, M>(p: Pool<S, M>, key: u64) needs { Room } { call(p, .Do { key, sup: NOBODY, id: new_id(p), order: RESTART }) }
@@ -176,11 +194,18 @@ priv fn on_call<S: Actor<M> + std.Portable + std.Storable, M: std.Portable + std
         .Down { key } => lie_down(p, mut w, key)
         .Fell { sup, child, version, halted } => fell(p, mut w, sup, child, version, halted)
         .Do { key, sup, id, order } => {
-            if (w.did.get(key) ?? 0u64) == id { call(p, .Done { sup, key, id }); return }
+            if (w.did.get(key) ?? 0u64) == id { if sup != NOBODY { once_safe(p, key, .Done { sup, key, id }) }; return }
             for d in w.doing { if d.id == id { return } }
-            give_order(p, mut w, key, sup, id, order)
+            if order != RESTART { drop_plan(mut w, key); give_order(p, mut w, key, sup, id, order); return }
+            if w.plans.get_view(key) is .Some(l) && l.here { if l.id == id { return } }
+            let f = Actor.family<S>(key)
+            plan(p, mut w, key, sup, id, true, f.kids)
         }
-        .Done { key, id, .. } => if (w.todo.get_view(key) is .Some(t) && t.id == id) { let _ = w.todo.remove(key) }
+        .Done { key, id, .. } => {
+            let order = if w.todo.get_view(key) is .Some(t) && t.id == id { t.order } else { NONE }
+            if order != NONE { let _ = w.todo.remove(key) }
+            if order == RESTART { nearer(p, mut w, key) }
+        }
     }
 }
 
@@ -189,36 +214,81 @@ priv fn lie_down<S: Actor<M>, M>(p: Pool<S, M>, mut w: Wards, key: u64) needs { 
     let i = place_of(p, key)
     if i == NOBODY || read(p.slots[i].what) == LIVE { return }
     let f = Actor.family<S>(key)
-    for k in f.kids { ask_of(p, mut w, key, k, HALT) }
+    // On its way back already, and its kids before it.
+    let back = w.plans.get_view(key) is .Some(l) && l.here
+    if !back { for k in f.kids { drop_plan(mut w, k); ask_of(p, mut w, key, k, HALT) } }
     let .Some(sup) = f.parent else { return }
     let halted = read(p.slots[i].what) == HALTED
     let _ = w.down.insert(key, Room.now() + if halted { WONDER_NS } else { AGAIN_NS })
-    if !halted { call(p, .Fell { sup, child: key, version: peek(p.slots[i].version), halted }) }
+    if !halted { once_safe(p, key, .Fell { sup, child: key, version: peek(p.slots[i].version), halted }) }
 }
 
 priv fn fell<S: Actor<M> + std.Portable, M: std.Portable + std.Storable>(p: Pool<S, M>, mut w: Wards, sup: u64, child: u64, version: u64, halted: bool) needs { Room } {
     let i = place_of(p, sup)
     // Down itself: whoever restarts it restarts its kids too.
     if i != NOBODY && (read(p.slots[i].what) != LIVE || read(p.slots[i].order) != NONE) { return }
-    if w.todo.contains(child) { return }
+    if w.todo.contains(child) || w.plans.contains(child) || w.plans.contains(sup) { return }
     let ward = w.by.remove(sup) ?? Ward {}
     // An order to halt it was overtaken, or an order to restart it died with a node.
-    if halted || (ward.seen.get(child) ?? NOBODY) == version { let _ = w.by.insert(sup, move ward); ask_of(p, mut w, sup, child, RESTART); return }
+    if halted { let _ = w.by.insert(sup, move ward); ask_of(p, mut w, sup, child, RESTART); return }
+    // Dealt with before, but it came to nothing: again, and not counted twice.
+    let again = (ward.seen.get(child) ?? NOBODY) == version
     let f = Actor.family<S>(sup)
     let now = Room.now()
     let _ = ward.seen.insert(child, version)
     ward.times.retain { t => now - t < f.window }
-    ward.times.push(now)
+    if !again { ward.times.push(now) }
     let many = ward.times.len() > f.max
     let _ = w.by.insert(sup, move ward)
     if many { give_order(p, mut w, sup, NOBODY, new_id(p), FALL); return }
-    if move Actor.told<S>(child) is .Some(m) { tell(p, sup, move m) }
+    if !again { if move Actor.told<S>(child) is .Some(m) { tell(p, sup, move m) } }
+    let others: Vec<u64> = []
     let on = f.how == .All
     for k in f.kids {
         if k == child && f.how == .Rest { on = true }
-        if on && k != child { ask_of(p, mut w, sup, k, RESTART) }
+        if on && k != child { others.push(k) }
     }
-    ask_of(p, mut w, sup, child, RESTART)
+    plan(p, mut w, child, sup, new_id(p), false, others)
+}
+
+/// Restarts `first`, and when all of them are back `key`.
+priv fn plan<S: Actor<M>, M>(p: Pool<S, M>, mut w: Wards, key: u64, sup: u64, id: u64, here: bool, first: Vec<u64>) needs { Room } {
+    drop_plan(mut w, key)
+    let left: std.Map<u64, bool> = std.Map.new()
+    for k in first { let _ = left.insert(k, true) }
+    if left.len() == 0u64 { carry_on(p, mut w, key, sup, id, here); return }
+    let _ = w.plans.insert(key, Plan { sup, id, here, left: move left })
+    let by = if here { key } else { sup }
+    for k in first {
+        // What was planned for it alone is part of this now.
+        if (w.plans.get_view(k) is .Some(l) && !l.here) { drop_plan(mut w, k) }
+        let v = w.leads.remove(k) ?? []
+        v.push(key)
+        let _ = w.leads.insert(k, move v)
+        // One order serves all who wait for it.
+        let going = w.todo.get_view(k) is .Some(t) && t.order == RESTART
+        if !going { ask_of(p, mut w, by, k, RESTART) }
+    }
+}
+
+priv fn carry_on<S: Actor<M>, M>(p: Pool<S, M>, mut w: Wards, key: u64, sup: u64, id: u64, here: bool) needs { Room } {
+    if here {
+        // It may have moved while its kids came back.
+        if is_open(p, key) { give_order(p, mut w, key, sup, id, RESTART) } else { call(p, .Do { key, sup, id, order: RESTART }) }
+    } else { ask_of(p, mut w, sup, key, RESTART) }
+}
+
+priv fn drop_plan(mut w: Wards, key: u64) { let _ = w.plans.remove(key) }
+
+/// `k` has been restarted: whoever waited for that is a step nearer.
+priv fn nearer<S: Actor<M>, M>(p: Pool<S, M>, mut w: Wards, k: u64) needs { Room } {
+    let who = w.leads.remove(k) ?? []
+    for key in who {
+        let .Some(l) = w.plans.remove(key) else { continue }
+        let Plan { sup, id, here, left } = move l
+        let _ = left.remove(k)
+        if left.len() == 0u64 { carry_on(p, mut w, key, sup, id, here) } else { let _ = w.plans.insert(key, Plan { sup, id, here, left: move left }) }
+    }
 }
 
 /// Has `sup` give `key` an order, in place of any it gave before.
@@ -252,15 +322,11 @@ priv fn tend<S: Actor<M> + std.Portable + std.Storable, M: std.Portable + std.St
         }
         // Done, here or by its worker, or on its way out of here.
         let _ = w.did.insert(d.key, d.id)
-        if d.sup != NOBODY { call(p, .Done { sup: d.sup, key: d.key, id: d.id }) }
-        if d.order == RESTART {
-            let _ = w.by.remove(d.key)
-            let f = Actor.family<S>(d.key)
-            for k in f.kids { ask_of(p, mut w, d.key, k, RESTART) }
-        } else { call(p, .Down { key: d.key }) }
+        if d.sup != NOBODY { once_safe(p, d.key, .Done { sup: d.sup, key: d.key, id: d.id }) }
+        if d.order == RESTART { let _ = w.by.remove(d.key) } else { call(p, .Down { key: d.key }) }
     }
     if now >= w.look_at { w.look_at = now + AGAIN_NS / 8u64; remind(p, mut w, now) }
-    set(p.unrest, w.doing.len() + w.todo.len() + read(p.held))
+    set(p.unrest, w.doing.len() + w.todo.len() + w.plans.len() + read(p.held))
     w.doing.len() > 0u64
 }
 
@@ -272,11 +338,16 @@ priv fn remind<S: Actor<M>, M>(p: Pool<S, M>, mut w: Wards, now: u64) {
         if what == LIVE { let _ = w.down.remove(key); continue }
         if at > now { continue }
         let _ = w.down.insert(key, now + if what == FALLEN { AGAIN_NS } else { WONDER_NS })
-        if Actor.family<S>(key).parent is .Some(sup) { call(p, .Fell { sup, child: key, version: peek(p.slots[i].version), halted: what == HALTED }) }
+        if Actor.family<S>(key).parent is .Some(sup) { once_safe(p, key, .Fell { sup, child: key, version: peek(p.slots[i].version), halted: what == HALTED }) }
     }
     for (key, t) in w.todo.entries() {
         if t.at > now { continue }
-        if t.tries >= TRIES { let _ = w.todo.remove(key); continue }
+        if t.tries >= TRIES {
+            // Whoever fell says so again, and everything about it starts over.
+            let _ = w.todo.remove(key)
+            for k in w.leads.remove(key) ?? [] { drop_plan(mut w, k) }
+            continue
+        }
         let _ = w.todo.insert(key, Chore { sup: t.sup, id: t.id, order: t.order, at: now + AGAIN_NS, tries: t.tries + 1u64 })
         call(p, .Do { key, sup: t.sup, id: t.id, order: t.order })
     }

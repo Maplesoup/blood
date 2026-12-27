@@ -45,10 +45,12 @@ after it (`.Rest`), each with its own kids. More than `max` falls within `window
 top everything below is halted, until `pool_revive`. `told(child)` can give the parent a message about it.
 It works the same with parent and kids on different nodes, and while they move or a node dies.
 
-- A restarted actor starts at its next message. Nothing runs before that, and kids come back in no set order.
+- A restarted actor starts at its next message. Nothing runs before that, and kids come back in no set order among themselves.
 - An order given again after a node's death can restart an actor twice.
-- When a node dies while a family restarts, some of an `.All` family may keep their old state: a fall or restart is
-  acted on before it has been copied. Nobody stays down for it.
+- A family restarts whole or not at all though one node dies meanwhile: a fall is told and a restart called done only
+  when another node has the copy, and whoever fell comes back last. If the crash itself was lost with the node,
+  the family goes on as it last was. Two nodes dying at once can still leave one half restarted.
+- Kids come back before their parent.
 - A handler that is running finishes before its actor is restarted or halted.
 
 ## Parts

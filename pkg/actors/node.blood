@@ -270,19 +270,78 @@ priv fn call_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Lett
 /// How often changed actors are copied: what may be lost with this node, and how much one copy saves.
 priv const COPY_EVERY_NS: u64 = 5_000_000u64
 
+/// How often to look while somebody waits for a copy to arrive.
+priv const VOW_NS: u64 = 300_000u64
+
+/// A call to make once `key` is safe: when a copy has been sent, and what then has to have arrived.
+@derive(Copy) priv struct Vow { key: u64, call: Call, sent: bool, mark: Option<Mark> }
+
 /// Copies changed actors for their keepers. While the links are behind it waits, and an actor that goes on
 /// changing still takes one copy.
 priv fn copy_loop<S: Actor<M> + std.Portable + std.Storable + bind.Pack, M: Letter + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, udp: std.os.Fd, p: Pool<S, M>) needs { Room, Watch, std.sys.Net, std.tasks.Tasks } {
     let late: Vec<u64> = []
+    let vows: Vec<Vow> = []
+    let last = 0u64
     loop {
-        try { std.tasks.sleep(std.time.nanos(COPY_EVERY_NS))? } catch { std.tasks.Cancelled { .. } => return }
-        // Letters alone fill a link up to `FULL`. Beyond that it is copies that pile up.
-        if jam(w) > FULL + 1024u64 { continue }
-        let some = pool_changes(p, mut late)
-        if some.len() == 0u64 { continue }
-        w.core.with { mut c => changed(mut c, Room.now() / 1_000_000u64, some); flush(w, mut c, udp, p) }
+        let fresh = false
+        let first: Option<(u64, Call)> = .None
+        if vows.len() == 0u64 { if p.vows.recv_timeout(COPY_EVERY_NS) is .Ok(v) { first = .Some(v) } }
+        if vows.len() > 0u64 || first is .Some(_) { try { std.tasks.sleep(std.time.nanos(VOW_NS))? } catch { std.tasks.Cancelled { .. } => return } }
+        loop {
+            let v = if first is .Some(f) { first = .None; f } else if p.vows.try_recv() is .Ok(n) { n } else { break }
+            let (key, c) = v
+            // Not on a list means that its copy was taken in an earlier round, or waits among `copies`.
+            let i = place_of(p, key)
+            vows.push(Vow { key, call: c, sent: i == NOBODY || read(p.slots[i].nudge) == COPIED, mark: .None })
+            fresh = true
+        }
+        for v in vows { if !v.sent { fresh = true } }
+        let now = Room.now()
+        let some: Vec<(u64, Kept)> = []
+        if (fresh || now - last >= COPY_EVERY_NS) && jam(w) <= FULL + 1024u64 {
+            last = now
+            // Letters alone fill a link up to `FULL`. Beyond that it is copies that pile up.
+            some = pool_changes(p, mut late)
+            if vows.len() > 0u64 {
+                let had: std.Map<u64, bool> = std.Map.new()
+                for (key, _) in some { let _ = had.insert(key, true) }
+                for k in 0u64..vows.len() { if had.contains(vows[k].key) { vows[k].sent = true } }
+            }
+        }
+        if some.len() == 0u64 && vows.len() == 0u64 { continue }
+        let old = std.mem.take(mut vows)
+        w.core.with { mut c => changed(mut c, now / 1_000_000u64, some); flush(w, mut c, udp, p); settle_vows(p, c, old, mut vows) }
     }
 }
+
+/// Makes the calls whose time has come, and keeps the others in `on`.
+priv fn settle_vows<S, M>(p: Pool<S, M>, c: Grid, old: Vec<Vow>, mut on: Vec<Vow>) {
+    for v in old {
+        if !v.sent {
+            // Its place may have been emptied since. Then it has gone where its shard went.
+            if place_of(p, v.key) == NOBODY { keep_vow(p, v) } else { on.push(v) }
+            continue
+        }
+        let .Some(m) = v.mark else {
+            let m = mark_of(c, v.key)
+            if m is .None { keep_vow(p, v) } else { on.push(Vow { key: v.key, call: v.call, sent: true, mark: m }) }
+            continue
+        }
+        match mark_passed(c, v.key, m) {
+            .Some(true) => keep_vow(p, v)
+            .Some(false) => on.push(v)
+            .None => {
+                // It has another keeper now, or none: once more.
+                let i = place_of(p, v.key)
+                if i == NOBODY { keep_vow(p, v); continue }
+                list_change(p, outside(p), i)
+                on.push(Vow { key: v.key, call: v.call, sent: false, mark: .None })
+            }
+        }
+    }
+}
+
+priv fn keep_vow<S, M>(p: Pool<S, M>, v: Vow) { call(p, v.call); lower(p.posted, 1u64) }
 
 priv const FULL: u64 = 16_384u64
 /// The most that waits on any one link.

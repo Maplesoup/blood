@@ -175,6 +175,27 @@ pub fn changed(mut g: Grid, now: u64, move actors: Vec<(u64, Kept)>) {
     for (to, _, some) in move parcels { if some.len() > 0u64 { let _ = wire_out(mut g, now, to, .Copies { actors: move some }) } }
 }
 
+/// How far the link to the node that keeps the copies of `key` had got.
+@derive(Copy) pub struct Mark { node: u64, session: u64, seq: u64 }
+
+/// Where the copy of `key` made last is on its way, or `.None` when nobody is to keep it.
+pub fn mark_of(g: Grid, key: u64) -> Option<Mark> {
+    let shard = shard_of(key)
+    if g.shards[shard].hold != .Held && g.shards[shard].hold != .Closing { return .None }
+    let node = g.shards[shard].backup
+    if node == 0u64 { return .None }
+    let .Some(i) = index_of(g.net, node) else { return .None }
+    .Some(Mark { node, session: g.net.members[i].link.session, seq: g.net.members[i].link.next - 1u64 })
+}
+
+/// Whether everything up to `m` has arrived. `.None` when that node will not keep `key` after all.
+pub fn mark_passed(g: Grid, key: u64, m: Mark) -> Option<bool> {
+    if g.shards[shard_of(key)].backup != m.node { return .None }
+    let .Some(i) = index_of(g.net, m.node) else { return .None }
+    if g.net.members[i].link.session != m.session { return .None }
+    .Some(if g.net.members[i].link.waiting.front() is .Some(p) { p.seq > m.seq } else { true })
+}
+
 /// A shard told to close has gone quiet, and these were its actors.
 pub fn drained(mut g: Grid, shard: u64, move actors: Vec<(u64, Kept)>) {
     if g.shards[shard].hold != .Closing { return }
