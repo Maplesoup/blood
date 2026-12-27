@@ -3,4 +3,4 @@
 set -eu
 O=${1:-/tmp/actorbench}; D=apps/actorlab/hosts
 blood build actorlab.main --emit staticlib -o /tmp/libactorlab.a
-gcc -O2 "$D/bench.c" "$D/region.c" /tmp/libactorlab.a -Wl,--wrap=_longjmp -lpthread -lm -ldl -o "$O"
+gcc -O2 "$D/bench.c" "$D/region.c" "$D/natives.c" /tmp/libactorlab.a -Wl,--wrap=_longjmp -lpthread -lm -ldl -o "$O"

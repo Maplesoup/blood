@@ -24,3 +24,7 @@ Every other ready actor goes on its worker's own lane; idle workers steal up to 
 sends from outside use a lane of their own. `enqueue` and `next_actor` hold the wake-up rule: raise
 `idle`, look once more, then sleep. Bench kind 7 sends to random actors, a fairer test than the ring,
 where messages bunch up on neighbours.
+
+Number crunching and C calls (`crunch.blood`, `hosts/crunch.c`, `beam/crunch.exs`): link `crunch.c` and
+`natives.c` with the static library and a stub for each `actorlab_region_*` function. For BEAM, build
+`crunch_nif.c` with `natives.c` as a shared library and pass its path, without `.so`, as `NIF`.
