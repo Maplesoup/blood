@@ -1,0 +1,106 @@
+/// Checks on the first trap lab: sibling cancellation, locks held by a crash, and move cost.
+namespace actorlab
+
+/// Adds 1 when the sleep ran in full and 100 when it was cancelled.
+priv fn honest_sibling(hits: std.sync.Atomic<u64>) needs { std.tasks.Tasks } {
+    let add: u64 = try { std.tasks.sleep(std.time.millis(200))?; 1u64 } catch { std.tasks.Cancelled { .. } => 100u64 }
+    let _ = hits.fetch_add(add, std.sync.Ordering.SeqCst)
+}
+
+/// One sleeping sibling beside one child that traps when `d` is 0.
+@export("actorlab_sibling") pub fn actorlab_sibling(d: u64) -> u64 {
+    let div = std.sync.Atomic.new(d)
+    let sink = std.sync.Atomic.new(0u64)
+    let hits = std.sync.Atomic.new(0u64)
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let b = fork { honest_sibling(hits) }
+            let a = fork { child(div, sink) }
+            let _ = std.tasks.supervise_drain(std.tasks.Task.id<(), std.tasks.NoError>(a))
+            std.tasks.supervise_retire(move a)
+            std.tasks.supervise_retire(move b)
+        }
+    }
+    hits.load(std.sync.Ordering.SeqCst)
+}
+
+priv fn lock_and_trap(m: std.sync.Mutex<u64>, d: std.sync.Atomic<u64>) {
+    m.with { mut v => v += boom(d.load(std.sync.Ordering.SeqCst)) }
+}
+
+/// A child traps while holding a lock, then the owner takes the same lock.
+@export("actorlab_lock") pub fn actorlab_lock(d: u64) -> u64 {
+    let div = std.sync.Atomic.new(d)
+    let m = std.sync.Mutex.new(0u64)
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let a = fork { lock_and_trap(m, div) }
+            let _ = std.tasks.supervise_drain(std.tasks.Task.id<(), std.tasks.NoError>(a))
+            std.tasks.supervise_retire(move a)
+        }
+    }
+    m.with { mut v => v += 1u64 }
+    std.sync.Mutex.into_inner(move m)
+}
+
+priv fn echo(inbox: std.sync.Channel<Vec<u8>>, outbox: std.sync.Channel<Vec<u8>>, n: u64) {
+    for _ in 0u64..n {
+        try { let v = inbox.recv()?; let _ = outbox.try_send(move v) } catch { std.sync.ChannelClosed { .. } => () }
+    }
+}
+
+/// Moves one buffer of `size` bytes to another task and back `n` times.
+@export("actorlab_echo") pub fn actorlab_echo(size: u64, n: u64) -> u64 {
+    let a: std.sync.Channel<Vec<u8>> = std.sync.Channel.new(4u64)
+    let b: std.sync.Channel<Vec<u8>> = std.sync.Channel.new(4u64)
+    let total: u64 = 0u64
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let t = fork { echo(a, b, n) }
+            let buf: Vec<u8> = [7u8 for _ in 0u64..size]
+            for _ in 0u64..n {
+                let _ = a.try_send(move buf)
+                buf = try { b.recv()? } catch { std.sync.ChannelClosed { .. } => [] }
+                total += buf.len()
+            }
+            std.tasks.Task.join_ok(move t)
+        }
+    }
+    std.sync.Channel.release(move a)
+    std.sync.Channel.release(move b)
+    total
+}
+
+/// Runs `child` in a scope of its own, restarting it after a trap up to `max` times; the count of
+/// restarts goes to `restarts`. `d` is raised before the last try, so that one succeeds.
+priv fn guard(d: std.sync.Atomic<u64>, sink: std.sync.Atomic<u64>, restarts: std.sync.Atomic<u64>, max: u64) needs { std.tasks.Tasks } {
+    for i in 0u64..max + 1u64 {
+        if i == max { d.store(1u64, std.sync.Ordering.SeqCst) }
+        let t: u8 = 0u8
+        scope {
+            let a = fork { child(d, sink) }
+            t = std.tasks.supervise_drain(std.tasks.Task.id<(), std.tasks.NoError>(a))
+            std.tasks.supervise_retire(move a)
+        }
+        if t == 0u8 { break }
+        let _ = restarts.fetch_add(1u64, std.sync.Ordering.SeqCst)
+    }
+}
+
+/// A guarded crashing child beside a sleeping sibling:
+/// restarts * 1_000_000 + child successes / 100 * 1000 + sibling (1 ran, 100 cancelled).
+@export("actorlab_guarded") pub fn actorlab_guarded(max: u64) -> u64 {
+    let d = std.sync.Atomic.new(0u64)
+    let sink = std.sync.Atomic.new(0u64)
+    let hits = std.sync.Atomic.new(0u64)
+    let restarts = std.sync.Atomic.new(0u64)
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let b = fork { honest_sibling(hits) }
+            let g = fork { guard(d, sink, restarts, max) }
+            std.tasks.Task.join_ok(move g)
+            std.tasks.Task.join_ok(move b)
+        }
+    }
+    restarts.load(std.sync.Ordering.SeqCst) * 1000000u64 + sink.load(std.sync.Ordering.SeqCst) / 100u64 * 1000u64 + hits.load(std.sync.Ordering.SeqCst)
+}
