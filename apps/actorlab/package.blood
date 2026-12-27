@@ -1,0 +1,6 @@
+Package {
+    name: "actorlab"
+    version: "0.1.0"
+    entry: "actorlab.main"
+    ffi: Ffi { symbols: ["actorlab_*"] }
+}

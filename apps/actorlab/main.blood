@@ -1,0 +1,79 @@
+namespace actorlab
+
+priv fn boom(n: u64) -> u64 { 100u64 / n }
+
+priv fn child(zero: std.sync.Atomic<u64>, hits: std.sync.Atomic<u64>) {
+    let _ = hits.fetch_add(boom(zero.load(std.sync.Ordering.SeqCst)), std.sync.Ordering.SeqCst)
+}
+
+priv fn sibling(hits: std.sync.Atomic<u64>) needs { std.tasks.Tasks } {
+    try { std.tasks.sleep(std.time.millis(200))? } catch { std.tasks.Cancelled { .. } => () }
+    let _ = hits.fetch_add(1u64, std.sync.Ordering.SeqCst)
+}
+
+/// Plain scope: nothing absorbs the child's trap.
+priv fn plain(zero: std.sync.Atomic<u64>, hits: std.sync.Atomic<u64>) needs { std.tasks.Tasks } {
+    scope {
+        let a = fork { child(zero, hits) }
+        let b = fork { sibling(hits) }
+        std.tasks.Task.join_ok(move b)
+        std.tasks.Task.join_ok(move a)
+    }
+}
+
+/// Supervised scope: drain waits for the children and takes the trap code.
+priv fn supervised(zero: std.sync.Atomic<u64>, hits: std.sync.Atomic<u64>) -> u8 needs { std.tasks.Tasks } {
+    let trap: u8 = 0u8
+    scope {
+        let a = fork { child(zero, hits) }
+        let addr = std.tasks.Task.id<(), std.tasks.NoError>(a)
+        let b = fork { sibling(hits) }
+        trap = std.tasks.supervise_drain(addr)
+        std.tasks.supervise_retire(move a)
+        std.tasks.supervise_retire(move b)
+    }
+    trap
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let r = actorlab_rounds(3u64)
+    std.sys.Stdio.write_out("traps*1000+sibling_hits = {r}\n")?
+}
+
+/// Runs `n` supervised rounds; returns traps absorbed * 1000 + sibling completions.
+@export("actorlab_rounds") pub fn actorlab_rounds(n: u64) -> u64 {
+    let zero = std.sync.Atomic.new(0u64)
+    let hits = std.sync.Atomic.new(0u64)
+    let traps: u64 = 0u64
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        for _ in 0u64..n {
+            if supervised(zero, hits) != 0u8 { traps += 1u64 }
+        }
+    }
+    traps * 1000u64 + hits.load(std.sync.Ordering.SeqCst)
+}
+
+/// Holds 1 MiB on the heap, then divides by `d`: traps when it is zero.
+priv fn hoard(d: std.sync.Atomic<u64>, hits: std.sync.Atomic<u64>) {
+    let v: Vec<u8> = [7u8 for _ in 0u64..1048576u64]
+    let _ = hits.fetch_add(boom(d.load(std.sync.Ordering.SeqCst)) + v.len(), std.sync.Ordering.SeqCst)
+}
+
+/// Runs `n` one-child scopes that each hold 1 MiB; `d` of 0 makes every child trap.
+@export("actorlab_hoard") pub fn actorlab_hoard(n: u64, d: u64) -> u64 {
+    let div = std.sync.Atomic.new(d)
+    let hits = std.sync.Atomic.new(0u64)
+    let traps: u64 = 0u64
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        for _ in 0u64..n {
+            let t: u8 = 0u8
+            scope {
+                let a = fork { hoard(div, hits) }
+                t = std.tasks.supervise_drain(std.tasks.Task.id<(), std.tasks.NoError>(a))
+                std.tasks.supervise_retire(move a)
+            }
+            if t != 0u8 { traps += 1u64 }
+        }
+    }
+    traps
+}
