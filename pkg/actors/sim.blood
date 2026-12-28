@@ -1,5 +1,5 @@
-/// The pool itself, run by one thread that decides what happens next: a third way beside the workers and Blood's tasks (see
-/// `Runner`). Mailboxes, questions, timers, crashes, families and moving shards are the real ones; only who comes
+/// The pool itself, run by one thread that decides what happens next, in place of the
+/// workers. Mailboxes, questions, timers, crashes, families and moving shards are the real ones; only who comes
 /// next is drawn from `Gen`, so that a failure can be made to happen again and shortened. For tests of this library: those
 /// of a program want a `World`, which knows how to tell what happened.
 ///

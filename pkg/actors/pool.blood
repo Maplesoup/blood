@@ -102,16 +102,11 @@ pub layer Room.Chaos(move rng: std.sync.Atomic<u64>, victims: u64): Room needs {
     }
 }
 
-/// Who runs the actors. `Workers`: threads that go from one actor to the next. `Tasks`: a Blood task for each actor that
-/// has mail, which costs more for each message and leaves all to Blood's own scheduler, so handlers that go on for long
-/// keep timers waiting too. See `sim.blood` for a third way.
-@derive(Copy, Eq) pub enum Runner { Workers, Tasks }
-
 /// `retry` more tries for a message that crashes its actor; more than `max` crashes within `window`
 /// and the actor has fallen (see `tree.blood`); `batch` messages at most in one turn; `cap` waiting ones, `0` for any. A node's
 /// `workers` run actors, as many as there are cores for 0. A node's
 /// guests look out for `spin` for another message before they sleep, which costs that much of a core.
-@derive(Copy) pub struct Limits { room: u64 = 10_000u64, workers: u64 = 0u64, retry: u64 = 0u64, max: u64 = 5u64, window: std.time.Duration = std.time.seconds(1), batch: u64 = 64u64, cap: u64 = 0u64, spin: std.time.Duration = std.time.nanos(0u64), run: Runner = .Workers }
+@derive(Copy) pub struct Limits { room: u64 = 10_000u64, workers: u64 = 0u64, retry: u64 = 0u64, max: u64 = 5u64, window: std.time.Duration = std.time.seconds(1), batch: u64 = 64u64, cap: u64 = 0u64, spin: std.time.Duration = std.time.nanos(0u64) }
 
 /// An actor at work or at rest.
 pub struct Seat<M> { key: u64, shard: u64, state: M }
@@ -1057,23 +1052,6 @@ priv fn work_waits<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
     false
 }
 
-/// Starts tasks for some actors that have mail and waits for them to end. `false` when the pool has halted.
-priv fn give_tasks<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, free: std.sync.Channel<u64>) -> bool needs { Room, std.tasks.Tasks } {
-    scope {
-        let open = true
-        let ts: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
-        for turn in 1u64..512u64 {
-            let me = free.recv() ?? NOBODY
-            let i = next_slot(p, me, turn)
-            if i == CLOSED { let _ = free.try_send(me); open = false; break }
-            if i == CARRY { hand_out(p, me); let _ = free.try_send(me); continue }
-            ts.push(fork { run_from(p, me, i); if peek(p.left[me * STEP]) > 0u64 { hand_out(p, me) }; let _ = free.try_send(me) })
-        }
-        for t in move ts { std.tasks.Task.join_ok(move t) }
-        open
-    }
-}
-
 /// Runs the pool until [[pool_halt]]. While actors wait and workers are stuck in long handlers, spares
 /// take their place and the operating system shares out the cores.
 pub fn pool_run<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) needs { Room, std.tasks.Tasks } { pool_run_with(p) { me => hand_out(p, me) } }
@@ -1081,29 +1059,8 @@ pub fn pool_run<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
 /// [[pool_run]] where `carry` sees to what worker `me` has for other nodes ([[take_out]]). It must not wait.
 pub fn pool_run_with<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, carry: |u64| -> () from {}) needs { Room, std.tasks.Tasks } {
     // On threads of their own: they would keep Blood's pool from everybody else, timers and spares included.
-    if p.limits.run == .Tasks { run_tasks(p); return }
     let _ = std.tasks.thread_tasks_max(THREADS)
     provide { std.tasks.Tasks = std.tasks.ThreadTasks } { run_workers(p, carry) }
-}
-
-/// One task for each actor that has mail. A task borrows a number, by which the pool knows who writes where, and may go on
-/// with the actors it wakes, like a guest.
-priv fn run_tasks<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) needs { Room, std.tasks.Tasks } {
-    let numbers = p.workers + SPARES
-    put(p.used, numbers)
-    let free: std.sync.Channel<u64> = std.sync.Channel.new(0u64)
-    for i in 0u64..numbers { let _ = free.try_send(numbers - 1u64 - i) }
-    scope {
-        let desk = fork { desk_loop(p) }
-        let wards = fork { ward_loop(p) }
-        // A scope keeps its tasks until they are joined, so each of these ends its own now and then, and the others go on.
-        let gives: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
-        for _ in 0u64..4u64 { gives.push(fork { while give_tasks(p, free) {} }) }
-        for t in move gives { std.tasks.Task.join_ok(move t) }
-        std.tasks.Task.join_ok(move desk)
-        std.tasks.Task.join_ok(move wards)
-    }
-    std.sync.Channel.release<u64>(move free)
 }
 
 priv fn run_workers<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, carry: |u64| -> () from {}) needs { Room, std.tasks.Tasks } {

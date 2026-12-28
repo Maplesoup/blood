@@ -289,8 +289,6 @@ What to know:
 
 - Actors run on as many threads as there are cores, or `Limits.workers`. These are beside the ones of Blood's own tasks, so a
   handler that takes long keeps no timer or other actor waiting, and `BLOOD_THREADS` need not be set.
-- `Limits { run: .Tasks }` has Blood's scheduler run the actors, a task for each that has mail. It is here to compare: a message
-  costs three to five times as much, and long handlers on every core keep all else waiting.
 - A message is handled at most once, unless `retry` is set and the actor crashed on it. Messages from one
   sender can change places while their actor moves.
 - Changed actors are copied to a second node every 5ms, one copy each however often they changed. A node that
