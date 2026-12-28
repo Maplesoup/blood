@@ -63,6 +63,27 @@ And these are used with
 - In Blood `let` can be changed (there is no `let mut`), and a call that changes an argument says so: `tidy(mut s)`.
 - `child_fell(mut s, child: actors.AnyId)` and `family(me) -> actors.Family` are for families, below.
 
+Ids are kept in the state as they are, never as plain numbers, which would lose what kind of actor is meant. A room
+that remembers who is inside:
+
+    @derive(bind.Pack) pub struct Members { inside: Vec<actors.Id<Ear>>, line: Vec<actors.Id<Ear>>, scores: Map<actors.Id<Ear>, u64> }
+
+    fn join(mut s: Members, who: actors.Id<Ear>) { if !s.inside.contains(who) { s.inside.push(who) } }
+    fn leave(mut s: Members, who: actors.Id<Ear>) { s.inside.retain { x => x != who } }     // takes out of a list
+    fn next(mut s: Members) {
+        if s.line.len() == 0 { return }
+        let first = s.line[0]
+        s.line = s.line.slice(1, s.line.len())                                            // takes the first off
+        s.inside.push(first)
+    }
+    fn score(mut s: Members, who: actors.Id<Ear>) { s.scores.insert(who, (s.scores.lookup(who) ?? 0) + 1) }
+
+Undoing what another actor did: ask it to undo it, and let it look up what that was. It may never have done it, may have
+done it after its time was up, or may have crashed since and forgotten it:
+
+    fn take(mut s: Stock, order: u64) -> bool { if s.count == 0 { return false }; s.count -= 1; s.taken.insert(order, true); true }
+    fn put_back(mut s: Stock, order: u64) { if s.taken.remove(order) is .Some(_) { s.count += 1 } }
+
 Several kinds of actor in one pool are listed in an enum, and may then send to and ask each other as above. A shop and
 a customer may have the same number.
 
