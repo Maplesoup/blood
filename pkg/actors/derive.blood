@@ -12,7 +12,7 @@ namespace actors
         Protocol, bind.Pack, std.Vec, std.Malformed, std.Option, Id, Asker, Context, RawOut, Told, Asked, Then, Reply, Answer, Parcel, Family, id_new, id_at, any_at, knows_only,
         pack_in, pack_in_text, pack_in_blob, pack_in_word, pack_in_id, pack_in_tag, unpack_from, unpack_from_text, unpack_from_blob, unpack_from_word, unpack_from_id, unpack_from_tag, new_context, told_of, asked_of, then_of, new_parcel,
         nobody, late, opened, opened_text, opened_blob, opened_word, opened_id, answer, answer_text, answer_blob, answer_word, answer_id, no_buffer, text_buffer, blob_buffer, close_context, give_answer,
-        no_family, swap_state, state_of, state_in, not_a_message, pack_tag, unpack_tag, ItGetsAnAnswer, ItTakesNoReply, ThePoolCallsIt,
+        no_family, swap_state, state_of, state_in, not_a_message, pack_tag, unpack_tag, tale_begin, tale_word, tale_id, tale_text, tale_flag, tale_other, tale_reply, tale_reply_word, tale_reply_flag, tale_end, unnamed, ItGetsAnAnswer, ItTakesNoReply, ThePoolCallsIt,
     ],
 )
 pub trait Actor {}
@@ -29,7 +29,7 @@ pub trait Jobs {}
 @deriver(
     actors.derive_kinds,
     outputs: ["impl bind.Pack for {T}", "impl actors.Protocol for {T}"],
-    uses: [Protocol, bind.Pack, std.Option, Id, kind_in, next_kind, no_family, swap_state, not_a_message, not_here, pack_tag, unpack_tag, nobody, no_buffer, text_buffer, blob_buffer],
+    uses: [Protocol, bind.Pack, std.Option, Id, kind_in, next_kind, no_family, swap_state, not_a_message, not_here, pack_tag, unpack_tag, nobody, no_buffer, text_buffer, blob_buffer, unnamed],
 )
 pub trait Kinds {}
 
@@ -467,6 +467,9 @@ priv fn protocol_impl(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.I
         let m = variant(mut b, u.msg, o.name, inits)
         reads.push(numbered_arm(mut b, tag, m))
     }
+    fns.push(std.meta.ImplFn { name: "told_as", overflow: .Default, body: tales(mut b, u, ops)? })
+    let own_name = std.meta.push_expr(mut b, .Str { value: u.name.clone() })
+    fns.push(std.meta.ImplFn { name: "called", overflow: .Default, body: own_name })
     let none_b = std.meta.push_expr(mut b, .EnumInit { ty: opt, type_args: [bytes], variant: "None", fields: [] })
     buffers.push(anything(mut b, none_b))
     fns.push(std.meta.ImplFn { name: "buffer", overflow: .Default, body: choose(mut b, p0, move buffers) })
@@ -480,6 +483,39 @@ priv fn protocol_impl(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.I
     let t = run_fn(mut b, u.s, "actors.unpack_from_tag", [], [io(p0)])?
     fns.push(std.meta.ImplFn { name: "read", overflow: .Default, body: choose(mut b, t, move reads) })
     .Impl { trait_def: use_of(u.s, "actors.Protocol")?, self_type: u.msg_ty, fns }
+}
+
+/// The body of `told_as`: a message as it would be written, with what can be shown of its parts.
+priv fn tales(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.Expr fails { std.meta.Refused } {
+    let text = std.meta.push_ty(mut b, .Str)
+    let arms: Vec<std.meta.MatchArm> = []
+    for o in ops {
+        if !is_message(o) { continue }
+        let t = spot(mut b, "t__")
+        let stmts: Vec<std.meta.Expr> = []
+        for p in o.parts {
+            let x = spot(mut b, "m_${p.name}")
+            let inner = std.meta.instance_item(u.s, p.ty, "actors.Reply")
+            let (how, types, shown): (str, Vec<std.meta.Ty>, bool) = if inner is .Some(rt) {
+                if kind_of(u.s, rt) == .Word { ("actors.tale_reply_word", [], true) } else if std.meta.ty_node(u.s, rt) is .Bool { ("actors.tale_reply_flag", [], true) } else { ("actors.tale_reply", [rt], true) }
+            } else if p.kind == .Word { ("actors.tale_word", [], true) }
+            else if p.kind == .Text { ("actors.tale_text", [], true) }
+            else if p.kind == .Who { ("actors.tale_id", types_for(u.s, p.kind, p.ty), true) }
+            else if std.meta.ty_node(u.s, p.ty) is .Bool { ("actors.tale_flag", [], true) }
+            else { ("actors.tale_other", [], false) }
+            stmts.push(run_fn(mut b, u.s, how, types, if shown { [io(t), rd(x)] } else { [io(t)] })?)
+        }
+        let done = run_fn(mut b, u.s, "actors.tale_end", [], [mv(t)])?
+        let all = seq(mut b, move stmts, done)
+        let name = std.meta.push_expr(mut b, .Str { value: o.name.clone() })
+        let begun = run_fn(mut b, u.s, "actors.tale_begin", [], [rd(name)])?
+        let body = let_in(mut b, "t__", text, begun, all)
+        arms.push(message_arm(mut b, u, o.name, field_names(o), body))
+    }
+    let what = run_fn(mut b, u.s, "actors.unnamed", [], [])?
+    arms.push(anything(mut b, what))
+    let p0 = std.meta.param(mut b, 0u32)
+    choose(mut b, p0, move arms)
 }
 
 priv fn flat_reply(s: std.meta.Schema, t: std.meta.Ty) -> bool { if std.meta.instance_item(s, t, "actors.Reply") is .Some(r) { is_flat(s, r, 0u64) } else { false } }
@@ -708,6 +744,8 @@ priv fn write_kinds(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let askeds: Vec<std.meta.MatchArm> = []
     let answereds: Vec<std.meta.MatchArm> = []
     let packs: Vec<std.meta.MatchArm> = []
+    let told: Vec<std.meta.MatchArm> = []
+    let names: Vec<std.meta.MatchArm> = []
     for v in sorts {
         let yes = std.meta.push_expr(mut b, .Lit { lit: .Bool { value: true } })
         knows.push(numbered_arm(mut b, v.number, yes))
@@ -768,6 +806,11 @@ priv fn write_kinds(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
         let ans = member(mut b, proto, "answered", [v.ty], [mv(l4m), mv(p1)])
         let ans2 = wrap(mut b, s, v, ans)
         answereds.push(sort_arm(mut b, s, v, "a__", ans2))
+        let l6 = spot(mut b, "a__")
+        let tale = member(mut b, proto, "told_as", [v.ty], [rd(l6)])
+        told.push(sort_arm(mut b, s, v, "a__", tale))
+        let name = member(mut b, proto, "called", [v.ty], [rd(p0)])
+        names.push(numbered_arm(mut b, v.number, name))
         let n = number(mut b, v.number)
         let tag = run_fn(mut b, s, "actors.pack_tag", [], [rd(n), io(p1)])?
         let l5 = spot(mut b, "a__")
@@ -814,6 +857,10 @@ priv fn write_kinds(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     reads.push(anything(mut b, lost))
     let kind4 = run_fn(mut b, s, "actors.next_kind", [], [rd(p0)])?
     fns.push(std.meta.ImplFn { name: "read", overflow: .Default, body: choose(mut b, kind4, move reads) })
+    fns.push(std.meta.ImplFn { name: "told_as", overflow: .Default, body: choose(mut b, p0, move told) })
+    let what = run_fn(mut b, s, "actors.unnamed", [], [])?
+    names.push(anything(mut b, what))
+    fns.push(std.meta.ImplFn { name: "called", overflow: .Default, body: choose(mut b, p0, move names) })
     let zero = number(mut b, 0u64)
     let bad = run_fn(mut b, s, "actors.not_a_message", [me], [rd(zero)])?
     let bad_p = prop(mut b, bad)

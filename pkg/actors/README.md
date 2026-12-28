@@ -116,6 +116,40 @@ Running some on one node, as in a test. The pool of one kind is an `actors.Pool<
 `settle` waits until everything sent has been handled and answered. The block runs among other tasks, so it returns what
 it finds and the test asserts on that. As a node, a pool is run by `serve` (see `apps/actordemo`).
 
+## Testing
+
+One rule, and Blood looks for a course of events that breaks it: any order of messages, crashes, answers that are late.
+
+    @trials(1000)
+    prop "money adds up" {
+        let w: actors.World<Bank.Msg> = actors.world()             // several kinds: actors.World<Town>
+        let given = 0
+        for _ in 0..1 + Gen.below(5) {
+            let amount = 1 + Gen.below(100)
+            given += amount
+            w.send(Bank.id(Gen.below(3)), Bank.msg_pay(amount))
+        }
+        w.run(actors.Trouble { crash: 0 })
+        let found = 0
+        for n in 0..3 { found += w.look(Bank.id(n), Bank.msg_balance()) }
+        w.check(found == given, "the money adds up")
+    }
+
+`blood test` tries a thousand courses of events. One that fails is told line by line, with the command that does it again. The same
+command with `--engine vm` in place of `--engine native` looks for a shorter one, and prints a `--replay` code for that.
+
+- Let `Gen` choose what is done and how much of it (`Gen.below(n)`, `Gen.bool()`), so that a failure can be shortened.
+- Write a rule for everything that must not get lost or come from nowhere: money, stock, places. What no rule
+  looks at is not tested.
+- What must have arrived before the rest goes in a `w.run(actors.no_trouble())` of its own.
+- `Trouble`: `crash` and `slow` happen one time in 10 unless you say otherwise, and 0 is never. A crashed actor has lost its
+  state, so sums hold only with `crash: 0`, or with those that hold the money `steady: [actors.any(Bank.id(1))]`.
+- For actors on several nodes also `overtake: 5`, and `lose: 5` if they are meant to bear it. An undo that overtakes what
+  it undoes must leave a mark, so that what comes after it is refused.
+- Actors that never rest, as with a timer that starts itself again, need `until: .Some(std.time.seconds(60))`.
+- Actors with jobs: `w.run_with(trouble, { job => .Some(Disk.perform(job)) })`, with a layer for the test provided.
+- Families do not restart each other in a `World`, and nothing runs at the same moment: for those there is `local`.
+
 ## Files, networks and timers
 
 A function of an actor may not wait for anything. Slow work is a job: a service of its own, whose layer may use what
@@ -166,6 +200,7 @@ It works the same with parent and kids on different nodes, and while they move o
 - `pool.blood`: mailboxes, workers, crashes, and opening, closing and emptying shards.
 - `cluster.blood`: membership and ordered links. `grid.blood`: which node holds which shard. Neither has
   a socket, thread or clock, so their tests run whole clusters on a simulated network.
+- `world.blood`: the pretend world for tests.
 - `tree.blood`: families: falls, restarts and halts.
 - `node.blood`: the pool, the grid and real sockets together.
 - `hosts/region.c`: memory regions, linked into the host program. Needs `BLOOD_RT_NOCACHE=1`.

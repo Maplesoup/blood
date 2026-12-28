@@ -192,6 +192,9 @@ pub trait Protocol {
     fn asked_by(move m: Self, a: Asker) -> Self;
     fn answered(move m: Self, move a: Answer) -> Self;
     fn read(mut p: Parcel) -> Self;
+    /// For people: what `m` says, as `pay(5)`, and what the kind of an actor is called.
+    fn told_as(m: Self) -> str;
+    fn called(kind: u64) -> str;
 }
 
 /// Adds what is in `from` to `to`.
@@ -322,3 +325,18 @@ pub fn blob_buffer(b: Vec<u8>) -> [u8] { b.view_of() }
 
 /// Answers `q`, by way of what a function sends.
 pub fn give_answer(mut out: RawOut, q: Asker, move a: Answer) { out.answers.push(Given { to: q, answer: a }) }
+
+// ---- Messages for people to read ----
+
+pub fn tale_begin(name: str) -> str { "$name(" }
+priv fn tale_comma(mut t: str) { if !t.ends_with("(") { t.push(", ") } }
+pub fn tale_word(mut t: str, x: u64) { tale_comma(mut t); t.push("$x") }
+pub fn tale_id<S>(mut t: str, x: Id<S>) { tale_comma(mut t); t.push("#${x.number}") }
+pub fn tale_text(mut t: str, x: str) { tale_comma(mut t); t.push("'$x'") }
+pub fn tale_flag(mut t: str, x: bool) { tale_comma(mut t); t.push("$x") }
+pub fn tale_other(mut t: str) { tale_comma(mut t); t.push("..") }
+pub fn tale_reply<R>(mut t: str, r: Reply<R>) { tale_comma(mut t); t.push(match r { .Got(_) => "Got(..)", .TooLate => "TooLate", .Down => "Down" }) }
+pub fn tale_reply_word(mut t: str, r: Reply<u64>) { tale_comma(mut t); t.push(match r { .Got(n) => "Got($n)", .TooLate => "TooLate", .Down => "Down" }) }
+pub fn tale_reply_flag(mut t: str, r: Reply<bool>) { tale_comma(mut t); t.push(match r { .Got(n) => "Got($n)", .TooLate => "TooLate", .Down => "Down" }) }
+pub fn tale_end(move t: str) -> str { t.push(")"); move t }
+pub fn unnamed() -> str { "?" }
