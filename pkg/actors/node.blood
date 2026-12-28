@@ -109,7 +109,7 @@ priv fn flush_here<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
         let addr = addr_of(w, c.net, node)
         if addr == 0u64 { continue }
         if f.body is .Data { .. } {
-            let bytes: Vec<u8> = []
+            let bytes: Vec<u8> = Vec.with_capacity<u8>(if f.body is .Data { some, .. } { some.len() + 256u64 } else { 256u64 })
             bytes.push_u32_le(0u32)
             bind.Pack.pack(f, mut bytes.items)
             bytes.put_u32_le(0u64, (bytes.len() - 4u64).to_u32())
@@ -198,13 +198,13 @@ priv fn carry_out<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
 /// Hands letters and answers for other nodes to the core, and writes what it makes of them. An answer goes to the
 /// node that asked, wherever its actor may be by now. If that node has died nobody waits for it.
 priv fn send_off<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, udp: std.os.Fd, p: Pool<M>, batch: Vec<Mail<M>>, backs: Vec<Given>) needs { Room, Watch, std.sys.Net } {
-    let ready: Vec<(u64, Vec<u8>)> = []
+    let ready: Vec<(u64, Vec<u8>)> = Vec.with_capacity<(u64, Vec<u8>)>(batch.len())
     for m in batch {
         let bytes: Vec<u8> = [LETTER]
         bind.Pack.pack(m.msg, mut bytes.items)
         ready.push((m.key, move bytes))
     }
-    let answers: Vec<(u64, Vec<u8>)> = []
+    let answers: Vec<(u64, Vec<u8>)> = Vec.with_capacity<(u64, Vec<u8>)>(backs.len())
     for g in backs {
         let bytes: Vec<u8> = []
         bind.Pack.pack(g, mut bytes.items)

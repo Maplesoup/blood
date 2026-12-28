@@ -85,11 +85,22 @@ that remembers who is inside:
     }
     fn score(mut s: Members, who: actors.Id<Ear>) { s.scores.insert(who, (s.scores.lookup(who) ?? 0) + 1) }
 
-Undoing what another actor did: ask it to undo it, and let it look up what that was. It may never have done it, may have
-done it after its time was up, or may have crashed since and forgotten it. So undo in the same way after `Got`, `TooLate` and `Down`:
+Undoing what another actor did: it may never have done it, may do it only after its time was up, or may have crashed since and
+forgotten it. So ask it to undo it in the same way after `Got`, `TooLate` and `Down`. The undo leaves a mark, and what
+comes after its own undo is refused:
 
-    fn take(mut s: Stock, order: u64) -> bool { if s.count == 0 { return false }; s.count -= 1; s.taken.insert(order, true); true }
-    fn put_back(mut s: Stock, order: u64) { if s.taken.remove(order) is .Some(_) { s.count += 1 } }
+    fn take(mut s: Stock, order: u64) -> bool {
+        if s.over.contains(order) { return false }
+        if s.taken.contains(order) { return true }                                        // asked again
+        if s.count == 0 { return false }
+        s.count -= 1
+        s.taken.insert(order, true)
+        true
+    }
+    fn put_back(mut s: Stock, order: u64) { s.over.insert(order, true); if s.taken.remove(order) is .Some(_) { s.count += 1 } }
+
+When a second actor is late, do not undo the first yet: the second may still do its part. Undo the second, or ask
+it again until there is an answer, which is safe if it knows each `order` as `take` does.
 
 Several kinds of actor in one pool are listed in an enum, and may then send to and ask each other as above. A shop and
 a customer may have the same number.
@@ -138,15 +149,20 @@ One rule, and Blood looks for a course of events that breaks it: any order of me
 `blood test` tries a thousand courses of events. One that fails is told line by line, with the command that does it again. The same
 command with `--engine vm` in place of `--engine native` looks for a shorter one, and prints a `--replay` code for that.
 
+- Only a `prop` can `run` a world, not a `test`. It may do so more than once: what must have arrived before the rest goes in a
+  `w.run(actors.no_trouble())` of its own. That, too, lets timers ring.
+- A counter needs its type: `let done: u64 = 0`, then `done += 1`.
 - Let `Gen` choose what is done and how much of it (`Gen.below(n)`, `Gen.bool()`), so that a failure can be shortened.
-- Write a rule for everything that must not get lost or come from nowhere: money, stock, places. What no rule
-  looks at is not tested.
-- What must have arrived before the rest goes in a `w.run(actors.no_trouble())` of its own.
+- Write a rule for everything that must not get lost or come from nowhere: money, stock, places, and that nothing stays under
+  way. What no rule looks at is not tested. Check too that all goes well without trouble, or a program that refuses everything passes.
+- `w.look` handles its question at once, before any mail, and like any other message it can change the actor or start timers.
 - `Trouble`: `crash` and `slow` happen one time in 10 unless you say otherwise, and 0 is never. A crashed actor has lost its
   state, so sums hold only with `crash: 0`, or with those that hold the money `steady: [actors.any(Bank.id(1))]`.
-- For actors on several nodes also `overtake: 5`, and `lose: 5` if they are meant to bear it. An undo that overtakes what
-  it undoes must leave a mark, so that what comes after it is refused.
-- Actors that never rest, as with a timer that starts itself again, need `until: .Some(std.time.seconds(60))`.
+- Time stands still until nothing is left to handle, or until `slow` strikes: then it jumps to the next answer that is due or timer that
+  rings, however far off. Longer limits do not help against it.
+- For actors on several nodes also `overtake: 5`, asks and undos included, and `lose: 5` if they are meant to bear it.
+- Actors that never rest, as with a timer that starts itself again, need `until: .Some(std.time.seconds(60))`. A run that takes
+  more than `steps` (20,000) messages fails. Those that ask again at once when it is late can get there with a `slow` below 4.
 - Actors with jobs: `w.run_with(trouble, { job => .Some(Disk.perform(job)) })`, with a layer for the test provided.
 - Families do not restart each other in a `World`, and nothing runs at the same moment: for those there is `local`.
 
@@ -203,7 +219,8 @@ It works the same with parent and kids on different nodes, and while they move o
 - `world.blood`: the pretend world for tests.
 - `tree.blood`: families: falls, restarts and halts.
 - `node.blood`: the pool, the grid and real sockets together.
-- `hosts/region.c`: memory regions, linked into the host program. Needs `BLOOD_RT_NOCACHE=1`.
+- `hosts/region.c`: memory regions, linked into the host program. It turns off Blood's own reuse of freed blocks, which a program that already has threads
+  when it first calls Blood cannot do: `Room.table` ends that one.
 
     blood test pkg/actors/cluster_tests.blood --seeds 0:500
     blood test pkg/actors/grid_tests.blood --seeds 0:250

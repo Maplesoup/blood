@@ -3,7 +3,7 @@
  * demo bust ACCOUNTS ROUNDS SIZE
  * demo node ME PORT SEED_NODE SEED_PORT [WAIT_FOR PAYMENTS ACCOUNTS ASKS FAMILIES HOPS]
  * demo tree FAMILIES
- * Both need BLOOD_RT_NOCACHE=1: see pkg/actors/hosts/region.c. */
+ */
 #include <arpa/inet.h>
 #include <signal.h>
 #include <stdint.h>

@@ -6,6 +6,8 @@ namespace std.sync;
 
 /// Messages held inline. The rest spill.
 pub const MAILBOX_RING: u64 = 4u64;
+/// Room for spilled messages that a mailbox keeps when it goes idle.
+priv const MAILBOX_KEEP: u64 = 256u64;
 /// No owner is running and nothing waits: the send that clears it must have the owner run.
 priv const BOX_IDLE: u64 = 1u64;
 /// Every send is refused.
@@ -30,6 +32,8 @@ pub struct Mailbox<T, S> {
     /// Taken from `spill` and older than anything in the ring. The owner's alone, like `own`.
     priv mine: Mutex<std.VecDeque<T>>
     priv mine_len: Atomic<u64>
+    /// 1 while either queue has more room than [[MAILBOX_KEEP]]. The owner's, like `mine_len`.
+    priv roomy: Atomic<u64>
     priv own: Mutex<S>
 }
 
@@ -42,7 +46,7 @@ pub fn Mailbox.new<T: std.Portable + std.Storable, S: std.Portable>(move own: S)
         p0: Atomic.new<u64>(0u64), p1: Atomic.new<u64>(0u64), p2: Atomic.new<u64>(0u64), p3: Atomic.new<u64>(0u64)
         cells: Mutex.new<[Option<T>; 4]>([.None, .None, .None, .None])
         spill: Mutex.new<std.VecDeque<T>>(std.VecDeque.new<T>())
-        mine: Mutex.new<std.VecDeque<T>>(std.VecDeque.new<T>()), mine_len: Atomic.new<u64>(0u64)
+        mine: Mutex.new<std.VecDeque<T>>(std.VecDeque.new<T>()), mine_len: Atomic.new<u64>(0u64), roomy: Atomic.new<u64>(0u64)
         own: Mutex.new<S>(move own)
     }
 }
@@ -161,6 +165,7 @@ priv fn mailbox_unspill<T: std.Portable + std.Storable, S: std.Portable>(m: Mail
     let _ = m.tail.fetch_sub(BOX_SPILL, Ordering.AcqRel)
     std.rt.mutex_unlock_raw(sa)
     m.mine_len.store(full.len(), Ordering.Relaxed)
+    if full.len() > MAILBOX_KEEP { m.roomy.store(1u64, Ordering.Relaxed) }
     std.rt.cell_store_at<std.VecDeque<T>>(at, move full)
 }
 
@@ -182,11 +187,28 @@ pub fn Mailbox.put_back<T: std.Portable + std.Storable, S: std.Portable>(m: Mail
     std.rt.cell_store_at<std.VecDeque<T>>(at, move mine)
 }
 
+/// Gives back the room a burst took, once it is over. For the owner alone, with `mine` empty.
+@cold
+priv fn mailbox_tidy<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) {
+    m.roomy.store(0u64, Ordering.Relaxed)
+    // Taken out first: what a store writes over is not dropped.
+    let mine = mailbox_mine_addr<T, S>(m)
+    let _ = std.rt.cell_load_at<std.VecDeque<T>>(mine)
+    std.rt.cell_store_at<std.VecDeque<T>>(mine, std.VecDeque.new<T>())
+    let (sa, _, va, _) = mailbox_spill_addrs<T, S>(m)
+    std.rt.mutex_lock_raw(sa)
+    let spill = std.rt.cell_load_at<std.VecDeque<T>>(va)
+    if spill.len() == 0u64 { spill = std.VecDeque.new<T>() }
+    std.rt.cell_store_at<std.VecDeque<T>>(va, move spill)
+    std.rt.mutex_unlock_raw(sa)
+}
+
 /// Gives up ownership if nothing waits: `true` and the next send answers `Wake`; `false` when a
 /// message came first and the caller still owns the mailbox. Put `own` in order before calling.
 @inline
 pub fn Mailbox.idle<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) -> bool {
     if m.mine_len.load(Ordering.Relaxed) != 0u64 { return false }
+    if m.roomy.load(Ordering.Relaxed) != 0u64 { mailbox_tidy<T, S>(m) }
     let empty = m.head.load(Ordering.Relaxed) << BOX_SHIFT
     let (_, won) = m.tail.compare_exchange(empty, empty | BOX_IDLE, Ordering.AcqRel, Ordering.Relaxed)
     won

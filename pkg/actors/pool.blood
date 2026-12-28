@@ -17,11 +17,14 @@ pub struct Mail<M> { key: u64, msg: M }
 pub struct Ask<M> { what: What<M>, within: u64, otherwise: M }
 /// The first thing that is asked, and all that comes after it, in order.
 pub enum Step<M> { Ask { ask: Ask<M> }, Mail { mail: Mail<M> } }
-pub enum What<M> { Wait, Actor { key: u64, question: M }, Job { raw: RawJob } }
+pub enum What<M> { Wait, Actor { key: u64, question: M }, Job }
 @derive(bind.Pack) pub struct Given { to: Asker, answer: Answer }
 
-/// What a handler leaves to be done once it has finished. The first two messages need no heap block.
-pub struct Outbox<M> { one: Option<Mail<M>> = .None, two: Option<Mail<M>> = .None, more: Vec<Mail<M>> = [], steps: Vec<Step<M>> = [], answers: Vec<Given> = [] }
+/// What a handler leaves to be done once it has finished: messages up to the first thing it asked, `step` for that, and in
+/// `steps` all that comes after. `jobs` are those asked for, in order. The first two messages and `step` need no heap block.
+pub struct Outbox<M> { one: Option<Mail<M>> = .None, two: Option<Mail<M>> = .None, more: Vec<Mail<M>> = [], step: Option<Step<M>> = .None, steps: Vec<Step<M>> = [], jobs: Vec<RawJob> = [], answer: Option<Given> = .None }
+
+pub fn Outbox.then<M: std.Storable>(mut o: Outbox<M>, move s: Step<M>) { if o.step is .None { o.step = .Some(move s) } else { o.steps.push(move s) } }
 
 pub fn Outbox.send<M: std.Storable>(mut o: Outbox<M>, key: u64, move msg: M) {
     let m = Mail<M> { key, msg }
@@ -42,6 +45,10 @@ pub shareable service Room {
 }
 pub shareable extern service RegionSys {
     fn table(n: u64) = "actors_region_table"
+    /// How often this thread has given memory back.
+    fn frees() -> u64 = "actors_region_frees"
+    /// Ends the program unless that is `n` times at least.
+    fn sure(n: u64) = "actors_region_sure"
     fn enter(id: u64) = "actors_region_enter"
     fn leave() = "actors_region_leave"
     fn detach(xs: [u8]) = "actors_region_detach"
@@ -50,7 +57,13 @@ pub shareable extern service RegionSys {
     fn now() -> u64 = "actors_now"
 }
 pub layer Room.Regions: Room needs { RegionSys } {
-    fn table(n: u64) { RegionSys.table(n) }
+    fn table(n: u64) {
+        // A block that Blood keeps to use again would belong to two actors in turn.
+        let before = RegionSys.frees()
+        for i in 0u64..4u64 { let v: Vec<u64> = Vec.with_capacity<u64>(5u64); v.push(i); RegionSys.detach([v.len().to_u8()]) }
+        RegionSys.sure(before + 4u64)
+        RegionSys.table(n)
+    }
     fn enter(id: u64) { RegionSys.enter(id) }
     fn leave() { RegionSys.leave() }
     fn detach(xs: [u8]) { RegionSys.detach(xs) }
@@ -219,7 +232,7 @@ priv fn atomics(n: u64) -> Vec<std.sync.Atomic<u64>> { let v: Vec<std.sync.Atomi
 /// Room for `room` actors at a time on `workers` workers. Every door is closed until [[pool_open_all]] or
 /// a node opens it.
 pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(room: u64, workers: u64, limits: Limits) -> Pool<M> {
-    let slots = Vec.new_linear<Slot<M>>()
+    let slots = Vec.with_capacity<Slot<M>>(room)
     for _ in 0u64..room {
         slots.push_linear(Slot<M> {
             mail: std.sync.Mailbox.new<M, Option<Seat<M>>>(.None), book: std.sync.Mutex.new(Book<M> {})
@@ -344,16 +357,16 @@ priv fn enqueue<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
 priv fn take<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, lane: u64) -> Option<u64> { p.lanes[lane].with { mut d => d.pop_front() } }
 
 priv fn steal<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, from: u64, to: u64) -> Option<u64> {
-    let got = p.lanes[from].with { mut d =>
-        let v: Vec<u64> = []
+    let (one, got) = p.lanes[from].with { mut d =>
         let n = std.num.min((d.len() + 1u64) / 2u64, STEAL_MAX)
-        for _ in 0u64..n { if d.pop_front() is .Some(x) { v.push(x) } }
-        v
+        let v: Vec<u64> = if n > 1u64 { Vec.with_capacity<u64>(n - 1u64) } else { [] }
+        let one = d.pop_front()
+        for _ in 1u64..std.num.max(n, 1u64) { if d.pop_front() is .Some(x) { v.push(x) } }
+        (one, v)
     }
-    if got.len() == 0u64 { return .None }
-    let first = got[0]
-    if got.len() > 1u64 {
-        p.lanes[to].with { mut d => for i in 1u64..got.len() { d.push_back(got[i]) } }
+    let .Some(first) = one else { return .None }
+    if got.len() > 0u64 {
+        p.lanes[to].with { mut d => for x in got { d.push_back(x) } }
         if claim_sleeper(p) { let _ = p.wake.try_send(0u64) }
     }
     .Some(first)
@@ -487,6 +500,18 @@ priv fn freed<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>
     msg.clone()
 }
 
+/// The same for a parcel.
+priv fn freed_parcel(move d: Parcel) -> Parcel needs { Room } {
+    if buffers_of(d) is .Some(b) {
+        if b.0.len > 0u64 { Room.detach(b.0) }
+        if b.1.len > 0u64 { Room.detach(b.1) }
+        if b.2.len > 0u64 { Room.detach(b.2) }
+        return d
+    }
+    d.clone()
+}
+priv fn freed_answer(move a: Answer) -> Answer needs { Room } { match move a { .Got { parcel } => .Got { parcel: freed_parcel(move parcel) }, .Down => .Down } }
+
 /// Sends one letter on its way.
 priv fn post_out<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, move m: Mail<M>, mut hold: u64) needs { Room } {
     let Mail { key, msg } = move m
@@ -553,15 +578,22 @@ priv fn drop_message<M: Protocol + std.Portable + std.Storable + std.Clone + bin
 }
 
 /// Does what an actor asked for once it had finished.
-priv fn open_ask<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, key: u64, move a: Ask<M>, mut hold: u64) needs { Room } {
+priv fn open_ask<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, key: u64, move a: Ask<M>, mut jobs: Vec<RawJob>, mut job_at: u64, mut hold: u64) needs { Room } {
     let Ask { what, within, otherwise } = move a
     let ticket = open_ticket(p, within, Ticket<M> { key, msg: .Some(freed(move otherwise)), hall: NOBODY })
     match move what {
         .Wait => ()
         .Actor { key: to, question } => deliver(p, me, to, Protocol.asked_by(freed(move question), Asker { node: peek(p.node), ticket }), mut hold, true)
-        // Made anew, outside the memory of the actor.
-        .Job { raw } => { let _ = p.jobs.try_send(Errand { ticket, at: Room.now() + within, raw: raw.clone() }) }
+        .Job => {
+            let RawJob { service, data } = std.mem.replace(mut jobs[job_at], RawJob { service: 0u64, data: new_parcel() })
+            job_at += 1u64
+            let _ = p.jobs.try_send(Errand { ticket, at: Room.now() + within, raw: RawJob { service, data: freed_parcel(move data) } })
+        }
     }
+}
+
+priv fn take_step<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, key: u64, move s: Step<M>, mut jobs: Vec<RawJob>, mut job_at: u64, mut hold: u64) needs { Room } {
+    match move s { .Ask { ask: a } => open_ask(p, me, key, move a, mut jobs, mut job_at, mut hold), .Mail { mail: m } => post_out(p, me, move m, mut hold) }
 }
 
 /// Ends the tickets whose time is up, to the millisecond.
@@ -582,7 +614,18 @@ priv fn desk_loop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
         }
         let none = NOBODY
         for t in due { finish(p, outside(p), t, .None, mut none, false) }
+        forget_answered(p)
     }
+}
+
+/// Clears `dues` of tickets that were answered, once these are most of it: else each would stay until its time is up.
+priv fn forget_answered<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) {
+    let all = p.dues.with { mut h => if h.len() < 4096u64 || h.len() < 4u64 * read(p.pending) { Vec.new<Due>() } else { std.mem.replace(mut h, std.BinaryHeap.new<Due>()).into_vec() } }
+    if all.len() == 0u64 { return }
+    let open: Vec<Due> = []
+    for d in all { let waits = p.open[table_of(d.ticket)].with { mut t => t.contains(d.ticket) }; if waits { open.push(d) } }
+    // More may have come meanwhile. A ticket is on its table before it is here, so none was missed.
+    p.dues.with { mut h => for d in open { h.push(d) } }
 }
 
 /// The next job to do, or `.None` when the pool has halted. One past its time is not begun: its actor has been told so.
@@ -752,13 +795,16 @@ priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
         if Room.fault(number_in(key)) { return true }
         put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
         if q.ticket != 0u64 { put(p.slots[i].asking, 0u64) }
-        let Outbox { one, two, more, steps, answers } = move out
+        let Outbox { one, two, more, step, steps, jobs, answer } = move out
+        let job_at = 0u64
         if move one is .Some(m) { post_out(p, me, move m, mut hold) }
         if move two is .Some(m) { post_out(p, me, move m, mut hold) }
         for m in move more { post_out(p, me, move m, mut hold) }
-        for s in move steps { match move s { .Ask { ask: a } => open_ask(p, me, key, move a, mut hold), .Mail { mail: m } => post_out(p, me, move m, mut hold) } }
-        // Made anew, outside the memory of the actor.
-        for g in answers { give_back(p, me, g.to, g.answer.clone(), mut hold, true) }
+        if move step is .Some(s) {
+            take_step(p, me, key, move s, mut jobs, mut job_at, mut hold)
+            for s in move steps { take_step(p, me, key, move s, mut jobs, mut job_at, mut hold) }
+        }
+        if move answer is .Some(g) { let Given { to, answer: a } = move g; give_back(p, me, to, freed_answer(move a), mut hold, true) }
         if p.limits.retry > 0u64 { settled(p.slots[i].book) }
         put(p.slots[i].owed, peek(p.slots[i].owed) + 1u64)
         put(p.tallies[me * STEP], peek(p.tallies[me * STEP]) + 1u64)

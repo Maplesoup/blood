@@ -84,8 +84,9 @@ pub fn id_new<S>(kind: u64, number: u64) -> Id<S> { if number > NUMBER { corrupt
 pub struct Parcel {
     priv near: [u64; 6] = [0u64; 6], priv far: Vec<u64> = [], priv count: u64 = 0u64, priv taken: u64 = 0u64
     priv bytes: Vec<u8> = [], priv at: u64 = 0u64
-    priv texts: Vec<str> = [], priv text_at: u64 = 0u64
-    priv blobs: Vec<Vec<u8>> = [], priv blob_at: u64 = 0u64
+    /// The first text and the first bytes lie here, the rest behind them.
+    priv text: Option<str> = .None, priv texts: Vec<str> = [], priv text_at: u64 = 0u64
+    priv blob: Option<Vec<u8>> = .None, priv blobs: Vec<Vec<u8>> = [], priv blob_at: u64 = 0u64
 }
 /// What of a parcel crosses to another node: one that nobody has taken anything from.
 @derive(bind.Pack) priv struct Crate { numbers: Vec<u64>, bytes: Vec<u8>, texts: Vec<str>, blobs: Vec<Vec<u8>> }
@@ -94,13 +95,21 @@ impl bind.Pack for Parcel {
         let numbers: Vec<u64> = []
         for i in 0u64..std.num.min(x.count, 6u64) { numbers.push(x.near[i]) }
         for n in x.far { numbers.push(n) }
-        bind.Pack.pack(Crate { numbers, bytes: x.bytes.clone(), texts: x.texts.clone(), blobs: x.blobs.clone() }, mut out)
+        let texts: Vec<str> = []
+        if x.text is .Some(t) { texts.push(t.clone()) }
+        for t in x.texts { texts.push(t.clone()) }
+        let blobs: Vec<Vec<u8>> = []
+        if x.blob is .Some(b) { blobs.push(b.clone()) }
+        for b in x.blobs { blobs.push(b.clone()) }
+        bind.Pack.pack(Crate { numbers, bytes: x.bytes.clone(), texts, blobs }, mut out)
     }
     fn unpack(bytes: [u8], mut r: bind.Reader) -> Parcel fails { std.Malformed } {
         let c: Crate = bind.Pack.unpack(bytes, mut r)?
         let Crate { numbers, bytes: b, texts, blobs } = move c
-        let p = Parcel { bytes: move b, texts: move texts, blobs: move blobs }
+        let p = Parcel { bytes: move b }
         for n in numbers { pack_in_word(mut p, n) }
+        for t in move texts { pack_in_text(mut p, move t) }
+        for x in move blobs { pack_in_blob(mut p, move x) }
         p
     }
 }
@@ -110,8 +119,10 @@ impl bind.Pack for Parcel {
 
 /// Where a function of an actor with state `S` stands: `me` is that actor, and what it sends and asks goes out from
 /// here once the function has finished.
-pub struct Context<S> { me: Id<S>, priv raw: RawOut = RawOut {} }
-pub struct RawOut { priv data: Parcel = Parcel {}, priv one: Option<Sent> = .None, priv two: Option<Sent> = .None, priv more: Vec<Sent> = [], priv thens: Vec<Parcel> = [], priv jobs: Vec<RawJob> = [], priv answers: Vec<Given> = [] }
+pub struct Context<S> { me: Id<S>, priv raw: Going = Going {} }
+priv struct Going { data: Parcel = Parcel {}, one: Option<Sent> = .None, two: Option<Sent> = .None, more: Vec<Sent> = [], jobs: Vec<RawJob> = [] }
+/// The answer is apart, so that a message that asks nothing does not carry room for one along.
+pub struct RawOut { priv going: Going = Going {}, priv answer: Option<Given> = .None }
 
 @derive(Copy) priv enum Sent { To { key: u64 }, Later { ns: u64 }, Ask { key: u64, ns: u64 }, Run { ns: u64 } }
 
@@ -148,7 +159,8 @@ pub fn Context.ask<S, T, R>(mut c: Context<S>, to: Id<T>, move m: Asked<T, R>, w
     let Then { data: after_it } = move then
     note(mut c.raw, .Ask { key: key_of(to), ns: ns_of(within) })
     pour(mut c.raw.data, move data)
-    c.raw.thens.push(move after_it)
+    // Read back in this order, too.
+    pour(mut c.raw.data, move after_it)
 }
 
 /// Has `job` done on another thread. Its answer goes to `then`, or `TooLate` after `within`.
@@ -157,7 +169,7 @@ pub fn Context.run<S, R>(mut c: Context<S>, move job: Job<R>, within: std.time.D
     let Then { data } = move then
     note(mut c.raw, .Run { ns: ns_of(within) })
     c.raw.jobs.push(move raw)
-    c.raw.thens.push(move data)
+    pour(mut c.raw.data, move data)
 }
 
 /// Nanoseconds; a negative time is none.
@@ -172,7 +184,7 @@ pub struct ItTakesNoReply { priv why: u64 }
 /// `start`, `family` and `child_fell` are called by the pool alone.
 pub struct ThePoolCallsIt { priv why: u64 }
 
-@inline priv fn note(mut o: RawOut, x: Sent) { if o.one is .None { o.one = .Some(x) } else if o.two is .None { o.two = .Some(x) } else { o.more.push(x) } }
+@inline priv fn note(mut o: Going, x: Sent) { if o.one is .None { o.one = .Some(x) } else if o.two is .None { o.two = .Some(x) } else { o.more.push(x) } }
 
 // ---- What `@derive(actors.Actor)` writes, and what it calls ----
 
@@ -201,17 +213,19 @@ pub trait Protocol {
 @inline priv fn pour(mut to: Parcel, move from: Parcel) {
     // Whatever is sent holds a number at least, so this one is empty.
     if to.count == 0u64 { to = move from; return }
-    let Parcel { near, far, count, bytes, texts, blobs, .. } = move from
+    let Parcel { near, far, count, bytes, text, texts, blob, blobs, .. } = move from
     for i in 0u64..std.num.min(count, 6u64) { pack_in_word(mut to, near[i]) }
     for n in far { pack_in_word(mut to, n) }
     if bytes.len() > 0u64 { if to.bytes.len() == 0u64 { to.bytes = move bytes } else { to.bytes.append_move(move bytes) } }
-    for t in move texts { to.texts.push(move t) }
-    for b in move blobs { to.blobs.push(move b) }
+    if move text is .Some(t) { pack_in_text(mut to, move t) }
+    for t in move texts { pack_in_text(mut to, move t) }
+    if move blob is .Some(b) { pack_in_blob(mut to, move b) }
+    for b in move blobs { pack_in_blob(mut to, move b) }
 }
 
 pub fn pack_in<T: bind.Pack>(mut p: Parcel, x: T) { bind.Pack.pack(x, mut p.bytes.items) }
-pub fn pack_in_text(mut p: Parcel, move x: str) { p.texts.push(move x) }
-pub fn pack_in_blob(mut p: Parcel, move x: Vec<u8>) { p.blobs.push(move x) }
+pub fn pack_in_text(mut p: Parcel, move x: str) { if p.text is .None && p.text_at == 0u64 { p.text = .Some(move x) } else { p.texts.push(move x) } }
+pub fn pack_in_blob(mut p: Parcel, move x: Vec<u8>) { if p.blob is .None && p.blob_at == 0u64 { p.blob = .Some(move x) } else { p.blobs.push(move x) } }
 
 @inline pub fn pack_in_word(mut p: Parcel, x: u64) { if p.count < 6u64 { p.near[p.count] = x } else { p.far.push(x) }; p.count += 1u64 }
 pub fn pack_in_id<S>(mut p: Parcel, x: Id<S>) { pack_in_word(mut p, key_of(x)) }
@@ -242,8 +256,23 @@ pub fn unpack_from_id<S>(mut p: Parcel) -> Id<S> { id_at<S>(unpack_from_word(mut
 pub fn next_kind(p: Parcel) -> u64 { if p.taken >= p.count { 0u64 } else { kind_in(if p.taken < 6u64 { p.near[p.taken] } else { p.far[p.taken - 6u64] }) } }
 /// Ends an actor that sent something to a kind its pool does not have.
 pub fn not_here<T>() -> T { corrupt<T>() }
-pub fn unpack_from_text(mut p: Parcel) -> str { let i = p.text_at; p.text_at += 1u64; std.mem.take(mut p.texts[i]) }
-pub fn unpack_from_blob(mut p: Parcel) -> Vec<u8> { let i = p.blob_at; p.blob_at += 1u64; std.mem.take(mut p.blobs[i]) }
+pub fn unpack_from_text(mut p: Parcel) -> str {
+    let i = p.text_at
+    p.text_at += 1u64
+    if i > 0u64 { return std.mem.take(mut p.texts[i - 1u64]) }
+    match move std.mem.replace(mut p.text, Option<str>.None) { .Some(t) => t, .None => corrupt<str>() }
+}
+pub fn unpack_from_blob(mut p: Parcel) -> Vec<u8> {
+    let i = p.blob_at
+    p.blob_at += 1u64
+    if i > 0u64 { return std.mem.take(mut p.blobs[i - 1u64]) }
+    match move std.mem.replace(mut p.blob, Option<Vec<u8>>.None) { .Some(b) => b, .None => corrupt<Vec<u8>>() }
+}
+/// The buffers of `p`, each by its bytes, when there are no more than these three.
+pub fn buffers_of(p: Parcel) -> Option<([u8], [u8], [u8])> from { p } {
+    if p.far.len() > 0u64 || p.texts.len() > 0u64 || p.blobs.len() > 0u64 { return .None }
+    .Some((p.bytes.view_of(), if p.text is .Some(t) { text_buffer(t) } else { [] }, if p.blob is .Some(b) { b.view_of() } else { [] }))
+}
 
 @inline pub fn new_context<S>(key: u64) -> Context<S> { Context<S> { me: id_at<S>(key) } }
 @inline pub fn told_of<S>(move data: Parcel) -> Told<S> { Told<S> { data } }
@@ -271,16 +300,16 @@ pub fn opened_any<R: bind.Pack>(move a: Answer) -> Reply<R> {
     match move a {
         .Got { parcel } => {
             if parcel.count > 0u64 { let w = unpack_from_word(mut parcel); pack_in(mut parcel, w) }
-            else if parcel.texts.len() > 0u64 { let t = unpack_from_text(mut parcel); pack_in(mut parcel, t) }
-            else if parcel.blobs.len() > 0u64 { let b = unpack_from_blob(mut parcel); pack_in(mut parcel, b) }
+            else if parcel.text is .Some(_) { let t = unpack_from_text(mut parcel); pack_in(mut parcel, t) }
+            else if parcel.blob is .Some(_) { let b = unpack_from_blob(mut parcel); pack_in(mut parcel, b) }
             .Got(unpack_from<R>(mut parcel))
         }
         .Down => .Down
     }
 }
 pub fn answer<R: bind.Pack>(x: R) -> Answer { let p = Parcel {}; pack_in(mut p, x); .Got { parcel: p } }
-pub fn answer_text(move x: str) -> Answer { .Got { parcel: Parcel { texts: [move x] } } }
-pub fn answer_blob(move x: Vec<u8>) -> Answer { .Got { parcel: Parcel { blobs: [move x] } } }
+pub fn answer_text(move x: str) -> Answer { .Got { parcel: Parcel { text: .Some(move x) } } }
+pub fn answer_blob(move x: Vec<u8>) -> Answer { .Got { parcel: Parcel { blob: .Some(move x) } } }
 
 pub fn no_buffer() -> [u8] { [] }
 /// A short text has no buffer of its own.
@@ -291,40 +320,32 @@ pub fn blob_buffer(b: Vec<u8>) -> [u8] { b.view_of() }
 /// Passes on what a function sent.
 @inline pub fn close_context<S>(move c: Context<S>, mut out: RawOut) {
     let Context { raw, .. } = move c
-    if out.answers.len() > 0u64 { std.mem.swap(mut raw.answers, mut out.answers) }
-    out = move raw
+    out.going = move raw
 }
 
 /// The messages in what a function sent.
 @inline pub fn outbox_of<M: Protocol + std.Storable>(move o: RawOut) -> Outbox<M> {
-    let RawOut { data, one, two, more, thens, jobs, answers } = move o
-    let out: Outbox<M> = Outbox { answers: move answers }
-    let then_at = 0u64
-    let job_at = 0u64
+    let RawOut { going, answer } = move o
+    let Going { data, one, two, more, jobs } = move going
+    let out: Outbox<M> = Outbox { jobs: move jobs, answer: move answer }
     let n = (if one is .Some(_) { 1u64 } else { 0u64 }) + (if two is .Some(_) { 1u64 } else { 0u64 }) + more.len()
     for i in 0u64..n {
         let s: Sent = if i == 0u64 { one ?? more[0u64] } else if i == 1u64 { two ?? more[0u64] } else { more[i - 2u64] }
         match s {
-            .To { key } => { let msg: M = Protocol.read(mut data); if out.steps.len() == 0u64 { out.send(key, move msg) } else { out.steps.push(.Mail { mail: Mail<M> { key, msg } }) } }
-            .Later { ns } => out.steps.push(.Ask { ask: Ask<M> { what: .Wait, within: ns, otherwise: Protocol.read(mut data) } })
+            .To { key } => { let msg: M = Protocol.read(mut data); if out.step is .None { out.send(key, move msg) } else { out.steps.push(.Mail { mail: Mail<M> { key, msg } }) } }
+            .Later { ns } => out.then(.Ask { ask: Ask<M> { what: .Wait, within: ns, otherwise: Protocol.read(mut data) } })
             .Ask { key, ns } => {
                 let question: M = Protocol.read(mut data)
-                out.steps.push(.Ask { ask: Ask<M> { what: .Actor { key, question }, within: ns, otherwise: Protocol.read(mut thens[then_at]) } })
-                then_at += 1u64
+                out.then(.Ask { ask: Ask<M> { what: .Actor { key, question }, within: ns, otherwise: Protocol.read(mut data) } })
             }
-            .Run { ns } => {
-                let raw = std.mem.replace(mut jobs[job_at], RawJob { service: 0u64, data: Parcel {} })
-                job_at += 1u64
-                out.steps.push(.Ask { ask: Ask<M> { what: .Job { raw }, within: ns, otherwise: Protocol.read(mut thens[then_at]) } })
-                then_at += 1u64
-            }
+            .Run { ns } => out.then(.Ask { ask: Ask<M> { what: .Job, within: ns, otherwise: Protocol.read(mut data) } })
         }
     }
     move out
 }
 
 /// Answers `q`, by way of what a function sends.
-pub fn give_answer(mut out: RawOut, q: Asker, move a: Answer) { out.answers.push(Given { to: q, answer: a }) }
+pub fn give_answer(mut out: RawOut, q: Asker, move a: Answer) { out.answer = .Some(Given { to: q, answer: a }) }
 
 // ---- Messages for people to read ----
 

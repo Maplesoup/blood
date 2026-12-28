@@ -18,9 +18,9 @@ namespace actors
     Ack { seq: u64 },
     /// Please ping `target` and pass its answer on.
     PingFor { seq: u64, target: u64 },
-    /// Messages numbered from `seq` on, each with the address it is for. With `hurry` the sender waits to hear
-    /// that they have come.
-    Data { session: u64, seq: u64, hurry: bool, some: Vec<(u64, Vec<u8>)> },
+    /// `count` messages numbered from `seq` on, packed one after another in `some`, each behind the address it is for.
+    /// With `hurry` the sender waits to hear that they have come.
+    Data { session: u64, seq: u64, hurry: bool, count: u64, some: Vec<u8> },
     /// Every message of `session` up to `upto` has arrived.
     Got { session: u64, upto: u64 },
 }
@@ -224,21 +224,23 @@ priv fn pump(mut c: Cluster, now: u64, i: u64) {
         let end = std.num.min(std.num.min(c.members[i].link.waiting.len(), c.window), at + BUNDLE)
         let seq = 0u64
         let size = 0u64
-        let some: Vec<(u64, Vec<u8>)> = []
+        let some: Vec<u8> = Vec.with_capacity<u8>((end - at) * 40u64)
+        let n = 0u64
         for k in at..end {
             let .Some(p) = c.members[i].link.waiting.get(k) else { break }
             if k == at { seq = p.seq } else if size + p.bytes.len() > BUNDLE_BYTES { break }
             size += p.bytes.len()
-            some.push((p.to, p.bytes.clone()))
+            bind.Pack.pack(p.to, mut some.items)
+            bind.Pack.pack(p.bytes, mut some.items)
+            n += 1u64
         }
-        let n = some.len()
         if n == 0u64 { break }
         if at == 0u64 { c.members[i].link.sent_at = now }
         c.members[i].link.flying += n
         c.members[i].link.flown = std.num.max(c.members[i].link.flown, seq + n - 1u64)
         let hurry = c.members[i].link.hurry && at + n == c.members[i].link.waiting.len()
         if hurry { c.members[i].link.hurry = false }
-        post_frame(mut c, node, .Data { session, seq, hurry, some })
+        post_frame(mut c, node, .Data { session, seq, hurry, count: n, some })
     }
 }
 
@@ -317,7 +319,7 @@ pub fn on_frame(mut c: Cluster, now: u64, move f: Frame) {
                 }
             }
         }
-        .Data { session, seq: first, hurry, some } => {
+        .Data { session, seq: first, hurry, count, some } => {
             // A node held dead must first deny it, or it could be heard after its messages were given up.
             if c.members[i].is.health == .Dead { post_frame(mut c, node, .Ack { seq: 0u64 }); return }
             let l = (c.members[i].link.in_epoch, c.members[i].link.in_session)
@@ -329,8 +331,15 @@ pub fn on_frame(mut c: Cluster, now: u64, move f: Frame) {
                 c.members[i].link.in_told = 0u64
                 c.members[i].link.early.clear()
             }
-            let seq = first
-            for (to, bytes) in move some { take_one(mut c, i, seq, to, move bytes); seq += 1u64 }
+            // What cannot be read has not come, and is sent again.
+            try {
+                let r = bind.reader(some.view_of())?
+                for k in 0u64..count {
+                    let to: u64 = bind.Pack.unpack(some.view_of(), mut r)?
+                    let bytes: Vec<u8> = bind.Pack.unpack(some.view_of(), mut r)?
+                    take_one(mut c, i, first + k, to, move bytes)
+                }
+            } catch { _ => () }
             // One that came again was sent for want of a confirmation.
             let upto = c.members[i].link.in_next - 1u64
             if hurry || first <= c.members[i].link.in_told || upto >= c.members[i].link.in_told + GOT_EVERY { confirm(mut c, i) }

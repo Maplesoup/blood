@@ -37,8 +37,9 @@ pub trait Kinds {}
 
 pub fn no_family() -> Family { Family {} }
 /// An actor's state, held in a list of one so that it can be changed where it is.
-pub fn state_of<T>(move x: T) -> Vec<T> { [move x] }
-pub fn state_in<T: bind.Pack>(bytes: [u8], mut r: bind.Reader) -> Vec<T> fails { std.Malformed } { let x: T = bind.Pack.unpack(bytes, mut r)?; [move x] }
+/// In a block of its size: a `Vec` that grows starts with room for four.
+pub fn state_of<T>(move x: T) -> Vec<T> { let v: Vec<T> = Vec.with_capacity<T>(1u64); v.push(move x); v }
+pub fn state_in<T: bind.Pack>(bytes: [u8], mut r: bind.Reader) -> Vec<T> fails { std.Malformed } { let x: T = bind.Pack.unpack(bytes, mut r)?; state_of(move x) }
 pub fn not_a_message<T>(at: u64) -> T fails { std.Malformed } { fail std.Malformed { at } }
 pub fn pack_tag(tag: u64, mut out: buf<u8>) { bind.Pack.pack(tag, mut out) }
 pub fn unpack_tag(bytes: [u8], mut r: bind.Reader) -> u64 fails { std.Malformed } { bind.Pack.unpack(bytes, mut r)? }

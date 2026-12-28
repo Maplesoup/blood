@@ -1,12 +1,15 @@
 /* Per-actor memory regions, as a malloc replacement linked into the host program.
  * Every block carries a header; blocks made while a region is entered are chained to it, so
- * region_kill frees whatever a crashed actor left behind. Needs BLOOD_RT_NOCACHE=1: Blood's own
- * free lists would otherwise hand one actor's block to another without telling us. */
+ * region_kill frees whatever a crashed actor left behind. Blood's own free lists would hand one actor's block
+ * to another without telling us, so they are turned off here before Blood starts. A program that has threads by
+ * then cannot turn them off, and Room.table ends it. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <setjmp.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 extern void *__libc_malloc(size_t); extern void __libc_free(void *);
 #define MAGIC 0x52E610B10CULL
@@ -15,6 +18,11 @@ typedef struct Hdr { void *base; size_t size; struct Region *r; struct Hdr *prev
 typedef struct Region { atomic_flag lock; Hdr *head; } Region;
 static Region *table; static uint64_t table_n;
 static __thread Region *cur;
+static __thread uint64_t frees;
+__attribute__((constructor)) static void no_free_lists(void){ setenv("BLOOD_RT_NOCACHE","1",1); }
+uint64_t actors_region_frees(void){ return frees; }
+void actors_region_sure(uint64_t n){ if(frees>=n) return;
+  fputs("actors: Blood keeps freed memory, so crashes cannot be cleaned up safely. Call it before this program starts threads.\n",stderr); abort(); }
 atomic_ulong region_killed_blocks, region_killed_bytes;
 static void lock(Region *r){ while(atomic_flag_test_and_set_explicit(&r->lock,memory_order_acquire)) __builtin_ia32_pause(); }
 static void unlock(Region *r){ atomic_flag_clear_explicit(&r->lock,memory_order_release); }
@@ -28,7 +36,7 @@ static void *mk(size_t n, size_t align){
   Hdr *h=(Hdr*)(u-HDR); h->base=b; h->size=n; h->r=0; h->magic=MAGIC;
   if(cur) link_(h,cur); return u; }
 void *malloc(size_t n){ return mk(n,16); }
-void free(void *p){ if(!p) return; Hdr *h=(Hdr*)((char*)p-HDR); if(h->magic!=MAGIC) __builtin_trap(); if(h->r) unlink_(h); h->magic=0; __libc_free(h->base); }
+void free(void *p){ if(!p) return; frees++; Hdr *h=(Hdr*)((char*)p-HDR); if(h->magic!=MAGIC) __builtin_trap(); if(h->r) unlink_(h); h->magic=0; __libc_free(h->base); }
 void *calloc(size_t a,size_t b){ size_t n; if(__builtin_mul_overflow(a,b,&n)){errno=ENOMEM;return 0;} void *p=mk(n,16); if(p) memset(p,0,n); return p; }
 void *realloc(void *p,size_t n){ if(!p) return malloc(n); if(!n){free(p);return 0;} Hdr *h=(Hdr*)((char*)p-HDR);
   Region *save=cur; cur=h->r; void *q=mk(n,16); cur=save; if(!q) return 0; memcpy(q,p,h->size<n?h->size:n); free(p); return q; }

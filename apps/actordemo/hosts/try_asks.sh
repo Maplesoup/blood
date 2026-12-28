@@ -1,7 +1,7 @@
 #!/bin/sh
 # Actors ask for slow jobs and timers, and a node joins before the answers come. Each answer is worth 1, so the
 # totals must come to PAY + ASKS. All that the new node handles are answers that followed an actor to it.
-export BLOOD_RT_NOCACHE=1; N="/tmp/actordemo node"; L=/tmp/actordemo_asks; mkdir -p $L; rm -f $L/*
+N="/tmp/actordemo node"; L=/tmp/actordemo_asks; mkdir -p $L; rm -f $L/*
 PAY=${1:-10000}; ASKS=${2:-10000}; PIDS=""
 total() { T=0; for f in $L/n*; do S=$(grep holds $f | tail -1 | cut -d' ' -f2-); echo "  $S"; T=$((T + $(echo "$S" | sed 's/.*paid \([0-9]*\).*/\1/'))); done; echo "  in all: $T of $((PAY + ASKS))"; }
 $N 1 7401 0 0 > $L/n1 2>&1 & PIDS="$PIDS $!"; sleep 1

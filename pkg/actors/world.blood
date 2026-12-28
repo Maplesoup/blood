@@ -58,8 +58,7 @@ pub fn World.look<M: Protocol + std.Storable + std.Clone, T, R: bind.Pack>(mut w
     let msg: M = Protocol.asked_by(read_here<M>(mut data), Asker { node: 0u64, ticket: LOOK })
     let raw = w.handle(key_of(to), move msg)
     let answer: Option<Answer> = .None
-    let rest = raw_answers(mut raw)
-    for g in move rest { let Given { to: q, answer: a } = move g; if q.ticket == LOOK { answer = .Some(move a) } }
+    if move raw_answer(mut raw) is .Some(g) { let Given { to: q, answer: a } = move g; if q.ticket == LOOK { answer = .Some(move a) } }
     w.post(key_of(to), move raw)
     if move answer is .Some(a) { if move opened_any<R>(move a) is .Got(x) { return move x } }
     corrupt<R>()
@@ -176,11 +175,15 @@ priv fn World.handle<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, ke
 
 /// Puts on its way what an actor sent.
 priv fn World.post<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, from: u64, move raw: RawOut) {
-    let Outbox { one, two, more, steps, answers } = outbox_of<M>(move raw)
+    let Outbox { one, two, more, step, steps, jobs, answer } = outbox_of<M>(move raw)
+    let job_at = 0u64
+    let all: Vec<Step<M>> = []
+    if move step is .Some(s) { all.push(move s) }
+    for s in move steps { all.push(move s) }
     if move one is .Some(m) { w.letter(from, move m) }
     if move two is .Some(m) { w.letter(from, move m) }
     for m in move more { w.letter(from, move m) }
-    for s in move steps {
+    for s in move all {
         match move s {
             .Mail { mail } => w.letter(from, move mail)
             .Ask { ask: a } => {
@@ -190,17 +193,21 @@ priv fn World.post<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, from
                 match move what {
                     .Wait => ()
                     .Actor { key, question } => w.mail.push(Item<M> { from, to: key, lane: 0u64, load: .Mail { msg: Protocol.asked_by(move question, Asker { node: 0u64, ticket }) } })
-                    .Job { raw: j } => w.mail.push(Item<M> { from: NOBODY - ticket, to: from, lane: 3u64, load: .Job { ticket, raw: move j } })
+                    .Job => {
+                        let j = std.mem.replace(mut jobs[job_at], RawJob { service: 0u64, data: new_parcel() })
+                        job_at += 1u64
+                        w.mail.push(Item<M> { from: NOBODY - ticket, to: from, lane: 3u64, load: .Job { ticket, raw: move j } })
+                    }
                 }
                 w.waits.push(Wait<M> { ticket, key: from, due: w.now + within, otherwise })
             }
         }
     }
-    for g in move answers { let Given { to: q, answer } = move g; if q.ticket != 0u64 { w.mail.push(Item<M> { from, to: 0u64, lane: 1u64, load: .Answer { ticket: q.ticket, answer } }) } }
+    if move answer is .Some(g) { let Given { to: q, answer } = move g; if q.ticket != 0u64 { w.mail.push(Item<M> { from, to: 0u64, lane: 1u64, load: .Answer { ticket: q.ticket, answer } }) } }
 }
 
 priv fn World.letter<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, from: u64, move m: Mail<M>) { let Mail { key, msg } = move m; w.mail.push(Item<M> { from, to: key, lane: 0u64, load: .Mail { msg } }) }
 priv fn World.note<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, line: str) { w.events.push(line.clone()) }
 priv fn World.name<M: Protocol + std.Storable + std.Clone>(w: World<M>, key: u64) -> str { if key == 0u64 { "outside" } else { "${Protocol.called<M>(kind_in(key))} ${number_in(key)}" } }
 priv fn steady(t: Trouble, key: u64) -> bool { for s in t.steady { if any_key(s) == key { return true } }; false }
-priv fn raw_answers(mut r: RawOut) -> Vec<Given> { std.mem.take(mut r.answers) }
+priv fn raw_answer(mut r: RawOut) -> Option<Given> { std.mem.replace(mut r.answer, Option<Given>.None) }
