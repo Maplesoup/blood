@@ -2002,8 +2002,9 @@ pub layer PoolTasks: Tasks {
 }
 /// A packed live word's child count (the high half tags a waiting thread, [[std.rt.pool_park_on]]).
 priv const POOL_LIVE_COUNT: u64 = 0xFFFF_FFFFu64
-/// The longest [[std.rt.pool_live_drain]] parks between looks at a scope whose children end by waking it.
-priv const POOL_DRAIN_SLICE_NS: u64 = 10_000_000u64
+/// How long [[std.rt.pool_live_drain]] parks between looks at a scope's live word: a child's end
+/// wakes only a waiter tagged on that word, and this wait is never tagged.
+priv const POOL_DRAIN_POLL_NS: u64 = 200_000u64
 
 /// The live word of the [[PoolTasks]] scope at `live_addr` (a task's [[Task.id]]): its live
 /// children and the first trap one of them recorded (`0` when none has), so an owner waiting on
@@ -2025,7 +2026,7 @@ pub fn std.rt.pool_live_drain(live_addr: u64) -> u8 {
     loop {
         let count = std.rt.atomic_load_at<u64>(live_addr, std.sync.Ordering.Acquire) & POOL_LIVE_COUNT
         if count == 0u64 { break }
-        std.rt.live_park_child_end(live_addr, POOL_DRAIN_SLICE_NS)
+        std.rt.park_point(live_addr, count.to_u32(), .Some(POOL_DRAIN_POLL_NS))
     }
     let (_, trap) = std.rt.pool_live_state(live_addr)
     // No child is left to record another trap, so the scope's exit finds none to re-raise.
@@ -2038,21 +2039,10 @@ pub fn std.rt.pool_live_drain(live_addr: u64) -> u8 {
     trap
 }
 
-/// Waits for every child of the scope that forked the task named by `scope_id` ([[Task.id]]), then
-/// takes the first trap a child recorded, `0` when none did, so the scope's exit does not re-raise it.
-pub fn std.tasks.supervise_drain(scope_id: u64) -> u8 { std.rt.pool_live_drain(scope_id) }
-
 /// Runs `job` on this thread and answers the code of a trap that ended it, `0` for none. Only library
 /// builds can catch one: elsewhere a trap ends the program. What `job` had open is abandoned, as `defer`
 /// does not run, and a lock it held is poisoned.
 pub fn std.tasks.catch_trap(job: || -> () from {}) -> u8 { std.rt.try_run_parts(job_parts(job)) }
-
-/// Keeps traps in the scope named by `scope_id` ([[Task.id]]) from reaching any enclosing scope. Call
-/// it before forking a child that may trap.
-pub fn std.tasks.supervise_scope(scope_id: u64) -> bool { std.rt.scope_meta_supervise(scope_id) }
-
-/// Retires a task whose scope [[std.tasks.supervise_drain]] has drained, trapped or finished.
-pub fn std.tasks.supervise_retire(move t: Task<(), NoError>) needs { Tasks } { std.rt.pool_task_drop_drained(move t) }
 
 /// A task forked with `fork { .. }`, back while its job has not published, or retired without
 /// waiting once it has, its outcome box released as [[Task.join]] releases it.
