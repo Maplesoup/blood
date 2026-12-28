@@ -92,21 +92,9 @@ as with a wallet, let `start` take what the actor begins with. It then has to be
 
     fn start(_me: actors.Id<Purse>, money: u64) -> Purse { Purse { money } }      // in the service `Wallet`
 
-Starting is a question, since somebody else may have started that number before:
-
-    ctx.ask(Wallet.id(7), Wallet.msg_start(100), std.time.seconds(1), Order.then_opened())
-
-    fn opened(mut s: Sale, reply: actors.Reply<actors.Started>) {
-        match reply {
-            .Got(.New) => s.opened = true
-            .Got(.Already) => s.failed = true                                     // another actor has it, and it is as that one began it
-            .TooLate | .Down => s.unsure = true                                   // ask again: whoever started it hears `New` again
-        }
-    }
-
-And whoever asks it anything else says what happens if nobody has:
-
-    ctx.ask(Wallet.id(7), Wallet.msg_charge(5), std.time.seconds(1), Order.then_charged())
+    let wallet = Wallet.id(7)
+    ctx.send(wallet, Wallet.msg_start(100))                                       // a second start changes nothing
+    ctx.ask(wallet, Wallet.msg_charge(5), std.time.seconds(1), Order.then_charged())
 
     fn charged(mut s: Sale, reply: actors.ReplyOrMissing<bool>) {                 // not `actors.Reply`
         match reply {
@@ -116,7 +104,7 @@ And whoever asks it anything else says what happens if nobody has:
         }
     }
 
-A test starts one with `w.look(Wallet.id(7), Wallet.msg_start(100))`. What is only sent to one that is not started is lost; the story of a `World` says `NOT STARTED`. One that crashes starts again
+What is only sent to one that is not started is lost; the story of a `World` says `NOT STARTED`. One that crashes starts again
 by itself with what it was started with, wherever it is by then.
 
 Ids are kept in the state as they are, never as plain numbers, which would lose what kind of actor is meant. A room

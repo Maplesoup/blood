@@ -33,8 +33,8 @@
 ///
 /// A function that sends takes `mut ctx: actors.Context<Account>`, whose `ctx.me` is the actor itself; one that only wants
 /// to know that takes it without `mut`. What it sends leaves when it has finished, or not at all if it crashes. `start`
-/// makes the state. One that takes more than `me` must be asked to: `ctx.ask(Bank.id(1), Bank.msg_start(100), within, then)`, which
-/// is answered with an `actors.Started`. Until then whoever asks hears `Missing`, and gets an `actors.ReplyOrMissing` instead of an `actors.Reply`. `family(me: actors.Id<Account>) -> actors.Family` and `child_fell(mut s: Account, child:
+/// makes the state. One that takes more than `me` must be told to: `ctx.send(Bank.id(1), Bank.msg_start(100))`. Until
+/// then whoever asks hears `Missing`, and gets an `actors.ReplyOrMissing` instead of an `actors.Reply`. `family(me: actors.Id<Account>) -> actors.Family` and `child_fell(mut s: Account, child:
 /// actors.AnyId)` are optional (see `tree.blood`).
 ///
 /// A pool has actors of one kind, `actors.Pool<Bank.Msg>`, or of those listed in an enum, `actors.Pool<Town>`:
@@ -88,12 +88,8 @@ impl<R: bind.Pack> Ending for Reply<R> { fn ending(move a: Answer) -> Reply<R> {
 impl<R: bind.Pack> Ending for ReplyOrMissing<R> { fn ending(move a: Answer) -> ReplyOrMissing<R> { let gone = is_missing(a); or_missing(gone, opened_any<R>(move a)) }
     fn ending_late() -> ReplyOrMissing<R> { .TooLate } }
 
-/// How it went when somebody asked an actor to start: it is `New`, or was there `Already`, started by another. Whoever
-/// started it and asks again, as when the first answer was too late, hears `New` again.
-@derive(Copy, Eq, Show, bind.Pack) pub enum Started { New, Already }
-
-/// Where a question came from. `ticket` 0 is nowhere. `who` is the actor that asks, 0 for somebody outside.
-@derive(Copy, Eq, bind.Pack) pub struct Asker { node: u64 = 0u64, ticket: u64 = 0u64, who: u64 = 0u64 }
+/// Where a question came from. `ticket` 0 is nowhere.
+@derive(Copy, Eq, bind.Pack) pub struct Asker { node: u64 = 0u64, ticket: u64 = 0u64 }
 
 /// Values on their way, each kind in the order they were put in. The first few numbers need no memory, texts and
 /// bytes go along as they are, and anything else is packed.
@@ -308,10 +304,6 @@ pub fn nobody() -> Asker { Asker {} }
 pub fn late<R>() -> Reply<R> { .TooLate }
 pub fn late_or_missing<R>() -> ReplyOrMissing<R> { .TooLate }
 pub fn missing() -> Answer { .Missing }
-/// What `q` hears who asks an actor to start that `by` has started.
-pub fn answer_started(by: u64, q: Asker) -> Answer { answer<Started>(if by != 0u64 && by == q.who { .New } else { .Already }) }
-pub fn answer_new() -> Answer { answer<Started>(.New) }
-pub fn who_asks(q: Asker) -> u64 { q.who }
 pub fn is_missing(a: Answer) -> bool { a is .Missing }
 pub fn or_missing<R>(gone: bool, move r: Reply<R>) -> ReplyOrMissing<R> { if gone { return .Missing }; match move r { .Got(x) => .Got(move x), .TooLate => .TooLate, .Down => .Down } }
 
