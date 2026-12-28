@@ -1,6 +1,6 @@
 #!/bin/bash
-# Accounts on NODES nodes ask each other for their balance, TOKENS (1) at a time.   bash ask_cluster.sh [QUESTIONS] [NODES]
-# Every answer pays its asker 1, so the total must come to 10000 + QUESTIONS.
+# Clerks on NODES nodes ask accounts, another kind of actor, for their balance, TOKENS (1) at a time.   bash ask_cluster.sh [QUESTIONS] [NODES]
+# Every answer has its clerk pay that account 1, so the total must come to 10000 + QUESTIONS.
 export BLOOD_RT_NOCACHE=1; export POLL=${1:-20000}; L=$(mktemp -d); NODES=${2:-3}; PIDS=""
 i=2; while [ $i -le $NODES ]; do ${DEMO:-/tmp/actordemo} node $i $((7700+i)) 1 7701 > $L/n$i 2>&1 & PIDS="$PIDS $!"; i=$((i+1)); done
 ${DEMO:-/tmp/actordemo} node 1 7701 0 0 $NODES 10000 10000 > $L/n1 2>&1 & PIDS="$PIDS $!"
