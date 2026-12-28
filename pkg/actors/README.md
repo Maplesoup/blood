@@ -64,6 +64,18 @@ stays with the actor that asks: the other is only told where to send its answer.
   once, keep a `Map` in the state and pass its key to `then_x(..)`.
 - Every question ends once: `Got` the answer, `TooLate`, or `Down` when the other crashed on it or is halted. After
   `TooLate` it may still be carried out, and its answer is dropped. If the node of the other dies first, it ends `TooLate`.
+- One function handles the answers to a question, wherever it is asked. Give it what differs, and `match` on both; a case
+  left out does not compile. Two functions for the same question soon differ by accident:
+
+      fn charged(mut s: Sale, reply: actors.Reply<bool>, coupon: Option<u64>) {
+          match (reply, coupon) {
+              (.Got(true), _) => s.paid = true
+              (.Got(false), .None) => s.failed = true
+              (.Got(false), .Some(c)) => { s.failed = true; s.unused.push(c) }
+              (.TooLate | .Down, _) => s.unsure = true
+          }
+      }
+
 - An actor that crashes starts afresh, and still gets the answers to what it asked before: `then_x(..)` brings along
   what it was given, but what the old state held is gone.
 - Times are made of an `i64`: `std.time.seconds(5)`, or `std.time.seconds(n.to_i64())` for a `u64`.
