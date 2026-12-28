@@ -201,7 +201,7 @@ priv fn World.post<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, from
                 let ticket = w.tickets
                 match move what {
                     .Wait => ()
-                    .Actor { key, question } => w.mail.push(Item<M> { from, to: key, lane: 0u64, load: .Mail { msg: Protocol.asked_by(move question, Asker { node: 0u64, ticket }) } })
+                    .Actor { key, question } => w.mail.push(Item<M> { from, to: key, lane: 0u64, load: .Mail { msg: Protocol.asked_by(move question, Asker { node: 0u64, ticket, who: from }) } })
                     .Job => {
                         let j = std.mem.replace(mut jobs[job_at], RawJob { service: 0u64, data: new_parcel() })
                         job_at += 1u64

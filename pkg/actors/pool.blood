@@ -588,7 +588,7 @@ priv fn open_ask<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pa
     let ticket = open_ticket(p, within, Ticket<M> { key, msg: .Some(freed(move otherwise)), hall: NOBODY })
     match move what {
         .Wait => ()
-        .Actor { key: to, question } => deliver(p, me, to, Protocol.asked_by(freed(move question), Asker { node: peek(p.node), ticket }), mut hold, true)
+        .Actor { key: to, question } => deliver(p, me, to, Protocol.asked_by(freed(move question), Asker { node: peek(p.node), ticket, who: key }), mut hold, true)
         .Job => {
             let RawJob { service, data } = std.mem.replace(mut jobs[job_at], RawJob { service: 0u64, data: new_parcel() })
             job_at += 1u64

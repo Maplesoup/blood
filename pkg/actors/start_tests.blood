@@ -16,9 +16,10 @@ pub service Vaults {
 pub service Tills4 {
     fn start(_me: Id<Till4>) -> Till4 { Till4 {} }
     fn opens(_s: Till4, v: Id<Vault>, mut ctx: Context<Till4>) {
-        ctx.send(v, Vaults.msg_start("bo", 7u64))
+        ctx.ask(v, Vaults.msg_start("bo", 7u64), std.time.seconds(5), Tills4.then_opened())
         ctx.ask(v, Vaults.msg_charge(5u64), std.time.seconds(5), Tills4.then_charged(v.number))
     }
+    fn opened(mut s: Till4, reply: Reply<Started>) { s.log.push(match reply { .Got(.New) => "new", .Got(.Already) => "already", .TooLate | .Down => "unsure" }) }
     fn buys(_s: Till4, v: Id<Vault>, mut ctx: Context<Till4>) { ctx.ask(v, Vaults.msg_charge(5u64), std.time.seconds(5), Tills4.then_charged(v.number)) }
     fn charged(mut s: Till4, reply: ReplyOrMissing<bool>, who: u64) {
         s.log.push(match reply { .Got(true) => "$who paid", .Got(false) => "$who refused", .Missing => "$who missing", .TooLate => "$who late", .Down => "$who down" })
@@ -43,14 +44,15 @@ prop "start: who is not started is missing, and starts once" {
     w.run(no_trouble())
     let log = w.look(t, Tills4.msg_log())
     log.sort()
-    assert log == ["3 missing", "3 paid", "3 refused", "bo 3", "nobody"]
+    assert log == ["3 missing", "3 paid", "3 refused", "bo 3", "new", "new", "nobody"]
     assert w.look(Vaults.id(3u64), Vaults.msg_money()) == 2u64
     assert w.story().contains("NOT STARTED") && w.story().contains("Missing")
 }
 
 prop "start: after a crash it has what it was started with" {
     let w: World<Street> = world()
-    w.send(Vaults.id(3u64), Vaults.msg_start("al", 7u64))
+    assert w.look(Vaults.id(3u64), Vaults.msg_start("al", 7u64)) == .New && w.look(Vaults.id(3u64), Vaults.msg_start("al", 7u64)) == .Already
+    w.send(Vaults.id(3u64), Vaults.msg_pay(1u64))
     w.send(Vaults.id(3u64), Vaults.msg_pay(1u64))
     w.run(Trouble { crash: 1u64 })
     assert w.crashes() == 2u64
@@ -77,8 +79,8 @@ test "start: in a pool, also with crashes and a second try" {
                 let v = Vaults.id(1u64)
                 let long = std.time.seconds(20)
                 let a = pool_ask(p, v, Vaults.msg_money(), long) is .Missing
-                pool_send(p, v, Vaults.msg_start("al", 7u64))
-                pool_send(p, v, Vaults.msg_start("al", 70u64))
+                let a1 = pool_ask(p, v, Vaults.msg_start("al", 7u64), long) is .Got(.New)
+                let a2 = pool_ask(p, v, Vaults.msg_start("al", 70u64), long) is .Got(.Already)
                 pool_send(p, v, Vaults.msg_pay(1u64))
                 let b = pool_ask(p, v, Vaults.msg_money(), long) is .Got(8)
                 set(ill[0u64], 1u64)
@@ -87,7 +89,7 @@ test "start: in a pool, also with crashes and a second try" {
                 let e = pool_ask(p, v, Vaults.msg_money(), long)
                 let f = if retry == 0u64 { e is .Got(7) } else { e is .Got(6) }
                 let g = pool_ask(p, v, Vaults.msg_owner(), long) is .Got("al 1")
-                a && b && d && f && g
+                a && a1 && a2 && b && d && f && g
             }
             assert ok
         }
@@ -100,7 +102,7 @@ test "start: a crashed one moves with what it was started with" {
         let ok = local(Limits { max: 100u64 }) { p: Pool<Vaults.Msg> =>
             let v = Vaults.id(1u64)
             let long = std.time.seconds(20)
-            pool_send(p, v, Vaults.msg_start("al", 7u64))
+            let _ = pool_ask(p, v, Vaults.msg_start("al", 7u64), long)
             pool_send(p, v, Vaults.msg_pay(1u64))
             let a = pool_ask(p, v, Vaults.msg_money(), long) is .Got(8)
             set(ill[0u64], 1u64)
@@ -116,4 +118,33 @@ test "start: a crashed one moves with what it was started with" {
         }
         assert ok
     }
+}
+
+/// Two of these want the same number.
+@derive(bind.Pack) pub struct Owner { got: str = "" }
+@derive(Actor)
+pub service Owners {
+    fn start(_me: Id<Owner>) -> Owner { Owner {} }
+    fn open(_s: Owner, v: Id<Vault>, mut ctx: Context<Owner>) { ctx.ask(v, Vaults.msg_start("o", ctx.me.number), std.time.seconds(1), Owners.then_opened(v)) }
+    /// Asks again until it knows.
+    fn opened(mut s: Owner, reply: Reply<Started>, v: Id<Vault>, mut ctx: Context<Owner>) {
+        match reply { .Got(.New) => s.got = "mine", .Got(.Already) => s.got = "theirs", .TooLate | .Down => ctx.send(ctx.me, Owners.msg_open(v)) }
+    }
+    fn got(s: Owner) -> str { s.got.clone() }
+}
+@derive(Kinds) pub enum Lane { Vaults(Vaults.Msg), Owners(Owners.Msg) }
+
+@trials(1000)
+prop "start: of two who want one number one gets it, and both know, though answers are late and it crashes" {
+    let w: World<Lane> = world()
+    let v = Vaults.id(5u64)
+    for i in 1u64..4u64 { w.send(Owners.id(i), Owners.msg_open(v)); if Gen.bool() { w.send(Owners.id(i), Owners.msg_open(v)) } }
+    w.run(Trouble { crash: 5u64, slow: 5u64, steady: [any(Owners.id(1u64)), any(Owners.id(2u64)), any(Owners.id(3u64))] })
+    let mine = 0u64
+    for i in 1u64..4u64 {
+        let got = w.look(Owners.id(i), Owners.msg_got())
+        w.check(got == "mine" || got == "theirs", "everybody knows")
+        if got == "mine" { mine += 1u64; w.check(w.look(v, Vaults.msg_money()) == i, "it is as its owner began it") }
+    }
+    w.check(mine == 1u64, "one of them has it")
 }
