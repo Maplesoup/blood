@@ -12,17 +12,17 @@ layer Shelf.Fake: Shelf needs { std.sys.Clock } {
 pub service Hall {
     fn start(_me: Id<Clerk2>) -> Clerk2 { Clerk2 { got: 0u64, late: 0u64, down: 0u64, rang: 0u64, last: 0u64, disorder: 0u64, name: "" } }
     /// Looks `n` up, and asks the next clerk about it.
-    fn look(mut _s: Clerk2, me: Id<Clerk2>, n: u64, ms: u64, mut out: Out<Clerk2>) {
-        run(mut out, Shelf.job_find(n, ms), std.time.seconds(60), Hall.then_found())
-        ask(mut out, Hall.id((me.number + 1u64) % 50u64), Hall.msg_who(n), std.time.seconds(60), Hall.then_heard())
+    fn look(mut _s: Clerk2, n: u64, ms: u64, mut ctx: Context<Clerk2>) {
+        ctx.run(Shelf.job_find(n, ms), std.time.seconds(60), Hall.then_found())
+        ctx.ask(Hall.id((ctx.me.number + 1u64) % 50u64), Hall.msg_who(n), std.time.seconds(60), Hall.then_heard())
     }
-    fn who(s: Clerk2, me: Id<Clerk2>, n: u64) -> str { "clerk ${me.number} was asked about $n and is ${s.name}" }
+    fn who(s: Clerk2, ctx: Context<Clerk2>, n: u64) -> str { "clerk ${ctx.me.number} was asked about $n and is ${s.name}" }
     // Clerks below 50 crash at random. What became of their questions is counted by one that does not.
-    fn found(mut _s: Clerk2, me: Id<Clerk2>, move reply: Reply<str>, mut out: Out<Clerk2>) { send(mut out, Hall.id(100u64 + me.number), Hall.msg_note(how_ended(reply))) }
-    fn heard(mut _s: Clerk2, me: Id<Clerk2>, move reply: Reply<str>, mut out: Out<Clerk2>) { send(mut out, Hall.id(200u64 + me.number), Hall.msg_note(how_ended(reply))) }
+    fn found(mut _s: Clerk2, move reply: Reply<str>, mut ctx: Context<Clerk2>) { ctx.send(Hall.id(100u64 + ctx.me.number), Hall.msg_note(how_ended(reply))) }
+    fn heard(mut _s: Clerk2, move reply: Reply<str>, mut ctx: Context<Clerk2>) { ctx.send(Hall.id(200u64 + ctx.me.number), Hall.msg_note(how_ended(reply))) }
     fn note(mut s: Clerk2, how: u64) { if how == 0u64 { s.got += 1u64 } else if how == 1u64 { s.late += 1u64 } else { s.down += 1u64 } }
     fn notes(s: Clerk2) -> (u64, u64, u64) { (s.got, s.late, s.down) }
-    fn remind(mut _s: Clerk2, ms: u64, tag: u64, mut out: Out<Clerk2>) { after(mut out, std.time.millis(ms.to_i64()), Hall.msg_ring(tag)) }
+    fn remind(mut _s: Clerk2, ms: u64, tag: u64, mut ctx: Context<Clerk2>) { ctx.after(std.time.millis(ms.to_i64()), Hall.msg_ring(tag)) }
     fn ring(mut s: Clerk2, tag: u64) { if tag < s.last { s.disorder += 1u64 }; s.last = tag; s.rang += 1u64 }
     fn rings(s: Clerk2) -> (u64, u64) { (s.rang, s.disorder) }
 }

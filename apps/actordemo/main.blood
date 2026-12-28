@@ -21,14 +21,14 @@ pub service Bank {
     fn balance(s: Account) -> u64 { s.paid }
     fn memo(mut s: Account, move text: str) { s.memo = move text }
     /// Pays one here, then hops on `left` times: to the next of `among` accounts, or to any by `x`.
-    fn hop(mut s: Account, me: actors.Id<Account>, left: u64, among: u64, x: u64, mut out: actors.Out<Account>) {
+    fn hop(mut s: Account, left: u64, among: u64, x: u64, mut ctx: actors.Context<Account>) {
         s.paid += 1u64
         if left == 0u64 { return }
-        if x == 0u64 { actors.send(mut out, Bank.id((me.number + 1u64) % among), Bank.msg_hop(left - 1u64, among, x)); return }
+        if x == 0u64 { ctx.send(Bank.id((ctx.me.number + 1u64) % among), Bank.msg_hop(left - 1u64, among, x)); return }
         let y = x ^ (x << 13u64)
         y = y ^ (y >> 7u64)
         y = y ^ (y << 17u64)
-        actors.send(mut out, Bank.id((y >> 11u64) % among), Bank.msg_hop(left - 1u64, among, y))
+        ctx.send(Bank.id((y >> 11u64) % among), Bank.msg_hop(left - 1u64, among, y))
     }
     /// Writes a memo of `size` bytes and then divides by zero.
     fn bust(mut s: Account, size: u64) {
@@ -42,11 +42,11 @@ pub service Bank {
         if x == 0u64 { s.paid += 1u64 }
     }
     /// Has this account written to a file, or in some `how` a job done that goes wrong.
-    fn save(s: Account, me: actors.Id<Account>, how: u64, wait: std.time.Duration, mut out: actors.Out<Account>) {
-        if how == 5u64 { actors.after(mut out, wait, Bank.msg_pay(1u64)); return }
-        let path = if how == 1u64 { "/no/such/folder/${me.number}" } else { "/tmp/actordemo_files/${me.number}.txt" }
+    fn save(s: Account, how: u64, wait: std.time.Duration, mut ctx: actors.Context<Account>) {
+        if how == 5u64 { ctx.after(wait, Bank.msg_pay(1u64)); return }
+        let path = if how == 1u64 { "/no/such/folder/${ctx.me.number}" } else { "/tmp/actordemo_files/${ctx.me.number}.txt" }
         let within = if how == 0u64 || how == 4u64 { wait } else { std.time.millis(300) }
-        actors.run(mut out, Disk.job_write(path, "account ${me.number} was paid ${s.paid} in ${s.seen} orders\n", how), within, Bank.then_saved())
+        ctx.run(Disk.job_write(path, "account ${ctx.me.number} was paid ${s.paid} in ${s.seen} orders\n", how), within, Bank.then_saved())
     }
     /// Counted apart, for the demo to show: thousands were refused, millions crashed, thousands of millions came too late.
     fn saved(mut s: Account, reply: actors.Reply<bool>) {
@@ -61,14 +61,14 @@ pub service Bank {
 pub service Clerk {
     fn start(_me: actors.Id<Round>) -> Round { Round { asked: 0u64, wrong: 0u64 } }
     /// Asks one account of `among` after another, `left` times more. Each answer pays that account 1.
-    fn poll(mut s: Round, me: actors.Id<Round>, left: u64, among: u64, mut out: actors.Out<Round>) {
+    fn poll(mut s: Round, left: u64, among: u64, mut ctx: actors.Context<Round>) {
         s.asked += 1u64
-        let who = Bank.id((me.number + 1u64 + left) % among)
-        actors.ask(mut out, who, Bank.msg_balance(), std.time.seconds(5), Clerk.then_polled(who, left, among))
+        let who = Bank.id((ctx.me.number + 1u64 + left) % among)
+        ctx.ask(who, Bank.msg_balance(), std.time.seconds(5), Clerk.then_polled(who, left, among))
     }
-    fn polled(mut s: Round, me: actors.Id<Round>, reply: actors.Reply<u64>, who: actors.Id<Account>, left: u64, among: u64, mut out: actors.Out<Round>) {
-        if reply is .Got(_) { actors.send(mut out, who, Bank.msg_pay(1u64)) } else { s.wrong += 1u64 }
-        if left > 0u64 { actors.send(mut out, me, Clerk.msg_poll(left - 1u64, among)) }
+    fn polled(mut s: Round, reply: actors.Reply<u64>, who: actors.Id<Account>, left: u64, among: u64, mut ctx: actors.Context<Round>) {
+        if reply is .Got(_) { ctx.send(who, Bank.msg_pay(1u64)) } else { s.wrong += 1u64 }
+        if left > 0u64 { ctx.send(ctx.me, Clerk.msg_poll(left - 1u64, among)) }
     }
 }
 

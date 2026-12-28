@@ -8,8 +8,8 @@ pub service Bank {
     fn pay(mut s: Purse, amount: u64) { s.paid += amount }
     fn balance(s: Purse) -> u64 { s.paid }
     fn label(mut s: Purse, move note: str) -> str { s.note = move note; "it says ${s.note}" }
-    fn check(mut _s: Purse, other: Id<Purse>, mut out: Out<Purse>) {
-        ask(mut out, other, Bank.msg_balance(), std.time.seconds(5), Bank.then_checked(other))
+    fn check(mut _s: Purse, other: Id<Purse>, mut ctx: Context<Purse>) {
+        ctx.ask(other, Bank.msg_balance(), std.time.seconds(5), Bank.then_checked(other))
     }
     fn checked(mut s: Purse, reply: Reply<u64>, _other: Id<Purse>) {
         match reply { .Got(n) => s.seen = n, .TooLate => s.seen = 1u64, .Down => s.seen = 2u64 }
@@ -41,10 +41,10 @@ layer Files.Fake: Files needs { std.sys.Clock } {
 pub service Office {
     fn start(_me: Id<Clerk>) -> Clerk { Clerk { log: [], rang: 0u64 } }
     fn log(s: Clerk) -> Vec<str> { s.log.clone() }
-    fn file(mut _s: Clerk, move text: str, mut out: Out<Clerk>) {
-        run(mut out, Files.job_write("a.txt", text), std.time.seconds(5), Office.then_filed(1u64))
-        run(mut out, Files.job_slow(200u64), std.time.millis(20), Office.then_waited())
-        after(mut out, std.time.millis(1), Office.msg_ring(3u64))
+    fn file(mut _s: Clerk, move text: str, mut ctx: Context<Clerk>) {
+        ctx.run(Files.job_write("a.txt", text), std.time.seconds(5), Office.then_filed(1u64))
+        ctx.run(Files.job_slow(200u64), std.time.millis(20), Office.then_waited())
+        ctx.after(std.time.millis(1), Office.msg_ring(3u64))
     }
     fn filed(mut s: Clerk, reply: Reply<str>, n: u64) { s.log.push(match reply { .Got(t) => "$n: $t", .TooLate => "late", .Down => "down" }) }
     fn waited(mut s: Clerk, reply: Reply<bool>) { s.log.push(match reply { .Got(_) => "done", .TooLate => "late", .Down => "down" }) }
@@ -87,7 +87,7 @@ test "jobs are done, given up in time, and timers ring" {
 @derive(Actor)
 pub service Mirror {
     fn start(_me: Id<Self9>) -> Self9 { Self9 { heard: 0u64, least: .None, all: [] } }
-    fn look(mut _s: Self9, me: Id<Self9>, mut out: Out<Self9>) { ask(mut out, me, Mirror.msg_twice(21u64), std.time.seconds(5), Mirror.then_seen()) }
+    fn look(mut _s: Self9, mut ctx: Context<Self9>) { ctx.ask(ctx.me, Mirror.msg_twice(21u64), std.time.seconds(5), Mirror.then_seen()) }
     fn twice(_s: Self9, n: u64) -> u64 { n * 2u64 }
     fn seen(mut s: Self9, reply: Reply<u64>) { if reply is .Got(n) { s.heard = n } }
     fn heard(s: Self9) -> u64 { s.heard }
@@ -112,5 +112,40 @@ test "an actor asks itself, and ids compare by number" {
         }
         assert heard is .Got(42)
         assert least is .Got(.Some(i)) && i.name == "nine"
+    }
+}
+
+@derive(bind.Pack) pub struct Diary { lines: Vec<str> = [], open: bool = true, mine: u64 = 0u64 }
+
+@derive(Actor)
+pub service Journal {
+    fn start(_me: Id<Diary>) -> Diary { Diary {} }
+    fn write(mut s: Diary, move line: str) -> u64 { s.lines.push(move line); s.lines.len() }
+    fn tell_off(_s: Diary, other: Id<Diary>, mut ctx: Context<Diary>) {
+        // What is asked and what is sent get there in the order they were written here.
+        ctx.send(other, Journal.msg_note("one"))
+        ctx.ask(other, Journal.msg_write("two"), S5, Journal.then_written("a"))
+        ctx.send(other, Journal.msg_note("three"))
+        ctx.ask(other, Journal.msg_write("four"), S5, Journal.then_written("b"))
+        ctx.send(ctx.me, Journal.msg_note("sent"))
+    }
+    fn note(mut s: Diary, move line: str) { s.lines.push(move line) }
+    fn written(mut s: Diary, reply: Reply<u64>, move which: str) { if reply is .Got(n) { s.lines.push("$which$n") } }
+    fn who(mut s: Diary, ctx: Context<Diary>) -> u64 { s.mine = ctx.me.number; s.mine }
+    fn read(s: Diary) -> str { let t = "${s.open}"; for l in s.lines { t.push(" $l") }; t }
+}
+
+test "what one function sends arrives in the order it was written" (seed: u64) {
+    let _ = seed
+    provide { std.sys.Clock.Live, Room.Plain, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let (one, two, who) = local(Limits {}) { p: Pool<Journal.Msg> =>
+            pool_send(p, Journal.id(1u64), Journal.msg_tell_off(Journal.id(2u64)))
+            settle(p)
+            (pool_ask(p, Journal.id(1u64), Journal.msg_read(), S5), pool_ask(p, Journal.id(2u64), Journal.msg_read(), S5), pool_ask(p, Journal.id(9u64), Journal.msg_who(), S5))
+        }
+        assert who is .Got(9)
+        assert two is .Got(t) && t == "true one two three four"
+        // The answers are two messages, and may change places.
+        assert one is .Got(u) && (u == "true sent a2 b4" || u == "true a2 sent b4" || u == "true a2 b4 sent")
     }
 }

@@ -15,11 +15,13 @@ pub struct Mail<M> { key: u64, msg: M }
 
 /// Something an actor waits for: an answer, a job done, or only the time. `otherwise` comes if nothing else does.
 pub struct Ask<M> { what: What<M>, within: u64, otherwise: M }
+/// The first thing that is asked, and all that comes after it, in order.
+pub enum Step<M> { Ask { ask: Ask<M> }, Mail { mail: Mail<M> } }
 pub enum What<M> { Wait, Actor { key: u64, question: M }, Job { raw: RawJob } }
 @derive(bind.Pack) pub struct Given { to: Asker, answer: Answer }
 
 /// What a handler leaves to be done once it has finished. The first two messages need no heap block.
-pub struct Outbox<M> { one: Option<Mail<M>> = .None, two: Option<Mail<M>> = .None, more: Vec<Mail<M>> = [], asks: Vec<Ask<M>> = [], answers: Vec<Given> = [] }
+pub struct Outbox<M> { one: Option<Mail<M>> = .None, two: Option<Mail<M>> = .None, more: Vec<Mail<M>> = [], steps: Vec<Step<M>> = [], answers: Vec<Given> = [] }
 
 pub fn Outbox.send<M: std.Storable>(mut o: Outbox<M>, key: u64, move msg: M) {
     let m = Mail<M> { key, msg }
@@ -750,11 +752,11 @@ priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
         if Room.fault(number_in(key)) { return true }
         put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
         if q.ticket != 0u64 { put(p.slots[i].asking, 0u64) }
-        let Outbox { one, two, more, asks, answers } = move out
+        let Outbox { one, two, more, steps, answers } = move out
         if move one is .Some(m) { post_out(p, me, move m, mut hold) }
         if move two is .Some(m) { post_out(p, me, move m, mut hold) }
         for m in move more { post_out(p, me, move m, mut hold) }
-        for a in move asks { open_ask(p, me, key, move a, mut hold) }
+        for s in move steps { match move s { .Ask { ask: a } => open_ask(p, me, key, move a, mut hold), .Mail { mail: m } => post_out(p, me, move m, mut hold) } }
         // Made anew, outside the memory of the actor.
         for g in answers { give_back(p, me, g.to, g.answer.clone(), mut hold, true) }
         if p.limits.retry > 0u64 { settled(p.slots[i].book) }

@@ -9,9 +9,9 @@ namespace actors
 pub service Outlet {
     fn start(me: Id<Store>) -> Store { Store { price: 5u64, count: me.number % 10u64, waiting: [], note: "" } }
     fn family(me: Id<Store>) -> Family { if me.number < 50u64 { Family {} } else { Family { parent: .Some(any(Union.id(1u64))) } } }
-    fn supply(mut s: Store, count: u64, mut out: Out<Store>) {
+    fn supply(mut s: Store, count: u64, mut ctx: Context<Store>) {
         s.count += count
-        for w in s.waiting { send(mut out, w, Client.msg_come("there is more of what you wanted, come and see")) }
+        for w in s.waiting { ctx.send(w, Client.msg_come("there is more of what you wanted, come and see")) }
         s.waiting = []
     }
     /// One item, if `who` can pay. Whoever comes too early is called when there is more.
@@ -28,8 +28,8 @@ pub service Outlet {
 @derive(Actor)
 pub service Client {
     fn start(_me: Id<Purchaser>) -> Purchaser { Purchaser { cash: 100u64, got: 0u64, called: 0u64, last: "" } }
-    fn buy(s: Purchaser, me: Id<Purchaser>, shop: Id<Store>, mut out: Out<Purchaser>) {
-        ask(mut out, shop, Outlet.msg_sell(me, s.cash), std.time.seconds(5), Client.then_bought(shop))
+    fn buy(s: Purchaser, shop: Id<Store>, mut ctx: Context<Purchaser>) {
+        ctx.ask(shop, Outlet.msg_sell(ctx.me, s.cash), std.time.seconds(5), Client.then_bought(shop))
     }
     fn bought(mut s: Purchaser, reply: Reply<Option<u64>>, _shop: Id<Store>) { if reply is .Got(.Some(p)) { s.cash -= p; s.got += 1u64 } }
     fn come(mut s: Purchaser, move text: str) { s.called += 1u64; s.last = move text }

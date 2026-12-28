@@ -9,8 +9,8 @@
 ///         fn pay(mut s: Account, amount: u64) { s.paid += amount }
 ///         // Asked: what it returns is the answer.
 ///         fn balance(s: Account) -> u64 { s.paid }
-///         fn check(mut _s: Account, other: actors.Id<Account>, mut out: actors.Out<Account>) {
-///             actors.ask(mut out, other, Bank.msg_balance(), std.time.millis(500), Bank.then_checked(other))
+///         fn check(_s: Account, other: actors.Id<Account>, mut ctx: actors.Context<Account>) {
+///             ctx.ask(other, Bank.msg_balance(), std.time.millis(500), Bank.then_checked(other))
 ///         }
 ///         // Gets an answer: takes an `actors.Reply`. What else it takes was said when asking.
 ///         fn checked(mut s: Account, reply: actors.Reply<u64>, _other: actors.Id<Account>) {
@@ -21,26 +21,27 @@
 /// That makes `Bank.id(number)`, for each function told or asked `Bank.msg_x(..)`, and for each that gets an answer
 /// `Bank.then_x(..)`. With these an actor, of this kind or another, does
 ///
-///     actors.send(mut out, to, Bank.msg_pay(5))
-///     actors.after(mut out, delay, Bank.msg_pay(5))                    // to itself, later
-///     actors.ask(mut out, to, Bank.msg_balance(), within, then)
-///     actors.run(mut out, job, within, then)
+///     ctx.send(to, Bank.msg_pay(5))
+///     ctx.after(delay, Bank.msg_pay(5))                          // to itself, later
+///     ctx.ask(to, Bank.msg_balance(), within, ..)
+///     ctx.run(job, within, ..)
 ///
 /// and whoever is outside of actors `actors.pool_send(pool, to, ..)` and `actors.pool_ask(pool, to, .., within)`.
 ///
 /// An `actors.Id<Account>` is an actor whose state is an `Account`, and is only sent what such an actor understands.
 /// So every kind of actor needs a state type of its own.
 ///
-/// A function may also take `me: actors.Id<Account>`, and `mut out: actors.Out<Account>` to send. What it sends leaves
-/// when it has finished, or not at all if it crashes. `start` makes the state. `family(me: actors.Id<Account>) ->
-/// actors.Family` and `child_fell(mut s: Account, child: actors.AnyId)` are optional (see `tree.blood`).
+/// A function that sends takes `mut ctx: actors.Context<Account>`, whose `ctx.me` is the actor itself; one that only wants
+/// to know that takes it without `mut`. What it sends leaves when it has finished, or not at all if it crashes. `start`
+/// makes the state. `family(me: actors.Id<Account>) -> actors.Family` and `child_fell(mut s: Account, child:
+/// actors.AnyId)` are optional (see `tree.blood`).
 ///
 /// A pool has actors of one kind, `actors.Pool<Bank.Msg>`, or of those listed in an enum, `actors.Pool<Town>`:
 ///
 ///     @derive(actors.Kinds) pub enum Town { Bank(Bank.Msg), Shop(Shop.Msg) }
 ///
 /// Input and output are done by jobs: a service with `@derive(actors.Jobs)`, whose layer may use what it likes.
-/// `Disk.job_save(..)` names one, for `actors.run`.
+/// `Disk.job_save(..)` names one, for `ctx.run`.
 namespace actors
 
 /// Who an actor with state `S` is: made by `id` of its service. It starts when something is first sent to it, on
@@ -107,8 +108,9 @@ impl bind.Pack for Parcel {
 /// What a question comes back with.
 @derive(bind.Pack) pub enum Answer { Got { parcel: Parcel }, Down }
 
-/// What an actor with state `S` sends while it handles something.
-pub struct Out<S> { priv raw: RawOut = RawOut {} }
+/// Where a function of an actor with state `S` stands: `me` is that actor, and what it sends and asks goes out from
+/// here once the function has finished.
+pub struct Context<S> { me: Id<S>, priv raw: RawOut = RawOut {} }
 pub struct RawOut { priv data: Parcel = Parcel {}, priv one: Option<Sent> = .None, priv two: Option<Sent> = .None, priv more: Vec<Sent> = [], priv thens: Vec<Parcel> = [], priv jobs: Vec<RawJob> = [], priv answers: Vec<Given> = [] }
 
 @derive(Copy) priv enum Sent { To { key: u64 }, Later { ns: u64 }, Ask { key: u64, ns: u64 }, Run { ns: u64 } }
@@ -126,35 +128,36 @@ pub struct Job<R> { priv raw: RawJob }
 pub struct RawJob { service: u64, data: Parcel }
 
 /// Sends `m` to `to`, once the function that says so has finished.
-@inline pub fn send<S, T>(mut out: Out<S>, to: Id<T>, move m: Told<T>) {
+@inline pub fn Context.send<S, T>(mut c: Context<S>, to: Id<T>, move m: Told<T>) {
     let Told { data } = move m
-    note(mut out.raw, .To { key: key_of(to) })
-    pour(mut out.raw.data, move data)
+    note(mut c.raw, .To { key: key_of(to) })
+    pour(mut c.raw.data, move data)
 }
 
 /// Sends `m` to this actor itself, after `delay`.
-pub fn after<S>(mut out: Out<S>, delay: std.time.Duration, move m: Told<S>) {
+pub fn Context.after<S>(mut c: Context<S>, delay: std.time.Duration, move m: Told<S>) {
     let Told { data } = move m
-    note(mut out.raw, .Later { ns: ns_of(delay) })
-    pour(mut out.raw.data, move data)
+    note(mut c.raw, .Later { ns: ns_of(delay) })
+    pour(mut c.raw.data, move data)
 }
 
-/// Asks `to`. Its answer goes to `then`, or `TooLate` after `within`.
-pub fn ask<S, T, R>(mut out: Out<S>, to: Id<T>, move m: Asked<T, R>, within: std.time.Duration, move then: Then<S, R>) {
+/// Asks `to`. Its answer goes to `then`, or `TooLate` after `within`. `then` stays here: whoever is asked is only told
+/// where to send the answer.
+pub fn Context.ask<S, T, R>(mut c: Context<S>, to: Id<T>, move m: Asked<T, R>, within: std.time.Duration, move then: Then<S, R>) {
     let Asked { data } = move m
     let Then { data: after_it } = move then
-    note(mut out.raw, .Ask { key: key_of(to), ns: ns_of(within) })
-    pour(mut out.raw.data, move data)
-    out.raw.thens.push(move after_it)
+    note(mut c.raw, .Ask { key: key_of(to), ns: ns_of(within) })
+    pour(mut c.raw.data, move data)
+    c.raw.thens.push(move after_it)
 }
 
 /// Has `job` done on another thread. Its answer goes to `then`, or `TooLate` after `within`.
-pub fn run<S, R>(mut out: Out<S>, move job: Job<R>, within: std.time.Duration, move then: Then<S, R>) {
+pub fn Context.run<S, R>(mut c: Context<S>, move job: Job<R>, within: std.time.Duration, move then: Then<S, R>) {
     let Job { raw } = move job
     let Then { data } = move then
-    note(mut out.raw, .Run { ns: ns_of(within) })
-    out.raw.jobs.push(move raw)
-    out.raw.thens.push(move data)
+    note(mut c.raw, .Run { ns: ns_of(within) })
+    c.raw.jobs.push(move raw)
+    c.raw.thens.push(move data)
 }
 
 /// Nanoseconds; a negative time is none.
@@ -239,7 +242,7 @@ pub fn not_here<T>() -> T { corrupt<T>() }
 pub fn unpack_from_text(mut p: Parcel) -> str { let i = p.text_at; p.text_at += 1u64; std.mem.take(mut p.texts[i]) }
 pub fn unpack_from_blob(mut p: Parcel) -> Vec<u8> { let i = p.blob_at; p.blob_at += 1u64; std.mem.take(mut p.blobs[i]) }
 
-@inline pub fn new_out<S>() -> Out<S> { Out<S> {} }
+@inline pub fn new_context<S>(key: u64) -> Context<S> { Context<S> { me: id_at<S>(key) } }
 @inline pub fn told_of<S>(move data: Parcel) -> Told<S> { Told<S> { data } }
 pub fn asked_of<S, R>(move data: Parcel) -> Asked<S, R> { Asked<S, R> { data } }
 pub fn then_of<S, R>(move data: Parcel) -> Then<S, R> { Then<S, R> { data } }
@@ -283,7 +286,11 @@ priv fn same(b: [u8]) -> [u8] { b }
 pub fn blob_buffer(b: Vec<u8>) -> [u8] { b.view_of() }
 
 /// Passes on what a function sent.
-@inline pub fn close_out<S>(move o: Out<S>, mut out: RawOut) { let Out { raw } = move o; if out.answers.len() > 0u64 { std.mem.swap(mut raw.answers, mut out.answers) }; out = move raw }
+@inline pub fn close_context<S>(move c: Context<S>, mut out: RawOut) {
+    let Context { raw, .. } = move c
+    if out.answers.len() > 0u64 { std.mem.swap(mut raw.answers, mut out.answers) }
+    out = move raw
+}
 
 /// The messages in what a function sent.
 @inline pub fn outbox_of<M: Protocol + std.Storable>(move o: RawOut) -> Outbox<M> {
@@ -295,17 +302,17 @@ pub fn blob_buffer(b: Vec<u8>) -> [u8] { b.view_of() }
     for i in 0u64..n {
         let s: Sent = if i == 0u64 { one ?? more[0u64] } else if i == 1u64 { two ?? more[0u64] } else { more[i - 2u64] }
         match s {
-            .To { key } => out.send(key, Protocol.read(mut data))
-            .Later { ns } => out.asks.push(Ask<M> { what: .Wait, within: ns, otherwise: Protocol.read(mut data) })
+            .To { key } => { let msg: M = Protocol.read(mut data); if out.steps.len() == 0u64 { out.send(key, move msg) } else { out.steps.push(.Mail { mail: Mail<M> { key, msg } }) } }
+            .Later { ns } => out.steps.push(.Ask { ask: Ask<M> { what: .Wait, within: ns, otherwise: Protocol.read(mut data) } })
             .Ask { key, ns } => {
                 let question: M = Protocol.read(mut data)
-                out.asks.push(Ask<M> { what: .Actor { key, question }, within: ns, otherwise: Protocol.read(mut thens[then_at]) })
+                out.steps.push(.Ask { ask: Ask<M> { what: .Actor { key, question }, within: ns, otherwise: Protocol.read(mut thens[then_at]) } })
                 then_at += 1u64
             }
             .Run { ns } => {
                 let raw = std.mem.replace(mut jobs[job_at], RawJob { service: 0u64, data: Parcel {} })
                 job_at += 1u64
-                out.asks.push(Ask<M> { what: .Job { raw }, within: ns, otherwise: Protocol.read(mut thens[then_at]) })
+                out.steps.push(.Ask { ask: Ask<M> { what: .Job { raw }, within: ns, otherwise: Protocol.read(mut thens[then_at]) } })
                 then_at += 1u64
             }
         }

@@ -8,9 +8,9 @@ pub service Count {
     fn start(_me: Id<Tally>) -> Tally { Tally { count: 0u64, words: "" } }
     fn add(mut s: Tally, n: u64) { s.count += n }
     fn word(mut s: Tally, move t: str) { s.count += 1u64; s.words.push(t) }
-    fn fan(mut _s: Tally, a: u64, b: u64, mut out: Out<Tally>) {
-        send(mut out, Count.id(a), Count.msg_add(1u64))
-        send(mut out, Count.id(b), Count.msg_word("a word too long to be kept inside the message itself"))
+    fn fan(mut _s: Tally, a: u64, b: u64, mut ctx: Context<Tally>) {
+        ctx.send(Count.id(a), Count.msg_add(1u64))
+        ctx.send(Count.id(b), Count.msg_word("a word too long to be kept inside the message itself"))
     }
     fn spin(mut s: Tally, n: u64) { let x = 1u64; for _ in 0u64..n { x = (x ^ (x << 13u64)) ^ (x >> 7u64) }; s.count += 1u64 + x / 0xFFFF_FFFF_FFFF_FFFFu64 }
 }

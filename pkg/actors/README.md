@@ -17,9 +17,9 @@ An actor is a service whose functions take its state first. There are no message
         // Asked: what it returns is the answer.
         fn balance(s: Account) -> u64 { s.paid }
 
-        // Sends: takes `out`. Here it asks another account, and says who gets the answer.
-        fn check(mut _s: Account, other: actors.Id<Account>, mut out: actors.Out<Account>) {
-            actors.ask(mut out, other, Bank.msg_balance(), std.time.millis(500), Bank.then_checked(other))
+        // Sends: takes `ctx`. Here it asks another account, and says what to do with the answer.
+        fn check(_s: Account, other: actors.Id<Account>, mut ctx: actors.Context<Account>) {
+            ctx.ask(other, Bank.msg_balance(), std.time.millis(500), Bank.then_checked(other))
         }
 
         // Gets an answer: takes `actors.Reply`, and then whatever was given to `then_checked`.
@@ -38,22 +38,28 @@ The derive makes, for a service `Bank` with functions `x`:
 
 And these are used with
 
-| in an actor | outside actors |
+| in an actor, with `mut ctx: actors.Context<Account>` | outside actors |
 |---|---|
-| `actors.send(mut out, to, Bank.msg_pay(5))` | `actors.pool_send(pool, to, Bank.msg_pay(5))` |
-| `actors.ask(mut out, to, Bank.msg_balance(), within, then)` | `actors.pool_ask(pool, to, Bank.msg_balance(), within)`, which waits and returns the `Reply` |
-| `actors.after(mut out, delay, Bank.msg_pay(5))`, to itself | |
-| `actors.run(mut out, job, within, then)`, see below | |
+| `ctx.send(to, Bank.msg_pay(5))` | `actors.pool_send(pool, to, Bank.msg_pay(5))` |
+| `ctx.ask(to, Bank.msg_balance(), within, then)` | `actors.pool_ask(pool, to, Bank.msg_balance(), within)`, which waits and returns the `Reply` |
+| `ctx.after(delay, Bank.msg_pay(5))`, to itself | |
+| `ctx.run(job, within, then)`, see below | |
+
+`ctx.me` is the actor itself. A function that wants no more than that takes `ctx` without `mut`. What is given as `then`
+stays with the actor that asks: the other is only told where to send its answer.
 
 - The state, and every type that is sent, derives `bind.Pack`. `Option`, `Vec` and `Map` of such types will do.
-- The `S` of `actors.Id<S>` and `actors.Out<S>` is the state of the actor that is meant. Every kind of actor has a state
-  type of its own, so that the compiler knows who understands what. A struct that holds an id is cloned, not `Copy`.
-- A function may also take `me: actors.Id<Account>`, its own, anywhere after the state. An actor starts when first used. Ids compare by number:
+- The `S` of `actors.Id<S>` and `actors.Context<S>` is the state of the actor that is meant. Every kind of actor has a state
+  type of its own, named differently from its service, so that the compiler knows who understands what. A struct that holds an id is cloned, not `Copy`.
+- An actor starts when first used. Ids compare by number:
   `a == b`, `a < b`, `a.number`, which is below 2^48. An actor may send to and ask itself.
-- `me` and `out` are not among the arguments of `msg_x` and `then_x`, nor is the `Reply`: a function can start to send
-  without its callers noticing. A `Vec` or `str` that a function keeps, it takes by `move`: `move parts: Vec<u64>`.
-- What a function sends leaves when it has finished, and not at all if it crashes. It cannot wait for an answer: the
-  actor goes on with other things, and the answer comes to the function named with `then_`. What that needs to know,
+- `ctx` is not among the arguments of `msg_x` and `then_x`, nor is the `Reply`: a function can start to send
+  without its callers noticing, and one that takes nothing else is `Bank.then_done()`. Every function of the service is a
+  message; a helper stands outside of it. A `Vec` or `str` that a function keeps, it takes by `move`: `move parts: Vec<u64>`.
+- Defaults on the fields keep `start` short: with `struct Account { paid: u64 = 0, seen: Map<u64, u64> = Map.new() }` it is
+  `Account {}`.
+- What a function sends leaves in the order it was written, when the function has finished, and not at all if it
+  crashes. It cannot wait for an answer: the actor goes on with other things, and the answer comes to the function named with `then_`. What that needs to know,
   pass to `then_x(..)`; what others may change meanwhile, look up in the state again. For several things under way at
   once, keep a `Map` in the state and pass its key to `then_x(..)`.
 - Every question ends once: `Got` the answer, `TooLate`, or `Down` when the other crashed on it or is halted. After
@@ -91,7 +97,7 @@ a customer may have the same number.
     @derive(actors.Kinds) pub enum Town { Shop(Shop.Msg), Customer(Customer.Msg) }
 
     // In `Customer`, where `shop` is an `actors.Id<Stock>`:
-    actors.ask(mut out, shop, Shop.msg_sell(me, 5), std.time.seconds(1), Customer.then_bought(shop))
+    ctx.ask(shop, Shop.msg_sell(me, 5), std.time.seconds(1), Customer.then_bought(shop))
 
 Running some on one node, as in a test. The pool of one kind is an `actors.Pool<Bank.Msg>`, that of several an
 `actors.Pool<Town>`:
@@ -123,7 +129,7 @@ it likes.
     }
 
     // In an actor, with `fn saved(mut s: Account, reply: actors.Reply<bool>)`:
-    actors.run(mut out, Disk.job_save("a.txt", "text"), std.time.seconds(2), Bank.then_saved())
+    ctx.run(Disk.job_save("a.txt", "text"), std.time.seconds(2), Bank.then_saved())
 
 `actors.local_with(limits, { job => Disk.perform(job) }) { bank: .. => .. }` runs a pool that does them.
 

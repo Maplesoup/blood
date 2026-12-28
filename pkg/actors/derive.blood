@@ -9,9 +9,9 @@ namespace actors
         "fn {T}.id", "fn {T}.msg_{op}", "fn {T}.then_{op}",
     ],
     uses: [
-        Protocol, bind.Pack, std.Vec, std.Malformed, std.Option, Id, Asker, Out, RawOut, Told, Asked, Then, Reply, Answer, Parcel, Family, id_new, id_at, any_at, knows_only,
-        pack_in, pack_in_text, pack_in_blob, pack_in_word, pack_in_id, pack_in_tag, unpack_from, unpack_from_text, unpack_from_blob, unpack_from_word, unpack_from_id, unpack_from_tag, new_out, told_of, asked_of, then_of, new_parcel,
-        nobody, late, opened, opened_text, opened_blob, opened_word, opened_id, answer, answer_text, answer_blob, answer_word, answer_id, no_buffer, text_buffer, blob_buffer, close_out, give_answer,
+        Protocol, bind.Pack, std.Vec, std.Malformed, std.Option, Id, Asker, Context, RawOut, Told, Asked, Then, Reply, Answer, Parcel, Family, id_new, id_at, any_at, knows_only,
+        pack_in, pack_in_text, pack_in_blob, pack_in_word, pack_in_id, pack_in_tag, unpack_from, unpack_from_text, unpack_from_blob, unpack_from_word, unpack_from_id, unpack_from_tag, new_context, told_of, asked_of, then_of, new_parcel,
+        nobody, late, opened, opened_text, opened_blob, opened_word, opened_id, answer, answer_text, answer_blob, answer_word, answer_id, no_buffer, text_buffer, blob_buffer, close_context, give_answer,
         no_family, swap_state, state_of, state_in, not_a_message, pack_tag, unpack_tag, ItGetsAnAnswer, ItTakesNoReply, ThePoolCallsIt,
     ],
 )
@@ -55,10 +55,9 @@ pub fn knows_only(kind: u64, mine: u64) -> bool { kind == mine }
 @derive(Copy, Eq) priv enum Role { Start, Family, ChildFell, Told, Asked, Answer }
 
 priv struct Part { name: str, ty: std.meta.Ty, convention: std.meta.Convention, kind: Kind }
-/// `args` says how to call it: a number is a part, `ME` and `OUT` the rest.
+/// `args` says how to call it: a number is a part, `CTX` is the context.
 priv struct Op { name: str, role: Role, parts: Vec<Part>, args: Vec<(u64, std.meta.Convention)>, ret: std.meta.Ty, ret_kind: Kind, state: std.meta.Convention }
-priv const ME: u64 = 1000u64
-priv const OUT: u64 = 1001u64
+priv const CTX: u64 = 1000u64
 
 priv struct U { s: std.meta.Schema, name: str, kind: u64, state: std.meta.Ty, msg: std.meta.Def, msg_ty: std.meta.Ty }
 
@@ -121,7 +120,8 @@ priv fn plan_actor(s: std.meta.Schema) -> (std.meta.Ty, Vec<Op>) fails { std.met
     let ops = read_ops(s, "actors.Actor")?
     let state: Option<std.meta.Ty> = .None
     for o in ops { if o.sig.name == "start" { state = .Some(o.sig.return_type) } }
-    let .Some(st) = state else { fail no("", "an actor needs `fn start(me: actors.Id) -> State` that makes its first state") }
+    // It is never left out: a state that begins as nothing when it should not would go unnoticed.
+    let .Some(st) = state else { fail no("", "an actor needs `fn start(me: actors.Id<State>) -> State`, which says what a new one, or one that crashed, begins with") }
     if is_unit(s, st) { fail no("start", "`start` returns the state of the actor, and `()` is none") }
     let out: Vec<Op> = []
     for o in ops {
@@ -141,15 +141,13 @@ priv fn plan_actor(s: std.meta.Schema) -> (std.meta.Ty, Vec<Op>) fails { std.met
         let role: Role = if is_unit(s, o.sig.return_type) { .Told } else { .Asked }
         for i in 1u64..ps.len() {
             let p = ps[i]
-            if p.name == "me" || p.name == "_me" {
-                if !is_own_id(s, p.ty, st) { fail no(name, "`me` of `$name` is this actor itself, an `actors.Id<State>`, where `State` is what `start` returns") }
-                args.push((ME, p.convention)); continue
+            if std.meta.is_instance(s, p.ty, "actors.Context", 1u64) {
+                if !std.meta.is_inout(p.convention) && !std.meta.is_read(p.convention) { fail no(name, "write `mut ${p.name}: actors.Context<..>` in `$name`") }
+                if !of_state(s, p.ty, "actors.Context", st) { fail no(name, "`${p.name}` of `$name` is an `actors.Context<State>`, where `State` is the state of this actor") }
+                args.push((CTX, p.convention)); continue
             }
-            if std.meta.is_instance(s, p.ty, "actors.Out", 1u64) {
-                if !std.meta.is_inout(p.convention) { fail no(name, "write `mut ${p.name}: actors.Out<..>` in `$name`") }
-                if !of_state(s, p.ty, "actors.Out", st) { fail no(name, "`${p.name}` of `$name` is an `actors.Out<State>`, where `State` is what `start` returns") }
-                args.push((OUT, p.convention)); continue
-            }
+            // Whoever calls would otherwise have to say who is called, twice.
+            if (p.name == "me" || p.name == "_me") && is_own_id(s, p.ty, st) { fail no(name, "`$name` finds out who it is from its context: take `ctx: actors.Context<State>`, with `mut` if it sends, and use `ctx.me`") }
             if std.meta.is_instance(s, p.ty, "actors.Reply", 1u64) {
                 if parts.len() > 0u64 || role == .Answer { fail no(name, "`$name` takes one `actors.Reply`, before anything it is told with it") }
                 if role == .Asked { fail no(name, "`$name` gets an answer, so it cannot be asked: let it return nothing") }
@@ -510,7 +508,7 @@ priv fn handle_body(mut b: std.meta.Builder, u: U, ops: Vec<Op>, bodies: std.met
     let me = std.meta.param(mut b, 1u32)
     let m = std.meta.param(mut b, 2u32)
     let out = std.meta.param(mut b, 3u32)
-    let out_ty = ty(mut b, use_of(u.s, "actors.Out")?, [u.state])
+    let out_ty = ty(mut b, use_of(u.s, "actors.Context")?, [u.state])
     let vec_ty = ty(mut b, use_of(u.s, "std.Vec")?, [u.state])
     let arms: Vec<std.meta.MatchArm> = []
     for o in ops {
@@ -521,8 +519,7 @@ priv fn handle_body(mut b: std.meta.Builder, u: U, ops: Vec<Op>, bodies: std.met
         let place = std.meta.push_expr(mut b, .Index { base: it, index: zero })
         let args: Vec<std.meta.CallArg> = [by(o.state, place)]
         for (what, how) in o.args {
-            if what == ME { let mine = own_id(mut b, u, me)?; args.push(rd(mine)) }
-            else if what == OUT { sends = true; args.push(io(spot(mut b, "o__"))) }
+            if what == CTX { sends = true; args.push(by(how, spot(mut b, "o__"))) }
             else { args.push(by(how, spot(mut b, "m_${o.parts[what].name}"))) }
         }
         let called = member(mut b, u.s.target, o.name, [], args)
@@ -535,9 +532,9 @@ priv fn handle_body(mut b: std.meta.Builder, u: U, ops: Vec<Op>, bodies: std.met
             let_in(mut b, "r__", o.ret, called, give)
         } else { called }
         let body = if sends {
-            let new = run_fn(mut b, u.s, "actors.new_out", [u.state], [])?
+            let new = run_fn(mut b, u.s, "actors.new_context", [u.state], [rd(me)])?
             let ol = spot(mut b, "o__")
-            let close = run_fn(mut b, u.s, "actors.close_out", [u.state], [mv(ol), io(out)])?
+            let close = run_fn(mut b, u.s, "actors.close_context", [u.state], [mv(ol), io(out)])?
             let both = seq(mut b, [done], close)
             let_in(mut b, "o__", out_ty, new, both)
         } else { done }
