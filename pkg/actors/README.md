@@ -48,7 +48,7 @@ And these are used with
 - The state, and every type that is sent, derives `bind.Pack`. `Option`, `Vec` and `Map` of such types will do.
 - The `S` of `actors.Id<S>` and `actors.Out<S>` is the state of the actor that is meant. Every kind of actor has a state
   type of its own, so that the compiler knows who understands what. A struct that holds an id is cloned, not `Copy`.
-- A function may also take `me: actors.Id<Account>`, its own. An actor starts when first used. Ids compare by number:
+- A function may also take `me: actors.Id<Account>`, its own, anywhere after the state. An actor starts when first used. Ids compare by number:
   `a == b`, `a < b`, `a.number`, which is below 2^48. An actor may send to and ask itself.
 - `me` and `out` are not among the arguments of `msg_x` and `then_x`, nor is the `Reply`: a function can start to send
   without its callers noticing. A `Vec` or `str` that a function keeps, it takes by `move`: `move parts: Vec<u64>`.
@@ -60,6 +60,7 @@ And these are used with
   `TooLate` it may still be carried out, and its answer is dropped. If the node of the other dies first, it ends `TooLate`.
 - An actor that crashes starts afresh, and still gets the answers to what it asked before: `then_x(..)` brings along
   what it was given, but what the old state held is gone.
+- Times are made of an `i64`: `std.time.seconds(5)`, or `std.time.seconds(n.to_i64())` for a `u64`.
 - In Blood `let` can be changed (there is no `let mut`), and a call that changes an argument says so: `tidy(mut s)`.
 - `child_fell(mut s, child: actors.AnyId)` and `family(me) -> actors.Family` are for families, below.
 
@@ -79,7 +80,7 @@ that remembers who is inside:
     fn score(mut s: Members, who: actors.Id<Ear>) { s.scores.insert(who, (s.scores.lookup(who) ?? 0) + 1) }
 
 Undoing what another actor did: ask it to undo it, and let it look up what that was. It may never have done it, may have
-done it after its time was up, or may have crashed since and forgotten it:
+done it after its time was up, or may have crashed since and forgotten it. So undo in the same way after `Got`, `TooLate` and `Down`:
 
     fn take(mut s: Stock, order: u64) -> bool { if s.count == 0 { return false }; s.count -= 1; s.taken.insert(order, true); true }
     fn put_back(mut s: Stock, order: u64) { if s.taken.remove(order) is .Some(_) { s.count += 1 } }
