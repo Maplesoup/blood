@@ -42,7 +42,7 @@ void demo_say(uint64_t k,uint64_t a,uint64_t b){
   else if(k==22)printf("  %lu questions and answers: %.1fus each\n",a,b/1e3/a);
   else if(k==9)printf("n%lu could not open its port\n",me);
   else printf("%.3f n%lu %s n%lu\n",wall(),me,w[k],a);}
-int main(int c,char**v){setvbuf(stdout,0,_IOLBF,0);setenv("BLOOD_THREADS","64",0);signal(SIGPIPE,SIG_IGN);
+int main(int c,char**v){setvbuf(stdout,0,_IOLBF,0);signal(SIGPIPE,SIG_IGN);
   uint64_t a[10]={0};for(int i=2;i<c&&i<12;i++)a[i-2]=strtoull(v[i],0,10);(void)t0;
   if(c>1&&!strcmp(v[1],"bench")){for(uint64_t r=0;r<(a[5]?a[5]:1);r++)demo_bench(a[0],a[1],a[2],a[3],a[4],0);}
   else if(c>1&&!strcmp(v[1],"io")){mkdir("/tmp/actordemo_files",0755);demo_io(a[0],a[1],a[2]?a[2]:60000);}

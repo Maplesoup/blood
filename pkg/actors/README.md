@@ -78,6 +78,11 @@ stays with the actor that asks: the other is only told where to send its answer.
 
 - An actor that crashes starts afresh, and still gets the answers to what it asked before: `then_x(..)` brings along
   what it was given, but what the old state held is gone.
+- Arithmetic that overflows, an unsigned number that would fall below 0 and an index that is out of range all crash the actor, and end a
+  test or any program that is not built as a library. So compare before you subtract: `if s.money < amount { return false }`.
+- What one actor sends another on the same node always arrives, unless one of them crashes on the way, and in the order it was sent.
+- Every function of the service is a message, so steps that two of them share go in a helper outside of it, `fn tidy(mut s: Account)`, or,
+  if they ask something, in a function that both send to themselves: `ctx.send(ctx.me, Bank.msg_go(..))`.
 - Times are made of an `i64`: `std.time.seconds(5)`, or `std.time.seconds(n.to_i64())` for a `u64`.
 - In Blood `let` can be changed (there is no `let mut`), and a call that changes an argument says so: `tidy(mut s)`.
 - `child_fell(mut s, child: actors.AnyId)` and `family(me) -> actors.Family` are for families, below.
@@ -183,6 +188,12 @@ command with `--engine vm` in place of `--engine native` looks for a shorter one
 
 - Only a `prop` can `run` a world, not a `test`. It may do so more than once: what must have arrived before the rest goes in a
   `w.run(actors.no_trouble())` of its own. That, too, lets timers ring.
+- What several props share goes in a function that says what it needs:
+
+      fn rules(trouble: actors.Trouble) needs { std.test.Asserts, std.Gen } { let w: actors.World<Town> = actors.world(); .. }
+      fn total(mut w: actors.World<Town>) -> u64 { w.look(Bank.id(1), Bank.msg_balance()) + w.look(Bank.id(2), Bank.msg_balance()) }
+
+  and is called as `rules(actors.no_trouble())` and `total(mut w)`. A `Map` is gone through with `for (k, v) in m.entries()`.
 - A counter needs its type: `let done: u64 = 0`, then `done += 1`.
 - Let `Gen` choose what is done and how much of it (`Gen.below(n)`, `Gen.bool()`), so that a failure can be shortened.
 - Write a rule for everything that must not get lost or come from nowhere: money, stock, places, and that nothing stays under
@@ -192,7 +203,8 @@ command with `--engine vm` in place of `--engine native` looks for a shorter one
   state, so sums hold only with `crash: 0`, or with those that hold the money `steady: [actors.any(Bank.id(1))]`.
 - Time stands still until nothing is left to handle, or until `slow` strikes: then it jumps to the next answer that is due or timer that
   rings, however far off. Longer limits do not help against it.
-- For actors on several nodes also `overtake: 5`, asks and undos included, and `lose: 5` if they are meant to bear it.
+- For actors on several nodes also `overtake: 5`, asks and undos included, and `lose: 5` if they are meant to bear it. Only
+  `overtake` lets an undo come before what it undoes, so without it the mark that an undo leaves is not tested.
 - Actors that never rest, as with a timer that starts itself again, need `until: .Some(std.time.seconds(60))`. A run that takes
   more than `steps` (20,000) messages fails. Those that ask again at once when it is late can get there with a `slow` below 4.
 - Actors with jobs: `w.run_with(trouble, { job => .Some(Disk.perform(job)) })`, with a layer for the test provided.
@@ -212,6 +224,15 @@ it likes.
 
     // In an actor, with `fn saved(mut s: Account, reply: actors.Reply<bool>)`:
     ctx.run(Disk.job_save("a.txt", "text"), std.time.seconds(2), Bank.then_saved())
+
+A job that is still under way when its time is up is stopped: a sleep or a wait for the network ends at once, and its actor hears
+`TooLate`. A loop that waits for nothing goes on to its end.
+
+Heavy work goes in a job, too, and can use all cores there. An actor itself does one thing at a time.
+
+    layer Sums.Live: Sums needs { std.tasks.Tasks } {
+        fn squares(xs: Vec<u64>) -> Vec<u64> { std.tasks.par_map(xs) { x => x * x } }
+    }
 
 `actors.local_with(limits, { job => Disk.perform(job) }) { bank: .. => .. }` runs a pool that does them.
 
@@ -250,16 +271,18 @@ It works the same with parent and kids on different nodes, and while they move o
   a socket, thread or clock, so their tests run whole clusters on a simulated network.
 - `world.blood`: the pretend world for tests.
 - `tree.blood`: families: falls, restarts and halts.
+- `sim.blood`: the pool run by one thread in an order that a test draws, so that a failure can be repeated.
 - `node.blood`: the pool, the grid and real sockets together.
 - `hosts/region.c`: memory regions, linked into the host program. It turns off Blood's own reuse of freed blocks, which a program that already has threads
   when it first calls Blood cannot do: `Room.table` ends that one.
 
     blood test pkg/actors/cluster_tests.blood --seeds 0:500
     blood test pkg/actors/grid_tests.blood --seeds 0:250
-    BLOOD_THREADS=64 blood test pkg/actors/pool_tests.blood --seeds 0:200
-    BLOOD_THREADS=64 blood test pkg/actors/ask_tests.blood --seeds 0:100
+    blood test pkg/actors/pool_tests.blood --seeds 0:200
+    blood test pkg/actors/sim_tests.blood --trials 5000
+    blood test pkg/actors/ask_tests.blood --seeds 0:100
     sh apps/actordemo/hosts/build.sh && sh apps/actordemo/hosts/try_cluster.sh
-    BLOOD_THREADS=64 blood test pkg/actors/tree_tests.blood --seeds 0:50
+    blood test pkg/actors/tree_tests.blood --seeds 0:50
     KILL=1 sh apps/actordemo/hosts/try_tree.sh       # families restart while a node dies
     sh apps/actordemo/hosts/try_asks.sh              # answers follow actors to a node that joins
     bash apps/actordemo/hosts/ask_cluster.sh         # questions between nodes, and that every one is answered
@@ -267,6 +290,10 @@ It works the same with parent and kids on different nodes, and while they move o
 
 What to know:
 
+- Actors run on as many threads as there are cores, or `Limits.workers`. These are beside the ones of Blood's own tasks, so a
+  handler that takes long keeps no timer or other actor waiting, and `BLOOD_THREADS` need not be set.
+- `Limits { run: .Tasks }` has Blood's scheduler run the actors, a task for each that has mail. It is here to compare: a message
+  costs three to five times as much, and long handlers on every core keep all else waiting.
 - A message is handled at most once, unless `retry` is set and the actor crashed on it. Messages from one
   sender can change places while their actor moves.
 - Changed actors are copied to a second node every 5ms, one copy each however often they changed. A node that
@@ -279,7 +306,7 @@ What to know:
   node (13us to 6.5us), and made it slower with fewer cores than nodes.
 - A crashed actor starts afresh, and stays so when it moves.
 - An actor that sends to a kind which its pool does not list crashes.
-- A job already begun is not stopped when its time is up. Make a job safe to do twice before asking for it again.
+- A job that is too late may have done its work or part of it. Make it safe to do twice before asking for it again.
 - Asks and timers live on the node where they were made, and are lost if it dies.
 
 ## Against Elixir 1.20.5 on OTP 29 and Pony 0.78.2

@@ -2299,6 +2299,42 @@ pub layer std.rt.OffPoolTasks: Tasks {
     fn carrier_limit() -> u64 { if std.rt.fibers_active() { std.rt.POOL_SLOTS } else { std.rt.blocking_width() } }
 }
 
+/// Runs `body` here, with what it waits for ending as soon as `tok` is cancelled, as in a scope of that token. What traps in
+/// `body` must be caught there.
+pub fn CancelToken.stops(tok: CancelToken, body: || -> ()) needs { Tasks } {
+    let before = Tasks.scope_context(.Some(tok))
+    body()
+    let _ = Tasks.scope_context(.Some(before))
+}
+
+/// The cores this process may use, whatever `BLOOD_THREADS` says of the width of [[PoolTasks]].
+pub fn cores() -> u64 { std.num.max(std.rt.cpu_count(), 1u64) }
+
+/// Lets [[ThreadTasks]] have up to `n` threads instead of 64. Refused once any runs.
+pub fn thread_tasks_max(n: u64) -> bool { std.rt.blocking_set_cap(n) }
+
+/// Tasks on threads of their own, beside those of [[PoolTasks]], for work that goes on for long. On `PoolTasks` as many
+/// busy tasks as there are cores keep all others waiting; here the operating system shares the cores out. The
+/// same as [[std.rt.OffPoolTasks]], which only the standard library may name.
+pub layer ThreadTasks: Tasks {
+    fn scope_enter(parent: CancelToken, max_concurrency: std.Option<u64>) -> ScopeFrame { det_scope_enter(parent, max_concurrency, 0x9e3779b97f4a7c15u64) }
+    fn scope_exit(frame: ScopeFrame) { if std.rt.fibers_active() { det_scope_exit(frame) } else { blocking_scope_exit(frame) } }
+    fn scope_context(next: Option<CancelToken>) -> CancelToken { std.rt.exchange_scope(next) }
+    fn token(frame: ScopeFrame) -> CancelToken { ScopeFrame.token(frame) }
+    fn fork(frame: ScopeFrame, job: || -> ()) -> Task<(), NoError> {
+        det_task_done(scope_task_cancel_key(frame), if std.rt.fibers_active() { det_fork_id(frame, job) } else { blocking_fork_id(frame, job) })
+    }
+    fn join(task_id: u64, cell: TaskCell) {
+        if std.rt.fibers_active() { fiber_join(task_id) } else { std.rt.task_native_join(task_id, cell.addr) }
+    }
+    fn join_raw(move task: Task<(), NoError>) { if std.rt.fibers_active() { det_join_raw(move task) } else { native_join_raw(move task, .Blocking) } }
+    fn cancel(token: CancelToken) { if std.rt.fibers_active() { det_cancel(token) } else { native_cancel(token) } }
+    fn is_cancelled(token: CancelToken) -> bool { det_is_cancelled(token) }
+    fn yield_now(frame: ScopeFrame) -> u64 { det_yield(frame) }
+    fn width() -> u64 { if std.rt.fibers_active() { 1u64 } else { std.rt.blocking_width() } }
+    fn carrier_limit() -> u64 { if std.rt.fibers_active() { std.rt.POOL_SLOTS } else { std.rt.blocking_width() } }
+}
+
 priv fn blocking_pool_page_loaded() -> u64 {
     if std.os.target() is .Wasm { return 0u64 }
     std.rt.atomic_load_at<u64>(std.rt.root_at(std.rt.ROOT_POOL_PAGE), std.sync.Ordering.Acquire)
