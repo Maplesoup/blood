@@ -24,9 +24,9 @@ priv fn counted(m: Count.Msg) -> u64 { if m is .state__ { it } { it[0u64].count 
 fn count_in(p: Pool<Count.Msg>, key: u64) -> u64 {
     let i = p.doors[shard_of(key_for(key))].with { mut d => d.map.get(key_for(key)) ?? NOBODY }
     if i == NOBODY { return 0u64 }
-    let seat = std.sync.Mailbox.swap_own<Count.Msg, Option<Seat<Count.Msg>>>(p.slots[i].mail, .None)
+    let seat = Mailbox.swap_own<Count.Msg, Option<Seat<Count.Msg>>>(p.slots[i].mail, .None)
     let n = if seat is .Some(s) { counted(s.state) } else { 0u64 }
-    let _ = std.sync.Mailbox.swap_own<Count.Msg, Option<Seat<Count.Msg>>>(p.slots[i].mail, move seat)
+    let _ = Mailbox.swap_own<Count.Msg, Option<Seat<Count.Msg>>>(p.slots[i].mail, move seat)
     n
 }
 

@@ -1,0 +1,27 @@
+namespace std.sync;
+
+test "SwapCell: many threads at one place lose nothing and see no half of a value" {
+    let c: SwapCell<Vec<u64>> = SwapCell.new([1000u64, 1000u64])
+    let sum = Atomic.new(0u64)
+    let torn = Atomic.new(0u64)
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let ts: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
+            for t in 0u64..4u64 {
+                ts.push(fork {
+                    for i in 0u64..50_000u64 {
+                        let n = t * 100_000u64 + i
+                        let was = c.swap([n, n])
+                        if was.len() != 2u64 || was[0u64] != was[1u64] { let _ = torn.fetch_add(1u64, Ordering.Relaxed) } else { let _ = sum.fetch_add(was[0u64], Ordering.Relaxed) }
+                    }
+                })
+            }
+            for t in move ts { std.tasks.Task.join_ok(move t) }
+        }
+    }
+    let last = SwapCell.into_inner(move c)
+    let all = 1000u64
+    for t in 0u64..4u64 { for i in 0u64..50_000u64 { all += t * 100_000u64 + i } }
+    assert torn.load(Ordering.SeqCst) == 0u64
+    assert sum.load(Ordering.SeqCst) + last[0u64] == all
+}

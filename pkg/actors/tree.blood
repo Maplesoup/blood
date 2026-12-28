@@ -132,7 +132,7 @@ priv fn become<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack
 priv fn obey<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, lane: u64, i: u64) -> bool needs { Room } {
     let order = swapped(p.slots[i].order, NONE)
     if order == NONE { return false }
-    let _ = std.sync.Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, .None)
+    let _ = Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, .None)
     Room.kill(i)
     p.slots[i].book.with { mut s => s.crashes = 0u64; s.since = 0u64 }
     put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
@@ -162,7 +162,7 @@ priv fn leave_be<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pa
 /// Drops what a halted actor has got.
 priv fn discard<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, i: u64) {
     let n = 0u64
-    while move std.sync.Mailbox.take<M, Option<Seat<M>>>(p.slots[i].mail) is .Some(m) { n += 1u64; drop_message(p, move m) }
+    while move Mailbox.take<M, Option<Seat<M>>>(p.slots[i].mail) is .Some(m) { n += 1u64; drop_message(p, move m) }
     bump(p.dead, n)
     put(p.slots[i].owed, peek(p.slots[i].owed) + n)
 }
@@ -323,7 +323,7 @@ priv fn tend<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
     let doing = std.mem.take(mut w.doing)
     for d in doing {
         if d.i != NOBODY && place_of(p, d.key) == d.i && read(p.slots[d.i].order) != NONE {
-            if read(p.slots[d.i].what) != FALLEN && !std.sync.Mailbox.claim<M, Option<Seat<M>>>(p.slots[d.i].mail) { w.doing.push(d); continue }
+            if read(p.slots[d.i].what) != FALLEN && !Mailbox.claim<M, Option<Seat<M>>>(p.slots[d.i].mail) { w.doing.push(d); continue }
             if !obey(p, out, d.i) { leave_be(p, out, d.i) }
         }
         // Done, here or by its worker, or on its way out of here.

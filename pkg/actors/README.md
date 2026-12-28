@@ -266,7 +266,7 @@ It works the same with parent and kids on different nodes, and while they move o
 ## Parts
 
 - `api.blood`: what a writer of actors uses. `derive.blood`: how a service becomes an actor.
-- `pool.blood`: mailboxes, workers, crashes, and opening, closing and emptying shards.
+- `mailbox.blood`: how messages reach an actor. `pool.blood`: workers, crashes, and opening, closing and emptying shards.
 - `cluster.blood`: membership and ordered links. `grid.blood`: which node holds which shard. Neither has
   a socket, thread or clock, so their tests run whole clusters on a simulated network.
 - `world.blood`: the pretend world for tests.

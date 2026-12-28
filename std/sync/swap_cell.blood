@@ -1,0 +1,35 @@
+/// A value that threads trade for another (`SwapCell<T>`), each at once and whole: one that comes while another is trading waits
+/// for the few instructions that takes. Unlike under a `Mutex` nothing of the caller's runs meanwhile, so it cannot be held,
+/// poisoned or deadlocked. A building block for queues and mailboxes.
+namespace std.sync;
+
+pub struct SwapCell<T> {
+    /// 1 while somebody trades.
+    priv busy: Atomic<u64>
+    /// A `Mutex` for its shareable storage alone. Nobody takes its lock.
+    priv cell: Mutex<T>
+}
+
+pub fn SwapCell.new<T: std.Portable>(move v: T) -> SwapCell<T> { SwapCell<T> { busy: Atomic.new(0u64), cell: Mutex.new(move v) } }
+pub fn SwapCell.into_inner<T: std.Portable>(move c: SwapCell<T>) -> T { let SwapCell { cell, .. } = move c; Mutex.into_inner(move cell) }
+
+/// Puts `v` here and answers what was.
+@inline
+pub fn SwapCell.swap<T: std.Portable>(c: SwapCell<T>, move v: T) -> T {
+    if c.busy.swap(1u64, Ordering.Acquire) != 0u64 { swap_cell_wait(c.busy) }
+    let at = mutex_value_addr<T>(c.cell)
+    let was = std.rt.cell_load_at<T>(at)
+    std.rt.cell_store_at<T>(at, move v)
+    c.busy.store(0u64, Ordering.Release)
+    was
+}
+
+/// Until it is this thread's turn. Whoever trades may have lost its core.
+@cold
+priv fn swap_cell_wait(busy: Atomic<u64>) {
+    let spins = 0u64
+    while busy.swap(1u64, Ordering.Acquire) != 0u64 {
+        spins += 1u64
+        if spins & 127u64 == 0u64 { std.rt.pool_yield_now() } else { std.rt.spin_loop_hint() }
+    }
+}
