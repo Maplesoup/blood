@@ -15,7 +15,7 @@
 ///
 /// What is as in a pool: messages from one actor to another are handled in the order they were
 /// sent, and all else in any; an actor that crashes on a message loses it, what it was sending and its state, and starts
-/// afresh, while its other mail waits; whoever asked it hears `Down`. An answer that comes after its time is dropped.
+/// afresh, with what it was started with if that was said, while its other mail waits; whoever asked it hears `Down`. An answer that comes after its time is dropped.
 ///
 /// What is not: families do not restart each other here, and nobody is halted for crashing too often.
 namespace actors
@@ -41,9 +41,11 @@ priv struct Wait<M> { ticket: u64, key: u64, due: u64, otherwise: M }
 pub struct World<M> {
     priv states: std.Map<u64, M>, priv mail: Vec<Item<M>>, priv waits: Vec<Wait<M>>
     priv now: u64 = 0u64, priv tickets: u64 = 0u64, priv events: Vec<str> = [], priv idle_job: bool = false, priv crashes: u64 = 0u64
+    /// What started each actor that has to be, for when it crashes.
+    priv begun: std.Map<u64, M>
 }
 
-pub fn world<M: Protocol + std.Storable + std.Clone>() -> World<M> { World<M> { states: std.Map.new<u64, M>(), mail: [], waits: [] } }
+pub fn world<M: Protocol + std.Storable + std.Clone>() -> World<M> { World<M> { states: std.Map.new<u64, M>(), mail: [], waits: [], begun: std.Map.new<u64, M>() } }
 
 /// Sends from outside. It is handled in [[World.run]].
 pub fn World.send<M: Protocol + std.Storable + std.Clone, T>(mut w: World<M>, to: Id<T>, move m: Told<T>) {
@@ -53,16 +55,19 @@ pub fn World.send<M: Protocol + std.Storable + std.Clone, T>(mut w: World<M>, to
 }
 
 /// Asks at once and without trouble, to see how things stand. The question can change the actor like any other.
-pub fn World.look<M: Protocol + std.Storable + std.Clone, T, R: bind.Pack>(mut w: World<M>, to: Id<T>, move m: Asked<T, R>) -> R {
+pub fn World.look<M: Protocol + std.Storable + std.Clone, T, R: bind.Pack, E>(mut w: World<M>, to: Id<T>, move m: Asked<T, R, E>) -> R {
     let data = asked_data(move m)
     let msg: M = Protocol.asked_by(read_here<M>(mut data), Asker { node: 0u64, ticket: LOOK })
     let raw = w.handle(key_of(to), move msg)
     let answer: Option<Answer> = .None
     if move raw_answer(mut raw) is .Some(g) { let Given { to: q, answer: a } = move g; if q.ticket == LOOK { answer = .Some(move a) } }
     w.post(key_of(to), move raw)
+    if answer is .Some(.Missing) { return look_at_an_actor_that_was_not_started<R>() }
     if move answer is .Some(a) { if move opened_any<R>(move a) is .Got(x) { return move x } }
     corrupt<R>()
 }
+/// Its name is what a failed test shows.
+priv fn look_at_an_actor_that_was_not_started<R>() -> R { let started: Vec<R> = []; let i = started.len(); let _ = started[i]; look_at_an_actor_that_was_not_started<R>() }
 priv const LOOK: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
 
 /// Lets things happen until nothing more would: all mail handled, all questions ended, all timers rung.
@@ -128,7 +133,7 @@ priv fn World.step<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, mut 
                 if q.ticket != 0u64 { w.mail.push(Item<M> { from: to, to: 0u64, lane: 1u64, load: .Answer { ticket: q.ticket, answer: .Down } }) }
                 return true
             }
-            w.note(line)
+            w.note(if w.is_missing(to) { "$line  NOT STARTED" } else { line })
             w.post(to, move raw)
         }
         .Answer { ticket, answer } => {
@@ -167,6 +172,10 @@ priv fn World.pass<M: Protocol + std.Storable + std.Clone>(mut w: World<M>) -> b
 
 priv fn World.handle<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, key: u64, move msg: M) -> RawOut {
     let state: M = match move w.states.remove(key) { .Some(s) => move s, .None => Protocol.start<M>(key) }
+    if Protocol.is_blank(state) {
+        if move w.begun.remove(key) is .Some(b) { w.begun.insert(key, b.clone()); let none = RawOut {}; Protocol.handle(mut state, key, move b, mut none) }
+        else if Protocol.begins(msg) { w.begun.insert(key, msg.clone()) }
+    }
     let raw = RawOut {}
     Protocol.handle(mut state, key, move msg, mut raw)
     w.states.insert(key, move state)
@@ -205,6 +214,8 @@ priv fn World.post<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, from
     }
     if move answer is .Some(g) { let Given { to: q, answer } = move g; if q.ticket != 0u64 { w.mail.push(Item<M> { from, to: 0u64, lane: 1u64, load: .Answer { ticket: q.ticket, answer } }) } }
 }
+
+priv fn World.is_missing<M: Protocol + std.Storable + std.Clone>(w: World<M>, key: u64) -> bool { if w.states.get_view(key) is .Some(s) { Protocol.is_blank<M>(s) } else { false } }
 
 priv fn World.letter<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, from: u64, move m: Mail<M>) { let Mail { key, msg } = move m; w.mail.push(Item<M> { from, to: key, lane: 0u64, load: .Mail { msg } }) }
 priv fn World.note<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, line: str) { w.events.push(line.clone()) }

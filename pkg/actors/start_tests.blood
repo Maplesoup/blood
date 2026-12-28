@@ -1,0 +1,119 @@
+namespace actors
+
+// Accounts that must be opened, and a shop that charges them.
+@derive(bind.Pack) pub struct Vault { owner: str, money: u64 }
+@derive(Actor)
+pub service Vaults {
+    fn start(me: Id<Vault>, move owner: str, money: u64) -> Vault { Vault { owner: "$owner ${me.number}", money } }
+    fn pay(mut s: Vault, n: u64) { s.money += n }
+    fn charge(mut s: Vault, n: u64) -> bool { if s.money < n { return false }; s.money -= n; true }
+    fn money(s: Vault) -> u64 { s.money }
+    fn owner(s: Vault) -> str { s.owner.clone() }
+    fn dies(mut s: Vault) -> bool { let none: Vec<u64> = []; s.money = none[none.len()]; true }
+}
+@derive(bind.Pack) pub struct Till4 { log: Vec<str> = [] }
+@derive(Actor)
+pub service Tills4 {
+    fn start(_me: Id<Till4>) -> Till4 { Till4 {} }
+    fn opens(_s: Till4, v: Id<Vault>, mut ctx: Context<Till4>) {
+        ctx.send(v, Vaults.msg_start("bo", 7u64))
+        ctx.ask(v, Vaults.msg_charge(5u64), std.time.seconds(5), Tills4.then_charged(v.number))
+    }
+    fn buys(_s: Till4, v: Id<Vault>, mut ctx: Context<Till4>) { ctx.ask(v, Vaults.msg_charge(5u64), std.time.seconds(5), Tills4.then_charged(v.number)) }
+    fn charged(mut s: Till4, reply: ReplyOrMissing<bool>, who: u64) {
+        s.log.push(match reply { .Got(true) => "$who paid", .Got(false) => "$who refused", .Missing => "$who missing", .TooLate => "$who late", .Down => "$who down" })
+    }
+    fn names(_s: Till4, v: Id<Vault>, mut ctx: Context<Till4>) { ctx.ask(v, Vaults.msg_owner(), std.time.seconds(5), Tills4.then_named()) }
+    fn named(mut s: Till4, reply: ReplyOrMissing<str>) { s.log.push(match reply { .Got(t) => t.clone(), .Missing => "nobody", .TooLate | .Down => "?" }) }
+    fn log(s: Till4) -> Vec<str> { s.log.clone() }
+}
+@derive(Kinds) pub enum Street { Vaults(Vaults.Msg), Tills4(Tills4.Msg) }
+
+prop "start: who is not started is missing, and starts once" {
+    let w: World<Street> = world()
+    let t = Tills4.id(1u64)
+    w.send(Vaults.id(3u64), Vaults.msg_pay(9u64))
+    w.send(t, Tills4.msg_buys(Vaults.id(3u64)))
+    w.run(no_trouble())
+    w.send(t, Tills4.msg_opens(Vaults.id(3u64)))
+    w.run(no_trouble())
+    w.send(t, Tills4.msg_opens(Vaults.id(3u64)))
+    w.send(t, Tills4.msg_names(Vaults.id(3u64)))
+    w.send(t, Tills4.msg_names(Vaults.id(4u64)))
+    w.run(no_trouble())
+    let log = w.look(t, Tills4.msg_log())
+    log.sort()
+    assert log == ["3 missing", "3 paid", "3 refused", "bo 3", "nobody"]
+    assert w.look(Vaults.id(3u64), Vaults.msg_money()) == 2u64
+    assert w.story().contains("NOT STARTED") && w.story().contains("Missing")
+}
+
+prop "start: after a crash it has what it was started with" {
+    let w: World<Street> = world()
+    w.send(Vaults.id(3u64), Vaults.msg_start("al", 7u64))
+    w.send(Vaults.id(3u64), Vaults.msg_pay(1u64))
+    w.run(Trouble { crash: 1u64 })
+    assert w.crashes() == 2u64
+    assert w.look(Vaults.id(3u64), Vaults.msg_money()) == 7u64 && w.look(Vaults.id(3u64), Vaults.msg_owner()) == "al 3"
+}
+
+/// Actor 1 falls after each of its first messages, as many as `ill` says.
+layer Room.Ill(ill: Vec<std.sync.Atomic<u64>>): Room needs { std.sys.Clock } {
+    fn table(_n: u64) {}
+    fn enter(_id: u64) {}
+    fn leave() {}
+    fn detach(_xs: [u8]) {}
+    fn adopt(_id: u64, _xs: [u8]) {}
+    fn kill(_id: u64) {}
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn fault(key: u64) -> bool { if key == 1u64 && read(ill[0u64]) > 0u64 { lower(ill[0u64], 1u64); return true }; false }
+}
+
+test "start: in a pool, also with crashes and a second try" {
+    for retry in 0u64..2u64 {
+        let ill: Vec<std.sync.Atomic<u64>> = [std.sync.Atomic.new(0u64)]
+        provide { std.sys.Clock.Live, Room = Room.Ill(ill), std.tasks.Tasks = std.tasks.PoolTasks } {
+            let ok = local(Limits { retry, max: 100u64 }) { p: Pool<Vaults.Msg> =>
+                let v = Vaults.id(1u64)
+                let long = std.time.seconds(20)
+                let a = pool_ask(p, v, Vaults.msg_money(), long) is .Missing
+                pool_send(p, v, Vaults.msg_start("al", 7u64))
+                pool_send(p, v, Vaults.msg_start("al", 70u64))
+                pool_send(p, v, Vaults.msg_pay(1u64))
+                let b = pool_ask(p, v, Vaults.msg_money(), long) is .Got(8)
+                set(ill[0u64], 1u64)
+                let c = pool_ask(p, v, Vaults.msg_charge(1u64), long)
+                let d = if retry == 0u64 { c is .Down } else { c is .Got(true) }
+                let e = pool_ask(p, v, Vaults.msg_money(), long)
+                let f = if retry == 0u64 { e is .Got(7) } else { e is .Got(6) }
+                let g = pool_ask(p, v, Vaults.msg_owner(), long) is .Got("al 1")
+                a && b && d && f && g
+            }
+            assert ok
+        }
+    }
+}
+
+test "start: a crashed one moves with what it was started with" {
+    let ill: Vec<std.sync.Atomic<u64>> = [std.sync.Atomic.new(0u64)]
+    provide { std.sys.Clock.Live, Room = Room.Ill(ill), std.tasks.Tasks = std.tasks.PoolTasks } {
+        let ok = local(Limits { max: 100u64 }) { p: Pool<Vaults.Msg> =>
+            let v = Vaults.id(1u64)
+            let long = std.time.seconds(20)
+            pool_send(p, v, Vaults.msg_start("al", 7u64))
+            pool_send(p, v, Vaults.msg_pay(1u64))
+            let a = pool_ask(p, v, Vaults.msg_money(), long) is .Got(8)
+            set(ill[0u64], 1u64)
+            let b = pool_ask(p, v, Vaults.msg_money(), long) is .Down
+            let shard = shard_of(key_of(v))
+            shard_close(p, shard)
+            let moved: Vec<(u64, Kept)> = []
+            loop { if move shard_empty(p, shard) is .Some(all) { moved = move all; break } }
+            let c = moved.len() == 1u64 && moved[0u64].1.state.len() == 0u64 && moved[0u64].1.begun.len() > 0u64
+            shard_open(p, shard, moved)
+            let d = pool_ask(p, v, Vaults.msg_money(), long) is .Got(7)
+            a && b && c && d
+        }
+        assert ok
+    }
+}

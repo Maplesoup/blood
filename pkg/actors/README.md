@@ -51,7 +51,7 @@ stays with the actor that asks: the other is only told where to send its answer.
 - The state, and every type that is sent, derives `bind.Pack`. `Option`, `Vec` and `Map` of such types will do.
 - The `S` of `actors.Id<S>` and `actors.Context<S>` is the state of the actor that is meant. Every kind of actor has a state
   type of its own, named differently from its service, so that the compiler knows who understands what. A struct that holds an id is cloned, not `Copy`.
-- An actor starts when first used. Ids compare by number:
+- An actor starts when first used, unless its `start` takes more than `me`: see below. Ids compare by number:
   `a == b`, `a < b`, `a.number`, which is below 2^48. An actor may send to and ask itself.
 - `ctx` is not among the arguments of `msg_x` and `then_x`, nor is the `Reply`: a function can start to send
   without its callers noticing, and one that takes nothing else is `Bank.then_done()`. Every function of the service is a
@@ -81,6 +81,26 @@ stays with the actor that asks: the other is only told where to send its answer.
 - Times are made of an `i64`: `std.time.seconds(5)`, or `std.time.seconds(n.to_i64())` for a `u64`.
 - In Blood `let` can be changed (there is no `let mut`), and a call that changes an argument says so: `tidy(mut s)`.
 - `child_fell(mut s, child: actors.AnyId)` and `family(me) -> actors.Family` are for families, below.
+
+Any number is a good id, so an actor asked for by a wrong number is a new one, with nothing in it. Where that would be a mistake,
+as with a wallet, let `start` take what the actor begins with. It then has to be started:
+
+    fn start(_me: actors.Id<Purse>, money: u64) -> Purse { Purse { money } }      // in the service `Wallet`
+
+    let wallet = Wallet.id(7)
+    ctx.send(wallet, Wallet.msg_start(100))                                       // a second start changes nothing
+    ctx.ask(wallet, Wallet.msg_charge(5), std.time.seconds(1), Order.then_charged())
+
+    fn charged(mut s: Sale, reply: actors.ReplyOrMissing<bool>) {                 // not `actors.Reply`
+        match reply {
+            .Got(true) => s.paid = true
+            .Got(false) | .Missing => s.failed = true                             // `Missing`: nobody started that wallet
+            .TooLate | .Down => s.unsure = true
+        }
+    }
+
+What is only sent to one that is not started is lost; the story of a `World` says `NOT STARTED`. One that crashes starts again
+by itself with what it was started with, wherever it is by then.
 
 Ids are kept in the state as they are, never as plain numbers, which would lose what kind of actor is meant. A room
 that remembers who is inside:

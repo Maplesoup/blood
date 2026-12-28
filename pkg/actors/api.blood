@@ -33,7 +33,8 @@
 ///
 /// A function that sends takes `mut ctx: actors.Context<Account>`, whose `ctx.me` is the actor itself; one that only wants
 /// to know that takes it without `mut`. What it sends leaves when it has finished, or not at all if it crashes. `start`
-/// makes the state. `family(me: actors.Id<Account>) -> actors.Family` and `child_fell(mut s: Account, child:
+/// makes the state. One that takes more than `me` must be told to: `ctx.send(Bank.id(1), Bank.msg_start(100))`. Until
+/// then whoever asks hears `Missing`, and gets an `actors.ReplyOrMissing` instead of an `actors.Reply`. `family(me: actors.Id<Account>) -> actors.Family` and `child_fell(mut s: Account, child:
 /// actors.AnyId)` are optional (see `tree.blood`).
 ///
 /// A pool has actors of one kind, `actors.Pool<Bank.Msg>`, or of those listed in an enum, `actors.Pool<Town>`:
@@ -76,6 +77,17 @@ pub fn id_new<S>(kind: u64, number: u64) -> Id<S> { if number > NUMBER { corrupt
 /// The end of a question. `Down` means that the one asked crashed on it or is not running.
 @derive(bind.Pack) pub enum Reply<R> { Got(R), TooLate, Down }
 
+/// The end of a question to a kind of actor whose `start` takes more than `me`. `Missing` means that nobody has
+/// started that one.
+@derive(bind.Pack) pub enum ReplyOrMissing<R> { Got(R), Missing, TooLate, Down }
+
+/// Either of these, for whoever asks from outside.
+pub trait Ending { fn ending(move a: Answer) -> Self; fn ending_late() -> Self }
+impl<R: bind.Pack> Ending for Reply<R> { fn ending(move a: Answer) -> Reply<R> { opened_any<R>(move a) }
+    fn ending_late() -> Reply<R> { .TooLate } }
+impl<R: bind.Pack> Ending for ReplyOrMissing<R> { fn ending(move a: Answer) -> ReplyOrMissing<R> { let gone = is_missing(a); or_missing(gone, opened_any<R>(move a)) }
+    fn ending_late() -> ReplyOrMissing<R> { .TooLate } }
+
 /// Where a question came from. `ticket` 0 is nowhere.
 @derive(Copy, Eq, bind.Pack) pub struct Asker { node: u64 = 0u64, ticket: u64 = 0u64 }
 
@@ -115,7 +127,7 @@ impl bind.Pack for Parcel {
 }
 
 /// What a question comes back with.
-@derive(bind.Pack) pub enum Answer { Got { parcel: Parcel }, Down }
+@derive(bind.Pack) pub enum Answer { Got { parcel: Parcel }, Down, Missing }
 
 /// Where a function of an actor with state `S` stands: `me` is that actor, and what it sends and asks goes out from
 /// here once the function has finished.
@@ -128,11 +140,12 @@ pub struct RawOut { priv going: Going = Going {}, priv answer: Option<Given> = .
 
 /// Something to tell an actor with state `S`: made by `msg_x`, for a function `x` that returns nothing.
 pub struct Told<S> { priv data: Parcel }
-/// Something to ask an actor with state `S`: made by `msg_x`, for a function `x` that returns an `R`.
-pub struct Asked<S, R> { priv data: Parcel }
-/// What an actor with state `S` does with an answer of type `R`: made by `then_x`, for its function `x` that takes a
-/// `Reply<R>`.
-pub struct Then<S, R> { priv data: Parcel }
+/// Something to ask an actor with state `S`: made by `msg_x`, for a function `x` that returns an `R`. `E` is
+/// how it ends for whoever asks: a `Reply<R>` or a `ReplyOrMissing<R>`.
+pub struct Asked<S, R, E> { priv data: Parcel }
+/// What an actor with state `S` does with the end `E` of a question: made by `then_x`, for its function `x` that takes
+/// an `E`, which is a `Reply<R>` or a `ReplyOrMissing<R>`.
+pub struct Then<S, E> { priv data: Parcel }
 
 /// A job that answers `R`, made by `job_x`.
 pub struct Job<R> { priv raw: RawJob }
@@ -154,7 +167,7 @@ pub fn Context.after<S>(mut c: Context<S>, delay: std.time.Duration, move m: Tol
 
 /// Asks `to`. Its answer goes to `then`, or `TooLate` after `within`. `then` stays here: whoever is asked is only told
 /// where to send the answer.
-pub fn Context.ask<S, T, R>(mut c: Context<S>, to: Id<T>, move m: Asked<T, R>, within: std.time.Duration, move then: Then<S, R>) {
+pub fn Context.ask<S, T, R, E>(mut c: Context<S>, to: Id<T>, move m: Asked<T, R, E>, within: std.time.Duration, move then: Then<S, E>) {
     let Asked { data } = move m
     let Then { data: after_it } = move then
     note(mut c.raw, .Ask { key: key_of(to), ns: ns_of(within) })
@@ -164,7 +177,7 @@ pub fn Context.ask<S, T, R>(mut c: Context<S>, to: Id<T>, move m: Asked<T, R>, w
 }
 
 /// Has `job` done on another thread. Its answer goes to `then`, or `TooLate` after `within`.
-pub fn Context.run<S, R>(mut c: Context<S>, move job: Job<R>, within: std.time.Duration, move then: Then<S, R>) {
+pub fn Context.run<S, R>(mut c: Context<S>, move job: Job<R>, within: std.time.Duration, move then: Then<S, Reply<R>>) {
     let Job { raw } = move job
     let Then { data } = move then
     note(mut c.raw, .Run { ns: ns_of(within) })
@@ -179,9 +192,9 @@ pub fn ns_of(d: std.time.Duration) -> u64 { if d.ns > 0i64 { d.ns.to_u64() } els
 
 /// This function gets an answer: name it with `then_x` when asking.
 pub struct ItGetsAnAnswer { priv why: u64 }
-/// Only a function that takes an `actors.Reply` can be given an answer.
+/// Only a function that takes an `actors.Reply` or `actors.ReplyOrMissing` can be given an answer.
 pub struct ItTakesNoReply { priv why: u64 }
-/// `start`, `family` and `child_fell` are called by the pool alone.
+/// `start` with nothing but `me`, `family` and `child_fell` are called by the pool alone.
 pub struct ThePoolCallsIt { priv why: u64 }
 
 @inline priv fn note(mut o: Going, x: Sent) { if o.one is .None { o.one = .Some(x) } else if o.two is .None { o.two = .Some(x) } else { o.more.push(x) } }
@@ -194,6 +207,10 @@ pub trait Protocol {
     fn knows(kind: u64) -> bool;
     /// Nothing: no state, and no message.
     fn blank() -> Self;
+    /// Whether `s` is that: the state of an actor that nobody has started yet.
+    fn is_blank(s: Self) -> bool;
+    /// Whether `m` starts an actor.
+    fn begins(m: Self) -> bool;
     fn start(key: u64) -> Self;
     fn handle(mut s: Self, key: u64, move m: Self, mut out: RawOut);
     fn family(key: u64) -> Family;
@@ -276,22 +293,26 @@ pub fn buffers_of(p: Parcel) -> Option<([u8], [u8], [u8])> from { p } {
 
 @inline pub fn new_context<S>(key: u64) -> Context<S> { Context<S> { me: id_at<S>(key) } }
 @inline pub fn told_of<S>(move data: Parcel) -> Told<S> { Told<S> { data } }
-pub fn asked_of<S, R>(move data: Parcel) -> Asked<S, R> { Asked<S, R> { data } }
-pub fn then_of<S, R>(move data: Parcel) -> Then<S, R> { Then<S, R> { data } }
+pub fn asked_of<S, R, E>(move data: Parcel) -> Asked<S, R, E> { Asked<S, R, E> { data } }
+pub fn then_of<S, E>(move data: Parcel) -> Then<S, E> { Then<S, E> { data } }
 /// The parcel of something sent from outside of actors.
 pub fn told_data<S>(move m: Told<S>) -> Parcel { let Told { data } = move m; move data }
-pub fn asked_data<S, R>(move m: Asked<S, R>) -> Parcel { let Asked { data } = move m; move data }
+pub fn asked_data<S, R, E>(move m: Asked<S, R, E>) -> Parcel { let Asked { data } = move m; move data }
 pub fn job_of<R>(service: u64, move data: Parcel) -> Job<R> { Job<R> { raw: RawJob { service, data } } }
 @inline pub fn new_parcel() -> Parcel { Parcel {} }
 pub fn nobody() -> Asker { Asker {} }
 pub fn late<R>() -> Reply<R> { .TooLate }
+pub fn late_or_missing<R>() -> ReplyOrMissing<R> { .TooLate }
+pub fn missing() -> Answer { .Missing }
+pub fn is_missing(a: Answer) -> bool { a is .Missing }
+pub fn or_missing<R>(gone: bool, move r: Reply<R>) -> ReplyOrMissing<R> { if gone { return .Missing }; match move r { .Got(x) => .Got(move x), .TooLate => .TooLate, .Down => .Down } }
 
-pub fn opened<R: bind.Pack>(move a: Answer) -> Reply<R> { match move a { .Got { parcel } => .Got(unpack_from<R>(mut parcel)), .Down => .Down } }
-pub fn opened_text(move a: Answer) -> Reply<str> { match move a { .Got { parcel } => .Got(unpack_from_text(mut parcel)), .Down => .Down } }
-pub fn opened_blob(move a: Answer) -> Reply<Vec<u8>> { match move a { .Got { parcel } => .Got(unpack_from_blob(mut parcel)), .Down => .Down } }
+pub fn opened<R: bind.Pack>(move a: Answer) -> Reply<R> { match move a { .Got { parcel } => .Got(unpack_from<R>(mut parcel)), .Down | .Missing => .Down } }
+pub fn opened_text(move a: Answer) -> Reply<str> { match move a { .Got { parcel } => .Got(unpack_from_text(mut parcel)), .Down | .Missing => .Down } }
+pub fn opened_blob(move a: Answer) -> Reply<Vec<u8>> { match move a { .Got { parcel } => .Got(unpack_from_blob(mut parcel)), .Down | .Missing => .Down } }
 
-pub fn opened_word(move a: Answer) -> Reply<u64> { match move a { .Got { parcel } => .Got(unpack_from_word(mut parcel)), .Down => .Down } }
-pub fn opened_id<S>(move a: Answer) -> Reply<Id<S>> { match move a { .Got { parcel } => .Got(unpack_from_id<S>(mut parcel)), .Down => .Down } }
+pub fn opened_word(move a: Answer) -> Reply<u64> { match move a { .Got { parcel } => .Got(unpack_from_word(mut parcel)), .Down | .Missing => .Down } }
+pub fn opened_id<S>(move a: Answer) -> Reply<Id<S>> { match move a { .Got { parcel } => .Got(unpack_from_id<S>(mut parcel)), .Down | .Missing => .Down } }
 
 pub fn answer_word(x: u64) -> Answer { let p = Parcel {}; pack_in_word(mut p, x); .Got { parcel: p } }
 pub fn answer_id<S>(x: Id<S>) -> Answer { answer_word(key_of(x)) }
@@ -304,7 +325,7 @@ pub fn opened_any<R: bind.Pack>(move a: Answer) -> Reply<R> {
             else if parcel.blob is .Some(_) { let b = unpack_from_blob(mut parcel); pack_in(mut parcel, b) }
             .Got(unpack_from<R>(mut parcel))
         }
-        .Down => .Down
+        .Down | .Missing => .Down
     }
 }
 pub fn answer<R: bind.Pack>(x: R) -> Answer { let p = Parcel {}; pack_in(mut p, x); .Got { parcel: p } }
@@ -359,5 +380,8 @@ pub fn tale_other(mut t: str) { tale_comma(mut t); t.push("..") }
 pub fn tale_reply<R>(mut t: str, r: Reply<R>) { tale_comma(mut t); t.push(match r { .Got(_) => "Got(..)", .TooLate => "TooLate", .Down => "Down" }) }
 pub fn tale_reply_word(mut t: str, r: Reply<u64>) { tale_comma(mut t); t.push(match r { .Got(n) => "Got($n)", .TooLate => "TooLate", .Down => "Down" }) }
 pub fn tale_reply_flag(mut t: str, r: Reply<bool>) { tale_comma(mut t); t.push(match r { .Got(n) => "Got($n)", .TooLate => "TooLate", .Down => "Down" }) }
+pub fn tale_maybe<R>(mut t: str, r: ReplyOrMissing<R>) { tale_comma(mut t); t.push(match r { .Got(_) => "Got(..)", .Missing => "Missing", .TooLate => "TooLate", .Down => "Down" }) }
+pub fn tale_maybe_word(mut t: str, r: ReplyOrMissing<u64>) { tale_comma(mut t); t.push(match r { .Got(n) => "Got($n)", .Missing => "Missing", .TooLate => "TooLate", .Down => "Down" }) }
+pub fn tale_maybe_flag(mut t: str, r: ReplyOrMissing<bool>) { tale_comma(mut t); t.push(match r { .Got(n) => "Got($n)", .Missing => "Missing", .TooLate => "TooLate", .Down => "Down" }) }
 pub fn tale_end(move t: str) -> str { t.push(")"); move t }
 pub fn unnamed() -> str { "?" }

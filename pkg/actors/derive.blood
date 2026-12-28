@@ -11,7 +11,7 @@ namespace actors
     uses: [
         Protocol, bind.Pack, std.Vec, std.Malformed, std.Option, Id, Asker, Context, RawOut, Told, Asked, Then, Reply, Answer, Parcel, Family, id_new, id_at, any_at, knows_only,
         pack_in, pack_in_text, pack_in_blob, pack_in_word, pack_in_id, pack_in_tag, unpack_from, unpack_from_text, unpack_from_blob, unpack_from_word, unpack_from_id, unpack_from_tag, new_context, told_of, asked_of, then_of, new_parcel,
-        nobody, late, opened, opened_text, opened_blob, opened_word, opened_id, answer, answer_text, answer_blob, answer_word, answer_id, no_buffer, text_buffer, blob_buffer, close_context, give_answer,
+        nobody, late, late_or_missing, missing, is_missing, or_missing, ReplyOrMissing, never_begins, tale_maybe, tale_maybe_word, tale_maybe_flag, opened, opened_text, opened_blob, opened_word, opened_id, answer, answer_text, answer_blob, answer_word, answer_id, no_buffer, text_buffer, blob_buffer, close_context, give_answer,
         no_family, swap_state, state_of, state_in, not_a_message, pack_tag, unpack_tag, tale_begin, tale_word, tale_id, tale_text, tale_flag, tale_other, tale_reply, tale_reply_word, tale_reply_flag, tale_end, unnamed, ItGetsAnAnswer, ItTakesNoReply, ThePoolCallsIt,
     ],
 )
@@ -47,20 +47,22 @@ pub fn raw_data(j: RawJob) -> Parcel { j.data.clone() }
 pub fn swap_state<M: std.Storable>(mut s: M, move new: M) -> M { std.mem.replace(mut s, move new) }
 pub fn not_a_job() -> Answer { .Down }
 
+pub fn never_begins() -> bool { false }
 pub fn knows_only(kind: u64, mine: u64) -> bool { kind == mine }
 
 // ---- Reading the service ----
 
 /// How a value travels: packed, as a text or bytes that go along as they are, or as a plain number.
 @derive(Copy, Eq) priv enum Kind { Packed, Text, Blob, Word, Who }
-@derive(Copy, Eq) priv enum Role { Start, Family, ChildFell, Told, Asked, Answer }
+@derive(Copy, Eq) priv enum Role { Start, Begin, Family, ChildFell, Told, Asked, Answer }
 
 priv struct Part { name: str, ty: std.meta.Ty, convention: std.meta.Convention, kind: Kind }
 /// `args` says how to call it: a number is a part, `CTX` is the context.
 priv struct Op { name: str, role: Role, parts: Vec<Part>, args: Vec<(u64, std.meta.Convention)>, ret: std.meta.Ty, ret_kind: Kind, state: std.meta.Convention }
 priv const CTX: u64 = 1000u64
 
-priv struct U { s: std.meta.Schema, name: str, kind: u64, state: std.meta.Ty, msg: std.meta.Def, msg_ty: std.meta.Ty }
+/// `begins`: an actor of this kind has to be started.
+priv struct U { begins: bool, s: std.meta.Schema, name: str, kind: u64, state: std.meta.Ty, msg: std.meta.Def, msg_ty: std.meta.Ty }
 
 priv fn no(field: str, reason: str) -> std.meta.Refused { std.meta.Refused { field: field.clone(), reason: reason.clone() } }
 
@@ -129,7 +131,19 @@ priv fn plan_actor(s: std.meta.Schema) -> (std.meta.Ty, Vec<Op>) fails { std.met
         let name = o.sig.name
         let ps = o.sig.params
         if name == "start" || name == "family" {
-            if ps.len() != 1u64 || !is_own_id(s, ps[0].ty, st) { fail no(name, "`$name` takes exactly `me: actors.Id<State>`, where `State` is what `start` returns") }
+            if ps.len() == 0u64 || !is_own_id(s, ps[0].ty, st) || (name == "family" && ps.len() != 1u64) { fail no(name, "`$name` takes `me: actors.Id<State>` first, where `State` is what `start` returns, and only `start` may take more") }
+            if ps.len() > 1u64 {
+                let parts: Vec<Part> = []
+                let args: Vec<(u64, std.meta.Convention)> = []
+                for i in 1u64..ps.len() {
+                    if std.meta.is_instance(s, ps[i].ty, "actors.Context", 1u64) { fail no(name, "`start` cannot send: it takes `me` and what the actor begins with. Have whoever starts it send it a first message, too") }
+                    if reply_in(s, ps[i].ty) is .Some(_) { fail no(name, "`start` gets no answers") }
+                    args.push((i - 1u64, ps[i].convention))
+                    parts.push(part_of(s, name, ps[i])?)
+                }
+                out.push(Op { name: name.clone(), role: .Begin, parts, args, ret: o.sig.return_type, ret_kind: .Packed, state: .Read })
+                continue
+            }
             if name == "family" && !is_named(s, o.sig.return_type, "actors.Family") { fail no(name, "`family` returns `actors.Family`") }
             out.push(Op { name: name.clone(), role: if name == "start" { .Start } else { .Family }, parts: [], args: [], ret: o.sig.return_type, ret_kind: .Packed, state: .Read })
             continue
@@ -149,7 +163,7 @@ priv fn plan_actor(s: std.meta.Schema) -> (std.meta.Ty, Vec<Op>) fails { std.met
             }
             // Whoever calls would otherwise have to say who is called, twice.
             if (p.name == "me" || p.name == "_me") && is_own_id(s, p.ty, st) { fail no(name, "`$name` finds out who it is from its context: take `ctx: actors.Context<State>`, with `mut` if it sends, and use `ctx.me`") }
-            if std.meta.is_instance(s, p.ty, "actors.Reply", 1u64) {
+            if reply_in(s, p.ty) is .Some(_) {
                 if parts.len() > 0u64 || role == .Answer { fail no(name, "`$name` takes one `actors.Reply`, before anything it is told with it") }
                 if role == .Asked { fail no(name, "`$name` gets an answer, so it cannot be asked: let it return nothing") }
                 role = .Answer
@@ -165,6 +179,14 @@ priv fn plan_actor(s: std.meta.Schema) -> (std.meta.Ty, Vec<Op>) fails { std.met
     }
     (st, out)
 }
+
+/// What an answer is, and whether it may be missing, when `t` is a `Reply<R>` or a `ReplyOrMissing<R>`.
+priv fn reply_in(s: std.meta.Schema, t: std.meta.Ty) -> Option<(std.meta.Ty, bool)> {
+    if std.meta.instance_item(s, t, "actors.Reply") is .Some(r) { return .Some((r, false)) }
+    if std.meta.instance_item(s, t, "actors.ReplyOrMissing") is .Some(r) { return .Some((r, true)) }
+    .None
+}
+priv fn must_begin(ops: Vec<Op>) -> bool { for o in ops { if o.role == .Begin { return true } }; false }
 
 priv fn of_state(s: std.meta.Schema, t: std.meta.Ty, path: str, state: std.meta.Ty) -> bool { if std.meta.instance_item(s, t, path) is .Some(i) { same_ty(s, i, state) } else { false } }
 priv fn is_own_id(s: std.meta.Schema, t: std.meta.Ty, state: std.meta.Ty) -> bool { of_state(s, t, "actors.Id", state) }
@@ -200,6 +222,7 @@ priv fn member(mut b: std.meta.Builder, d: std.meta.Def, name: str, move types: 
 }
 priv fn spot(mut b: std.meta.Builder, name: str) -> std.meta.Expr { std.meta.local(mut b, name) }
 priv fn unit(mut b: std.meta.Builder) -> std.meta.Expr { std.meta.push_expr(mut b, .Lit { lit: .Unit }) }
+priv fn flag(mut b: std.meta.Builder, value: bool) -> std.meta.Expr { std.meta.push_expr(mut b, .Lit { lit: .Bool { value } }) }
 priv fn number(mut b: std.meta.Builder, n: u64) -> std.meta.Expr { std.meta.push_expr(mut b, .Lit { lit: .U64 { value: n } }) }
 priv fn let_in(mut b: std.meta.Builder, name: str, t: std.meta.Ty, value: std.meta.Expr, body: std.meta.Expr) -> std.meta.Expr { std.meta.push_expr(mut b, .Let { ty: t, value, name: name.clone(), body }) }
 priv fn seq(mut b: std.meta.Builder, move stmts: Vec<std.meta.Expr>, tail: std.meta.Expr) -> std.meta.Expr { if stmts.len() == 0u64 { tail } else { std.meta.push_expr(mut b, .Block { stmts, has_tail: true, tail }) } }
@@ -259,7 +282,7 @@ priv fn write_actor(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let msg = std.meta.emitted_def(0u64)
     let msg_ty = std.meta.push_ty(mut b, .Emitted { item: 0u64 })
     let info = std.meta.def_info(s, s.target)
-    let u = U { s: s.clone(), name: info.name.clone(), kind: kind_number(info.path), state, msg, msg_ty }
+    let u = U { begins: must_begin(ops), s: s.clone(), name: info.name.clone(), kind: kind_number(info.path), state, msg, msg_ty }
     let items: Vec<std.meta.Item> = []
     items.push(message_type(mut b, u, ops)?)
     items.push(.Layer { name: "${u.name}.Bodies", params: [], needs: [], ops: [] })
@@ -268,7 +291,7 @@ priv fn write_actor(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     items.push(id_fn(mut b, u)?)
     for o in ops {
         if o.name == "id" { fail no("id", "`${u.name}.id` makes the id of an actor, so no function can have that name") }
-        items.push(if o.role == .Told || o.role == .Asked { msg_fn(mut b, u, o)? } else { misfit(mut b, u, o, "msg", if o.role == .Answer { "ItGetsAnAnswer" } else { "ThePoolCallsIt" })? })
+        items.push(if o.role == .Told || o.role == .Asked || o.role == .Begin { msg_fn(mut b, u, o)? } else { misfit(mut b, u, o, "msg", if o.role == .Answer { "ItGetsAnAnswer" } else { "ThePoolCallsIt" })? })
         items.push(if o.role == .Answer { then_fn(mut b, u, o)? } else { misfit(mut b, u, o, "then", if o.role == .Told || o.role == .Asked { "ItTakesNoReply" } else { "ThePoolCallsIt" })? })
     }
     std.meta.items(b, items)
@@ -393,12 +416,28 @@ priv fn protocol_impl(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.I
     fns.push(std.meta.ImplFn { name: "knows", overflow: .Default, body: known })
     let empty = variant(mut b, u.msg, "none__", [])
     fns.push(std.meta.ImplFn { name: "blank", overflow: .Default, body: empty })
-    // start
-    let mine = own_id(mut b, u, p0)?
-    let c = member(mut b, u.s.target, "start", [], [rd(mine)])
-    let made = run_fn(mut b, u.s, "actors.state_of", [u.state], [mv(c)])?
-    let st = variant(mut b, u.msg, "state__", [init("it", made)])
-    fns.push(std.meta.ImplFn { name: "start", overflow: .Default, body: with_bodies(mut b, bodies, st) })
+    let blank = flag(mut b, true)
+    let filled = flag(mut b, false)
+    let blanks: Vec<std.meta.MatchArm> = [message_arm(mut b, u, "none__", [], blank)]
+    blanks.push(anything(mut b, filled))
+    fns.push(std.meta.ImplFn { name: "is_blank", overflow: .Default, body: choose(mut b, p0, move blanks) })
+    // start, which waits for the message when there is one, and begins, which tells that from the others
+    if u.begins {
+        let not_yet = variant(mut b, u.msg, "none__", [])
+        fns.push(std.meta.ImplFn { name: "start", overflow: .Default, body: not_yet })
+        let arms: Vec<std.meta.MatchArm> = []
+        for o in ops { if o.role == .Begin { let yes = flag(mut b, true); arms.push(message_arm(mut b, u, o.name, field_names(o), yes)) } }
+        let other = flag(mut b, false)
+        arms.push(anything(mut b, other))
+        fns.push(std.meta.ImplFn { name: "begins", overflow: .Default, body: choose(mut b, p0, move arms) })
+    } else {
+        let mine = own_id(mut b, u, p0)?
+        let c = member(mut b, u.s.target, "start", [], [rd(mine)])
+        let made = run_fn(mut b, u.s, "actors.state_of", [u.state], [mv(c)])?
+        let st = variant(mut b, u.msg, "state__", [init("it", made)])
+        fns.push(std.meta.ImplFn { name: "start", overflow: .Default, body: with_bodies(mut b, bodies, st) })
+        fns.push(std.meta.ImplFn { name: "begins", overflow: .Default, body: run_fn(mut b, u.s, "actors.never_begins", [], [])? })
+    }
     fns.push(std.meta.ImplFn { name: "handle", overflow: .Default, body: handle_body(mut b, u, ops, bodies)? })
     // family
     let has_family = false
@@ -450,19 +489,25 @@ priv fn protocol_impl(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.I
             asked.push(message_arm(mut b, u, o.name, field_names(o), again))
         }
         if o.role == .Answer {
-            let .Some(rt) = std.meta.instance_item(u.s, o.parts[0].ty, "actors.Reply") else { fail no(o.name, "`${o.name}` takes `actors.Reply<R>`") }
+            let .Some((rt, may_miss)) = reply_in(u.s, o.parts[0].ty) else { fail no(o.name, "`${o.name}` takes `actors.Reply<R>`") }
             let k = kind_of(u.s, rt)
             let types = types_for(u.s, k, rt)
             let open = run_fn(mut b, u.s, verb(k, "opened"), types, [mv(p1)])?
+            if may_miss { let gone = spot(mut b, "gone__"); open = run_fn(mut b, u.s, "actors.or_missing", [rt], [rd(gone), mv(open)])? }
             let again = rebuilt(mut b, u, o, o.parts[0].name, open)
+            if may_miss {
+                let gone = run_fn(mut b, u.s, "actors.is_missing", [], [rd(p1)])?
+                let flag = std.meta.push_ty(mut b, .Bool)
+                again = let_in(mut b, "gone__", flag, gone, again)
+            }
             answered.push(message_arm(mut b, u, o.name, field_names(o), again))
         }
         let inits: Vec<std.meta.FieldInit> = []
         if o.role == .Asked { inits.push(init("asker__", run_fn(mut b, u.s, "actors.nobody", [], [])?)) }
         for i in 0u64..o.parts.len() {
             if o.role == .Answer && i == 0u64 {
-                let .Some(rt) = std.meta.instance_item(u.s, o.parts[0].ty, "actors.Reply") else { continue }
-                inits.push(init(o.parts[0].name, run_fn(mut b, u.s, "actors.late", [rt], [])?))
+                let .Some((rt, may_miss)) = reply_in(u.s, o.parts[0].ty) else { continue }
+                inits.push(init(o.parts[0].name, run_fn(mut b, u.s, if may_miss { "actors.late_or_missing" } else { "actors.late" }, [rt], [])?))
             } else { inits.push(init(o.parts[i].name, get_from(mut b, u, p0, o.parts[i])?)) }
         }
         let m = variant(mut b, u.msg, o.name, inits)
@@ -496,9 +541,9 @@ priv fn tales(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.Expr fail
         let stmts: Vec<std.meta.Expr> = []
         for p in o.parts {
             let x = spot(mut b, "m_${p.name}")
-            let inner = std.meta.instance_item(u.s, p.ty, "actors.Reply")
-            let (how, types, shown): (str, Vec<std.meta.Ty>, bool) = if inner is .Some(rt) {
-                if kind_of(u.s, rt) == .Word { ("actors.tale_reply_word", [], true) } else if std.meta.ty_node(u.s, rt) is .Bool { ("actors.tale_reply_flag", [], true) } else { ("actors.tale_reply", [rt], true) }
+            let (how, types, shown): (str, Vec<std.meta.Ty>, bool) = if reply_in(u.s, p.ty) is .Some((rt, may_miss)) {
+                let one = if may_miss { "actors.tale_maybe" } else { "actors.tale_reply" }
+                if kind_of(u.s, rt) == .Word { ("${one}_word", [], true) } else if std.meta.ty_node(u.s, rt) is .Bool { ("${one}_flag", [], true) } else { (one, [rt], true) }
             } else if p.kind == .Word { ("actors.tale_word", [], true) }
             else if p.kind == .Text { ("actors.tale_text", [], true) }
             else if p.kind == .Who { ("actors.tale_id", types_for(u.s, p.kind, p.ty), true) }
@@ -519,7 +564,7 @@ priv fn tales(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.Expr fail
     choose(mut b, p0, move arms)
 }
 
-priv fn flat_reply(s: std.meta.Schema, t: std.meta.Ty) -> bool { if std.meta.instance_item(s, t, "actors.Reply") is .Some(r) { is_flat(s, r, 0u64) } else { false } }
+priv fn flat_reply(s: std.meta.Schema, t: std.meta.Ty) -> bool { if reply_in(s, t) is .Some((r, _)) { is_flat(s, r, 0u64) } else { false } }
 
 /// Matches the message in parameter 0, which it takes, and gives any other back as it is.
 priv fn or_itself(mut b: std.meta.Builder, u: U, move arms: Vec<std.meta.MatchArm>) -> std.meta.Expr {
@@ -549,7 +594,7 @@ priv fn handle_body(mut b: std.meta.Builder, u: U, ops: Vec<Op>, bodies: std.met
     let vec_ty = ty(mut b, use_of(u.s, "std.Vec")?, [u.state])
     let arms: Vec<std.meta.MatchArm> = []
     for o in ops {
-        if !is_message(o) { continue }
+        if !is_message(o) || o.role == .Begin { continue }
         let sends = false
         let it = spot(mut b, "it__")
         let zero = number(mut b, 0u64)
@@ -591,8 +636,8 @@ priv fn handle_body(mut b: std.meta.Builder, u: U, ops: Vec<Op>, bodies: std.met
     let gotm = moved(mut b, got)
     let inner = let_in(mut b, "it__", vec_ty, gotm, work)
     let taken: Vec<std.meta.MatchArm> = [message_arm(mut b, u, "state__", ["it"], inner)]
-    let u2 = unit(mut b)
-    taken.push(anything(mut b, u2))
+    let idle = if u.begins { before_start(mut b, u, ops)? } else { unit(mut b) }
+    taken.push(anything(mut b, idle))
     let empty = variant(mut b, u.msg, "none__", [])
     let old = spot(mut b, "old__")
     let oldm = moved(mut b, old)
@@ -600,6 +645,36 @@ priv fn handle_body(mut b: std.meta.Builder, u: U, ops: Vec<Op>, bodies: std.met
     let swapped = run_fn(mut b, u.s, "actors.swap_state", [u.msg_ty], [io(s), mv(empty)])?
     let all = let_in(mut b, "old__", u.msg_ty, swapped, open)
     with_bodies(mut b, bodies, all)
+}
+
+/// What an actor does that nobody has started: it starts if it is told to, and says to whoever asks that it is missing.
+priv fn before_start(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.Expr fails { std.meta.Refused } {
+    let arms: Vec<std.meta.MatchArm> = []
+    for o in ops {
+        if o.role == .Begin {
+            let me = std.meta.param(mut b, 1u32)
+            let args: Vec<std.meta.CallArg> = [rd(own_id(mut b, u, me)?)]
+            for (what, how) in o.args { args.push(by(how, spot(mut b, "m_${o.parts[what].name}"))) }
+            let c = member(mut b, u.s.target, o.name, [], args)
+            let made = run_fn(mut b, u.s, "actors.state_of", [u.state], [mv(c)])?
+            let st = variant(mut b, u.msg, "state__", [init("it", made)])
+            let s = std.meta.param(mut b, 0u32)
+            let put = assign(mut b, s, st)
+            arms.push(message_arm(mut b, u, o.name, field_names(o), put))
+        }
+        if o.role == .Asked {
+            let out = std.meta.param(mut b, 3u32)
+            let q = spot(mut b, "m_asker__")
+            let a = run_fn(mut b, u.s, "actors.missing", [], [])?
+            let give = run_fn(mut b, u.s, "actors.give_answer", [], [io(out), rd(q), mv(a)])?
+            arms.push(message_arm(mut b, u, o.name, field_names(o), give))
+        }
+    }
+    let nothing = unit(mut b)
+    arms.push(anything(mut b, nothing))
+    let m = std.meta.param(mut b, 2u32)
+    let mm = moved(mut b, m)
+    choose(mut b, mm, move arms)
 }
 
 priv fn a_fn(name: str, move params: Vec<std.meta.ParamSig>, ret: std.meta.Ty, body: std.meta.Expr) -> std.meta.Item { .Fn { name: name.clone(), params, return_type: ret, needs: [], overflow: .Default, body } }
@@ -638,19 +713,19 @@ priv fn parcel_fn(mut b: std.meta.Builder, u: U, o: Op, skip: u64, name: str, re
     a_fn(name, params, ret, body)
 }
 
-/// `msg_x(..)`: a `Told<State>`, or an `Asked<State, R>`.
+/// `msg_x(..)`: a `Told<State>`, or an `Asked<State, R, E>`.
 priv fn msg_fn(mut b: std.meta.Builder, u: U, o: Op) -> std.meta.Item fails { std.meta.Refused } {
     let asked = o.role == .Asked
-    let types: Vec<std.meta.Ty> = if asked { [u.state, o.ret] } else { [u.state] }
+    let types: Vec<std.meta.Ty> = if asked { let end = ty(mut b, use_of(u.s, if u.begins { "actors.ReplyOrMissing" } else { "actors.Reply" })?, [o.ret]); [u.state, o.ret, end] } else { [u.state] }
     let ret = ty(mut b, use_of(u.s, if asked { "actors.Asked" } else { "actors.Told" })?, types.clone())
     parcel_fn(mut b, u, o, 0u64, "${u.name}.msg_${o.name}", ret, if asked { "actors.asked_of" } else { "actors.told_of" }, types)?
 }
 
-/// `then_x(..)`: a `Then<State, R>`, the message with all but its answer.
+/// `then_x(..)`: a `Then<State, E>`, the message with all but its answer.
 priv fn then_fn(mut b: std.meta.Builder, u: U, o: Op) -> std.meta.Item fails { std.meta.Refused } {
-    let .Some(rt) = std.meta.instance_item(u.s, o.parts[0].ty, "actors.Reply") else { fail no(o.name, "`${o.name}` takes `actors.Reply<R>`") }
-    let ret = ty(mut b, use_of(u.s, "actors.Then")?, [u.state, rt])
-    parcel_fn(mut b, u, o, 1u64, "${u.name}.then_${o.name}", ret, "actors.then_of", [u.state, rt])?
+    let end = o.parts[0].ty
+    let ret = ty(mut b, use_of(u.s, "actors.Then")?, [u.state, end])
+    parcel_fn(mut b, u, o, 1u64, "${u.name}.then_${o.name}", ret, "actors.then_of", [u.state, end])?
 }
 
 // ---- @derive(actors.Kinds) ----
@@ -747,7 +822,15 @@ priv fn write_kinds(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let packs: Vec<std.meta.MatchArm> = []
     let told: Vec<std.meta.MatchArm> = []
     let names: Vec<std.meta.MatchArm> = []
+    let blanks: Vec<std.meta.MatchArm> = []
+    let begins: Vec<std.meta.MatchArm> = []
     for v in sorts {
+        let l7 = spot(mut b, "a__")
+        let is_blank = member(mut b, proto, "is_blank", [v.ty], [rd(l7)])
+        blanks.push(sort_arm(mut b, s, v, "a__", is_blank))
+        let l8 = spot(mut b, "a__")
+        let is_first = member(mut b, proto, "begins", [v.ty], [rd(l8)])
+        begins.push(sort_arm(mut b, s, v, "a__", is_first))
         let yes = std.meta.push_expr(mut b, .Lit { lit: .Bool { value: true } })
         knows.push(numbered_arm(mut b, v.number, yes))
         let st = member(mut b, proto, "start", [v.ty], [rd(p0)])
@@ -825,6 +908,8 @@ priv fn write_kinds(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let bl = member(mut b, proto, "blank", [sorts[0].ty], [])
     let blank = wrap(mut b, s, sorts[0], bl)
     fns.push(std.meta.ImplFn { name: "blank", overflow: .Default, body: blank })
+    fns.push(std.meta.ImplFn { name: "is_blank", overflow: .Default, body: choose(mut b, p0, move blanks) })
+    fns.push(std.meta.ImplFn { name: "begins", overflow: .Default, body: choose(mut b, p0, move begins) })
     let kind = run_fn(mut b, s, "actors.kind_in", [], [rd(p0)])?
     let bl2 = member(mut b, proto, "blank", [me], [])
     starts.push(anything(mut b, bl2))
@@ -889,7 +974,7 @@ priv fn write_jobs(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
     let info = std.meta.def_info(s, s.target)
     let b = std.meta.builder(s)
     let none = std.meta.push_ty(mut b, .Unit)
-    let u = U { s: s.clone(), name: info.name.clone(), kind: 0u64, state: none, msg: s.target, msg_ty: none }
+    let u = U { begins: false, s: s.clone(), name: info.name.clone(), kind: 0u64, state: none, msg: s.target, msg_ty: none }
     let which = number_of(info.path)
     let parcel = ty(mut b, use_of(s, "actors.Parcel")?, [])
     let items: Vec<std.meta.Item> = []
