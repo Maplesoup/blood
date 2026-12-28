@@ -9,34 +9,34 @@ const FAMILIES: u64 = 1_000_000u64
 
 @derive(actors.Actor)
 pub service Bank {
-    fn start(_me: actors.Id) -> Account { Account { paid: 0u64, seen: 0u64, memo: "" } }
+    fn start(_me: actors.Id<Account>) -> Account { Account { paid: 0u64, seen: 0u64, memo: "" } }
     /// From `FAMILIES` on, tens look after four accounts each, which start afresh together, and one looks after all.
-    fn family(me: actors.Id) -> actors.Family {
+    fn family(me: actors.Id<Account>) -> actors.Family {
         if me.number < FAMILIES { return actors.Family {} }
         let sup = me.number / 10u64 * 10u64
-        if me.number != sup { return actors.Family { parent: .Some(actors.id(sup)) } }
-        actors.Family { parent: .Some(actors.id(FAMILIES - 1u64)), kids: [actors.id(sup + 1u64), actors.id(sup + 2u64), actors.id(sup + 3u64), actors.id(sup + 4u64)], how: .All }
+        if me.number != sup { return actors.Family { parent: .Some(actors.any(Bank.id(sup))) } }
+        actors.Family { parent: .Some(actors.any(Bank.id(FAMILIES - 1u64))), kids: [actors.any(Bank.id(sup + 1u64)), actors.any(Bank.id(sup + 2u64)), actors.any(Bank.id(sup + 3u64)), actors.any(Bank.id(sup + 4u64))], how: .All }
     }
     fn pay(mut s: Account, amount: u64) { s.seen += 1u64; s.paid += amount }
     fn balance(s: Account) -> u64 { s.paid }
     fn memo(mut s: Account, move text: str) { s.memo = move text }
     /// Pays one here, then hops on `left` times: to the next of `among` accounts, or to any by `x`.
-    fn hop(mut s: Account, me: actors.Id, left: u64, among: u64, x: u64, mut out: actors.Out<Account>) {
+    fn hop(mut s: Account, me: actors.Id<Account>, left: u64, among: u64, x: u64, mut out: actors.Out<Account>) {
         s.paid += 1u64
         if left == 0u64 { return }
-        if x == 0u64 { Bank.send_hop(mut out, actors.id((me.number + 1u64) % among), left - 1u64, among, x); return }
+        if x == 0u64 { actors.send(mut out, Bank.id((me.number + 1u64) % among), Bank.msg_hop(left - 1u64, among, x)); return }
         let y = x ^ (x << 13u64)
         y = y ^ (y >> 7u64)
         y = y ^ (y << 17u64)
-        Bank.send_hop(mut out, actors.id((y >> 11u64) % among), left - 1u64, among, y)
+        actors.send(mut out, Bank.id((y >> 11u64) % among), Bank.msg_hop(left - 1u64, among, y))
     }
     /// Asks one account of `among` after another for its balance, `left` times more. Each answer pays 1.
-    fn poll(mut _s: Account, me: actors.Id, left: u64, among: u64, mut out: actors.Out<Account>) {
-        Bank.ask_balance(mut out, actors.id((me.number + 1u64 + left) % among), std.time.seconds(5), Bank.then_polled(left, among))
+    fn poll(mut _s: Account, me: actors.Id<Account>, left: u64, among: u64, mut out: actors.Out<Account>) {
+        actors.ask(mut out, Bank.id((me.number + 1u64 + left) % among), Bank.msg_balance(), std.time.seconds(5), Bank.then_polled(left, among))
     }
-    fn polled(mut s: Account, me: actors.Id, reply: actors.Reply<u64>, left: u64, among: u64, mut out: actors.Out<Account>) {
+    fn polled(mut s: Account, me: actors.Id<Account>, reply: actors.Reply<u64>, left: u64, among: u64, mut out: actors.Out<Account>) {
         if reply is .Got(_) { s.paid += 1u64 }
-        if left > 0u64 { Bank.ask_balance(mut out, actors.id((me.number + 1u64 + left) % among), std.time.seconds(5), Bank.then_polled(left - 1u64, among)) }
+        if left > 0u64 { actors.ask(mut out, Bank.id((me.number + 1u64 + left) % among), Bank.msg_balance(), std.time.seconds(5), Bank.then_polled(left - 1u64, among)) }
     }
     /// Writes a memo of `size` bytes and then divides by zero.
     fn bust(mut s: Account, size: u64) {
@@ -50,8 +50,8 @@ pub service Bank {
         if x == 0u64 { s.paid += 1u64 }
     }
     /// Has this account written to a file, or in some `how` a job done that goes wrong.
-    fn save(s: Account, me: actors.Id, how: u64, wait: std.time.Duration, mut out: actors.Out<Account>) {
-        if how == 5u64 { Bank.after_pay(mut out, wait, 1u64); return }
+    fn save(s: Account, me: actors.Id<Account>, how: u64, wait: std.time.Duration, mut out: actors.Out<Account>) {
+        if how == 5u64 { actors.after(mut out, wait, Bank.msg_pay(1u64)); return }
         let path = if how == 1u64 { "/no/such/folder/${me.number}" } else { "/tmp/actordemo_files/${me.number}.txt" }
         let within = if how == 0u64 || how == 4u64 { wait } else { std.time.millis(300) }
         actors.run(mut out, Disk.job_write(path, "account ${me.number} was paid ${s.paid} in ${s.seen} orders\n", how), within, Bank.then_saved())
@@ -94,10 +94,10 @@ layer Tell: actors.Watch needs { Host } {
         actors.pool_open_all(p)
         scope {
             let r = fork { actors.pool_run(p) }
-            for f in 0u64..n { for k in 1u64..5u64 { Bank.pool_send_pay(p, actors.id(FAMILIES + f * 10u64 + k), 1u64) } }
+            for f in 0u64..n { for k in 1u64..5u64 { actors.pool_send(p, Bank.id(FAMILIES + f * 10u64 + k), Bank.msg_pay(1u64)) } }
             at_peace(p)
             let start = actors.Room.now()
-            for f in 0u64..n { Bank.pool_send_bust(p, actors.id(FAMILIES + f * 10u64 + 2u64), 1000u64) }
+            for f in 0u64..n { actors.pool_send(p, Bank.id(FAMILIES + f * 10u64 + 2u64), Bank.msg_bust(1000u64)) }
             at_peace(p)
             Host.say(19u64, n, actors.Room.now() - start)
             Host.say(18u64, actors.pool_down(p).0, actors.pool_down(p).1)
@@ -124,17 +124,17 @@ priv fn at_peace(p: actors.Pool<Bank.Msg>) needs { std.sys.Clock } {
             let r = fork { actors.pool_run(p) }
             let io = fork { actors.job_run(p, at_once) { job => Disk.perform(job) } }
             let start = actors.Room.now()
-            for i in 0u64..n { Bank.pool_send_save(p, actors.id(i), 0u64, ms(wait)) }
+            for i in 0u64..n { actors.pool_send(p, Bank.id(i), Bank.msg_save(0u64, ms(wait))) }
             settle(p)
             Host.say(13u64, n, actors.Room.now() - start)
             Host.say(14u64, actors.pool_sum(p, paid_of) ?? 0u64, 0u64)
-            for how in 1u64..4u64 { Bank.pool_send_save(p, actors.id(how), how, ms(wait)) }
+            for how in 1u64..4u64 { actors.pool_send(p, Bank.id(how), Bank.msg_save(how, ms(wait))) }
             settle(p)
             Host.say(14u64, actors.pool_sum(p, paid_of) ?? 0u64, 1u64)
             for round in 0u64..2u64 {
-                if round == 1u64 { for i in 0u64..at_once { Bank.pool_send_save(p, actors.id(i), 3u64, ms(wait)) }; std.sys.Clock.sleep(std.time.millis(20)) }
+                if round == 1u64 { for i in 0u64..at_once { actors.pool_send(p, Bank.id(i), Bank.msg_save(3u64, ms(wait))) }; std.sys.Clock.sleep(std.time.millis(20)) }
                 let before = (actors.Room.now(), actors.pool_handled(p))
-                for i in 0u64..100u64 { Bank.pool_send_hop(p, actors.id(i), 19_999u64, n, i + 1u64) }
+                for i in 0u64..100u64 { actors.pool_send(p, Bank.id(i), Bank.msg_hop(19_999u64, n, i + 1u64)) }
                 while actors.pool_handled(p) < before.1 + 2_000_000u64 { std.sys.Clock.sleep(std.time.nanos(100_000)) }
                 Host.say(15u64, actors.Room.now() - before.0, round)
             }
@@ -161,7 +161,7 @@ priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(n * 1_000_000u64) }
         let p: actors.Pool<Bank.Msg> = actors.pool_new<Bank.Msg>(accounts, workers, actors.Limits {})
         actors.pool_open_all(p)
         for i in 0u64..flying {
-            Bank.pool_send_hop(p, actors.id(i * std.num.max(accounts / flying, 1u64) % accounts), hops / flying - 1u64, accounts, if random == 1u64 { (i + 1u64) * 0x9E37_79B9u64 } else { 0u64 })
+            actors.pool_send(p, Bank.id(i * std.num.max(accounts / flying, 1u64) % accounts), Bank.msg_hop(hops / flying - 1u64, accounts, if random == 1u64 { (i + 1u64) * 0x9E37_79B9u64 } else { 0u64 }))
         }
         let start = actors.Room.now()
         scope {
@@ -182,7 +182,7 @@ priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(n * 1_000_000u64) }
         actors.Room.table(accounts)
         let p: actors.Pool<Bank.Msg> = actors.pool_new<Bank.Msg>(accounts, 2u64, actors.Limits { max: 1_000_000u64 })
         actors.pool_open_all(p)
-        for r in 0u64..rounds { for i in 0u64..accounts { Bank.pool_send_bust(p, actors.id(i), size + r % 2u64); Bank.pool_send_pay(p, actors.id(i), 1u64) } }
+        for r in 0u64..rounds { for i in 0u64..accounts { actors.pool_send(p, Bank.id(i), Bank.msg_bust(size + r % 2u64)); actors.pool_send(p, Bank.id(i), Bank.msg_pay(1u64)) } }
         let start = actors.Room.now()
         scope {
             let r = fork { actors.pool_run(p) }
@@ -220,7 +220,7 @@ priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(n * 1_000_000u64) }
                         sent = true
                         try { std.tasks.sleep(std.time.seconds(1))? } catch { std.tasks.Cancelled { .. } => break }
                         let start = actors.Room.now()
-                        for i in 0u64..payments { Bank.pool_send_pay(p, actors.id(i % accounts), 1u64) }
+                        for i in 0u64..payments { actors.pool_send(p, Bank.id(i % accounts), Bank.msg_pay(1u64)) }
                         Host.say(6u64, payments, actors.Room.now() - start)
                         // One message at a time between random accounts. It is over when nothing more is handled here.
                         for _ in 0u64..(if hops > 0u64 { 3u64 } else { 0u64 }) {
@@ -230,9 +230,9 @@ priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(n * 1_000_000u64) }
                             let tokens = std.num.max(Host.knob(1u64), 1u64)
                             let grind = Host.knob(2u64)
                             // One account is kept busy for a while first, and nobody else should mind.
-                            if grind > 0u64 { Bank.pool_send_grind(p, actors.id(Host.knob(3u64)), grind); try { std.tasks.sleep(std.time.millis(30))? } catch { std.tasks.Cancelled { .. } => break } }
+                            if grind > 0u64 { actors.pool_send(p, Bank.id(Host.knob(3u64)), Bank.msg_grind(grind)); try { std.tasks.sleep(std.time.millis(30))? } catch { std.tasks.Cancelled { .. } => break } }
                             from = actors.Room.now()
-                            for i in 0u64..tokens { Bank.pool_send_hop(p, actors.id(i + 10u64), hops / tokens - 1u64, accounts, (i + 1u64) * 0x9E37_79B9u64) }
+                            for i in 0u64..tokens { actors.pool_send(p, Bank.id(i + 10u64), Bank.msg_hop(hops / tokens - 1u64, accounts, (i + 1u64) * 0x9E37_79B9u64)) }
                             while actors.Room.now() - last.0 < (if grind > 0u64 { 6_000_000_000u64 } else { 300_000_000u64 }) {
                                 try { std.tasks.sleep(std.time.millis(1))? } catch { std.tasks.Cancelled { .. } => break }
                                 let n = actors.pool_handled(p)
@@ -246,7 +246,7 @@ priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(n * 1_000_000u64) }
                             let askers = std.num.max(Host.knob(1u64), 1u64)
                             let from = actors.Room.now()
                             let last = (from, actors.pool_handled(p))
-                            for i in 0u64..askers { Bank.pool_send_poll(p, actors.id(i), Host.knob(4u64) / askers - 1u64, accounts) }
+                            for i in 0u64..askers { actors.pool_send(p, Bank.id(i), Bank.msg_poll(Host.knob(4u64) / askers - 1u64, accounts)) }
                             while actors.Room.now() - last.0 < 1_000_000_000u64 {
                                 try { std.tasks.sleep(std.time.millis(1))? } catch { std.tasks.Cancelled { .. } => break }
                                 let n = actors.pool_handled(p)
@@ -256,17 +256,17 @@ priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(n * 1_000_000u64) }
                         }
                         if families > 0u64 {
                             // Each of the four is paid a number of its own, so that the sum tells how many of each still have it.
-                            for f in 0u64..families { let amount = 1u64; for k in 1u64..5u64 { Bank.pool_send_pay(p, actors.id(FAMILIES + f * 10u64 + k), amount); amount *= 2048u64 } }
+                            for f in 0u64..families { let amount = 1u64; for k in 1u64..5u64 { actors.pool_send(p, Bank.id(FAMILIES + f * 10u64 + k), Bank.msg_pay(amount)); amount *= 2048u64 } }
                             try { std.tasks.sleep(std.time.seconds(2))? } catch { std.tasks.Cancelled { .. } => break }
-                            for f in 0u64..families { Bank.pool_send_bust(p, actors.id(FAMILIES + f * 10u64 + 2u64), 1000u64) }
+                            for f in 0u64..families { actors.pool_send(p, Bank.id(FAMILIES + f * 10u64 + 2u64), Bank.msg_bust(1000u64)) }
                             Host.say(17u64, families, 0u64)
                             try { std.tasks.sleep(std.time.seconds(8))? } catch { std.tasks.Cancelled { .. } => break }
-                            for f in 0u64..families { for k in 1u64..5u64 { Bank.pool_send_pay(p, actors.id(FAMILIES + f * 10u64 + k), 2048u64 * 2048u64 * 2048u64 * 2048u64) } }
+                            for f in 0u64..families { for k in 1u64..5u64 { actors.pool_send(p, Bank.id(FAMILIES + f * 10u64 + k), Bank.msg_pay(2048u64 * 2048u64 * 2048u64 * 2048u64)) } }
                         }
                         if asks > 0u64 {
                             try { std.tasks.sleep(std.time.seconds(3))? } catch { std.tasks.Cancelled { .. } => break }
                             // Half ask for a slow job, half to be woken: each is worth 1 when its answer comes.
-                            for i in 0u64..asks { Bank.pool_send_save(p, actors.id(i % accounts), 4u64 + i % 2u64, ms(if i % 2u64 == 0u64 { 60_000u64 } else { 4_000u64 })) }
+                            for i in 0u64..asks { actors.pool_send(p, Bank.id(i % accounts), Bank.msg_save(4u64 + i % 2u64, ms(if i % 2u64 == 0u64 { 60_000u64 } else { 4_000u64 }))) }
                             Host.say(16u64, asks, 0u64)
                         }
                     }

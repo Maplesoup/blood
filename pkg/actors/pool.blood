@@ -35,7 +35,7 @@ pub shareable service Room {
     fn adopt(id: u64, xs: [u8])
     fn kill(id: u64)
     fn now() -> u64
-    /// Whether to crash this handler now that it has run. Tests only.
+    /// Whether to crash the handler of the actor with this number, now that it has run. Tests only.
     fn fault(key: u64) -> bool
 }
 pub shareable extern service RegionSys {
@@ -611,23 +611,22 @@ pub fn job_run<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack
 }
 
 /// Sends from outside any actor.
-pub fn pool_send<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, to: Id, move m: M) { tell(p, to.number, move m) }
+pub fn pool_send<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack, T>(p: Pool<M>, to: Id<T>, move m: Told<T>) { let data = told_data(move m); tell(p, key_of(to), read_here(mut data)) }
+
+priv fn read_here<M: Protocol>(mut p: Parcel) -> M { if !Protocol.knows<M>(next_kind(p)) { return not_here<M>() }; Protocol.read(mut p) }
 
 /// Asks from outside any actor and waits. An actor cannot do this: it would keep a worker from everybody else.
-priv fn ask_outside<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, to: Id, move question: M, within: std.time.Duration) -> Ended needs { Room } {
+pub fn pool_ask<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack, T, R: bind.Pack>(p: Pool<M>, to: Id<T>, move m: Asked<T, R>, within: std.time.Duration) -> Reply<R> needs { Room } {
+    let data = asked_data(move m)
+    let question: M = read_here(mut data)
     let hall = p.free_halls.recv() ?? NOBODY
-    if hall == NOBODY { return .Late }
+    if hall == NOBODY { return .TooLate }
     let ticket = open_ticket(p, ns_of(within), Ticket<M> { key: 0u64, msg: .None, hall })
-    tell(p, to.number, Protocol.asked_by(move question, Asker { node: peek(p.node), ticket }))
+    tell(p, key_of(to), Protocol.asked_by(move question, Asker { node: peek(p.node), ticket }))
     let end: Ended = p.halls[hall].recv() ?? .Late
     let _ = p.free_halls.try_send(hall)
-    end
+    match move end { .Answered { answer: a } => opened_any<R>(move a), .Late => .TooLate }
 }
-pub fn pool_ask<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack, R: bind.Pack>(p: Pool<M>, to: Id, move q: M, within: std.time.Duration) -> Reply<R> needs { Room } { match move ask_outside(p, to, move q, within) { .Answered { answer: a } => opened<R>(move a), .Late => .TooLate } }
-pub fn pool_ask_word<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, to: Id, move q: M, within: std.time.Duration) -> Reply<u64> needs { Room } { match move ask_outside(p, to, move q, within) { .Answered { answer: a } => opened_word(move a), .Late => .TooLate } }
-pub fn pool_ask_id<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, to: Id, move q: M, within: std.time.Duration) -> Reply<Id> needs { Room } { match move ask_outside(p, to, move q, within) { .Answered { answer: a } => opened_id(move a), .Late => .TooLate } }
-pub fn pool_ask_text<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, to: Id, move q: M, within: std.time.Duration) -> Reply<str> needs { Room } { match move ask_outside(p, to, move q, within) { .Answered { answer: a } => opened_text(move a), .Late => .TooLate } }
-pub fn pool_ask_blob<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, to: Id, move q: M, within: std.time.Duration) -> Reply<Vec<u8>> needs { Room } { match move ask_outside(p, to, move q, within) { .Answered { answer: a } => opened_blob(move a), .Late => .TooLate } }
 
 // ---- Running ----
 
@@ -721,7 +720,7 @@ priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
     Room.enter(i)
     let seat = match std.sync.Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, .None) {
         .Some(s) => s
-        .None => Seat<M> { key, shard, state: Protocol.start<M>(id(key)) }
+        .None => Seat<M> { key, shard, state: Protocol.start<M>(key) }
     }
     Room.leave()
     let left = p.limits.batch
@@ -744,10 +743,11 @@ priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
         let q = Protocol.asker(msg)
         if q.ticket != 0u64 { put(p.slots[i].asking, q.ticket); put(p.slots[i].asking_node, q.node) }
         Room.enter(i)
-        let out: Outbox<M> = Outbox {}
-        Protocol.handle(mut seat.state, id(key), move msg, mut out)
+        let raw = RawOut {}
+        Protocol.handle(mut seat.state, key, move msg, mut raw)
+        let out = outbox_of<M>(move raw)
         Room.leave()
-        if Room.fault(key) { return true }
+        if Room.fault(number_in(key)) { return true }
         put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
         if q.ticket != 0u64 { put(p.slots[i].asking, 0u64) }
         let Outbox { one, two, more, asks, answers } = move out
@@ -790,10 +790,10 @@ priv fn recover<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
     Room.kill(i)
     bump(p.crashes, 1u64)
     let shard = peek(p.slots[i].shard)
-    let family = Protocol.family<M>(id(peek(p.slots[i].key)))
+    let family = Protocol.family<M>(peek(p.slots[i].key))
     let limits = p.limits
     // Where one falling concerns the others, its parent must see every fall.
-    if family.parent is .Some(sup) && Protocol.family<M>(sup).how != .One { limits.max = 0u64 }
+    if family.parent is .Some(sup) && Protocol.family<M>(any_key(sup)).how != .One { limits.max = 0u64 }
     put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
     if peek(p.copying) != 0u64 { list_change(p, me, i) }
     let (again, stop) = book_crash(p.slots[i].book, limits, Room.now())
@@ -997,8 +997,8 @@ pub fn settle<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>
 /// Runs `body` with a pool of its own on this node, waits until all is settled, and answers what `body` did.
 ///
 ///     let paid = actors.local(actors.Limits {}) { bank: actors.Pool<Bank.Msg> =>
-///         Bank.pool_send_pay(bank, actors.id(7), 5)
-///         Bank.pool_ask_balance(bank, actors.id(7), std.time.seconds(1))
+///         actors.pool_send(bank, Bank.id(7), Bank.msg_pay(5))
+///         actors.pool_ask(bank, Bank.id(7), Bank.msg_balance(), std.time.seconds(1))
 ///     }
 ///     assert paid is .Got(5)
 ///

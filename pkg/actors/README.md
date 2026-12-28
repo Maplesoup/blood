@@ -9,7 +9,7 @@ An actor is a service whose functions take its state first. There are no message
 
     @derive(actors.Actor)
     pub service Bank {
-        fn start(_me: actors.Id) -> Account { Account { paid: 0, seen: 0 } }
+        fn start(_me: actors.Id<Account>) -> Account { Account { paid: 0, seen: 0 } }
 
         // Told: returns nothing.
         fn pay(mut s: Account, amount: u64) { s.paid += amount }
@@ -18,45 +18,66 @@ An actor is a service whose functions take its state first. There are no message
         fn balance(s: Account) -> u64 { s.paid }
 
         // Sends: takes `out`. Here it asks another account, and says who gets the answer.
-        fn check(mut _s: Account, other: actors.Id, mut out: actors.Out<Account>) {
-            Bank.ask_balance(mut out, other, std.time.millis(500), Bank.then_checked(other))
+        fn check(mut _s: Account, other: actors.Id<Account>, mut out: actors.Out<Account>) {
+            actors.ask(mut out, other, Bank.msg_balance(), std.time.millis(500), Bank.then_checked(other))
         }
 
         // Gets an answer: takes `actors.Reply`, and then whatever was given to `then_checked`.
-        fn checked(mut s: Account, reply: actors.Reply<u64>, _other: actors.Id) {
+        fn checked(mut s: Account, reply: actors.Reply<u64>, _other: actors.Id<Account>) {
             match reply { .Got(n) => s.seen = n, .TooLate => (), .Down => () }
         }
     }
 
-| A function `x` that | is used in an actor by | and outside actors by |
-|---|---|---|
-| returns nothing | `Bank.send_x(mut out, to, ..)`, or to itself later `Bank.after_x(mut out, delay, ..)` | `Bank.pool_send_x(bank, to, ..)` |
-| returns something | `Bank.ask_x(mut out, to, .., within, then)` | `Bank.pool_ask_x(bank, to, .., within)`, which waits and returns the `Reply` |
-| takes a `Reply` | `Bank.then_x(..)`, as the `then` of an ask | |
+The derive makes, for a service `Bank` with functions `x`:
+
+| | is |
+|---|---|
+| `Bank.id(7)` | the actor of this kind with that number, an `actors.Id<Account>` |
+| `Bank.msg_x(..)` | what to tell or ask it, where `x` returns nothing or something |
+| `Bank.then_x(..)` | what to do with an answer, where `x` takes a `Reply` |
+
+And these are used with
+
+| in an actor | outside actors |
+|---|---|
+| `actors.send(mut out, to, Bank.msg_pay(5))` | `actors.pool_send(pool, to, Bank.msg_pay(5))` |
+| `actors.ask(mut out, to, Bank.msg_balance(), within, then)` | `actors.pool_ask(pool, to, Bank.msg_balance(), within)`, which waits and returns the `Reply` |
+| `actors.after(mut out, delay, Bank.msg_pay(5))`, to itself | |
+| `actors.run(mut out, job, within, then)`, see below | |
 
 - The state, and every type that is sent, derives `bind.Pack`. `Option`, `Vec` and `Map` of such types will do.
-- A function may also take `me: actors.Id`, its own. `actors.id(7)` makes one, whose `number` is 7; an actor starts when first used.
-  Ids compare by number: `a == b`, `a < b`. An actor may send to and ask itself.
+- The `S` of `actors.Id<S>` and `actors.Out<S>` is the state of the actor that is meant. Every kind of actor has a state
+  type of its own, so that the compiler knows who understands what.
+- A function may also take `me: actors.Id<Account>`, its own. An actor starts when first used. Ids compare by number:
+  `a == b`, `a < b`, `a.number`, which is below 2^48. An actor may send to and ask itself.
 - What a function sends leaves when it has finished, and not at all if it crashes. It cannot wait for an answer: the
   actor goes on with other things, and the answer comes to the function named with `then_`. What that needs to know,
-  pass to `then_x(..)`; what others may change meanwhile, look up in the state again.
+  pass to `then_x(..)`; what others may change meanwhile, look up in the state again. For several things under way at
+  once, keep a `Map` in the state and pass its key to `then_x(..)`.
 - Every question ends once: `Got` the answer, `TooLate`, or `Down` when the other crashed on it or is halted. After
   `TooLate` it may still be carried out. If the node of the other dies first, it ends `TooLate`.
 - An actor that crashes starts afresh, and still gets the answers to what it asked before: `then_x(..)` brings along
   what it was given, but what the old state held is gone.
-- The order is always: `out`, whom to ask, what the function takes, how long to wait, who gets the answer.
-- For several things under way at once, keep a `Map` in the state and pass its key to `then_x(..)`.
 - In Blood `let` can be changed (there is no `let mut`), and a call that changes an argument says so: `tidy(mut s)`.
-- `child_fell(mut s, child: actors.Id)` and `family(me: actors.Id) -> actors.Family` are for families, below.
+- `child_fell(mut s, child: actors.AnyId)` and `family(me) -> actors.Family` are for families, below.
 
-Running some on one node, as in a test:
+Several kinds of actor in one pool are listed in an enum, and may then send to and ask each other as above. A shop and
+a customer may have the same number.
+
+    @derive(actors.Kinds) pub enum Town { Shop(Shop.Msg), Customer(Customer.Msg) }
+
+    // In `Customer`, where `shop` is an `actors.Id<Stock>`:
+    actors.ask(mut out, shop, Shop.msg_sell(me, 5), std.time.seconds(1), Customer.then_bought(shop))
+
+Running some on one node, as in a test. The pool of one kind is an `actors.Pool<Bank.Msg>`, that of several an
+`actors.Pool<Town>`:
 
     test "an account adds up" {
         provide { std.sys.Clock.Live, actors.Room.Plain, std.tasks.Tasks = std.tasks.PoolTasks } {
             let paid = actors.local(actors.Limits {}) { bank: actors.Pool<Bank.Msg> =>
-                Bank.pool_send_pay(bank, actors.id(1), 5)
+                actors.pool_send(bank, Bank.id(1), Bank.msg_pay(5))
                 actors.settle(bank)
-                Bank.pool_ask_balance(bank, actors.id(1), std.time.seconds(5))
+                actors.pool_ask(bank, Bank.id(1), Bank.msg_balance(), std.time.seconds(5))
             }
             assert paid is .Got(5)
         }
@@ -86,9 +107,14 @@ it likes.
 
 An actor may say who looks after it and whom it looks after:
 
-    fn family(me: actors.Id) -> actors.Family {
-        if me == TEAM { actors.Family { parent: .Some(BOSS), kids: [actors.id(11), actors.id(12)], how: .All } } else { .. }
+    fn family(me: actors.Id<Plan>) -> actors.Family {      // in the service `Team`
+        actors.Family { kids: [actors.any(Member.id(1)), actors.any(Member.id(2))], how: .All }
     }
+    fn family(me: actors.Id<Work>) -> actors.Family {      // in the service `Member`
+        actors.Family { parent: .Some(actors.any(Team.id(1))) }
+    }
+
+`actors.any` makes an `actors.AnyId` of the id of any kind of actor.
 
 One that crashes more than `Limits.max` times in a row (at once, where its fall concerns the others) has
 fallen: it is held, and its mailbox kept, until its parent restarts it (`.One`), all its kids (`.All`), or it and those
@@ -138,7 +164,7 @@ What to know:
 - `Limits.spin` keeps such a thread awake for so long after a message. 20us halved a lone hop with a core for every
   node (13us to 6.5us), and made it slower with fewer cores than nodes.
 - A crashed actor starts afresh, and stays so when it moves.
-- All actors of a pool are of one kind. Different kinds cannot send to each other yet.
+- An actor that sends to a kind which its pool does not list crashes.
 - A job already begun is not stopped when its time is up. Make a job safe to do twice before asking for it again.
 - Asks and timers live on the node where they were made, and are lost if it dies.
 
