@@ -52,10 +52,11 @@ stays with the actor that asks: the other is only told where to send its answer.
 - The `S` of `actors.Id<S>` and `actors.Context<S>` is the state of the actor that is meant. Every kind of actor has a state
   type of its own, named differently from its service, so that the compiler knows who understands what. A struct that holds an id is cloned, not `Copy`.
 - An actor starts when first used, or by `ctx.start` if its `start` takes more than `me`: see below. Ids compare by number:
-  `a == b`, `a < b`, `a.number`, which is below 2^48. An actor may send to and ask itself.
+  `a == b`, `a < b`, `a.number`. A number that you choose is below 2^48. An actor may send to and ask itself.
 - `ctx` is not among the arguments of `msg_x` and `then_x`, nor is the `Reply`: a function can start to send
   without its callers noticing, and one that takes nothing else is `Bank.then_done()`. Every function of the service is a
-  message; a helper stands outside of it. A `Vec` or `str` that a function keeps, it takes by `move`: `move parts: Vec<u64>`.
+  message, and one that answers may take `ctx`, too; a helper stands outside of it. Only `start` takes no `ctx`: what is to be sent
+  or timed at once goes in a function of its own, which whoever starts the actor sends it right after. A `Vec` or `str` that a function keeps, it takes by `move`: `move parts: Vec<u64>`.
 - Defaults on the fields keep `start` short: with `struct Account { paid: u64 = 0, seen: Map<u64, u64> = Map.new() }` it is
   `Account {}`.
 - What a function sends leaves in the order it was written, when the function has finished, and not at all if it
@@ -77,9 +78,11 @@ stays with the actor that asks: the other is only told where to send its answer.
       }
 
 - An actor that crashes starts afresh, and still gets the answers to what it asked before: `then_x(..)` brings along
-  what it was given, but what the old state held is gone.
+  what it was given, but what the old state held is gone. What it had sent still arrives, and its timers still ring. Nobody tells it that it crashed.
 - Arithmetic that overflows, an unsigned number that would fall below 0 and an index that is out of range all crash the actor, and end a
   test or any program that is not built as a library. So compare before you subtract: `if s.money < amount { return false }`.
+- Whatever a function changed before it says no stays changed. So look at everything first, or change a copy: with a loop that takes one thing
+  after the other, `let rest = s.stock.clone()`, take from `rest`, and `s.stock = rest` at the end.
 - What one actor sends another on the same node always arrives, unless one of them crashes on the way, and in the order it was sent.
 - Every function of the service is a message, so steps that two of them share go in a helper outside of it, `fn tidy(mut s: Account)`, or,
   if they ask something, in a function that both send to themselves: `ctx.send(ctx.me, Bank.msg_go(..))`.
@@ -102,7 +105,8 @@ Who an actor is depends on its `start`, and there is one way for each:
           ctx.ask(wallet, Wallet.msg_charge(5), std.time.seconds(1), Order.then_charged())
       }
 
-The id can be used and passed on at once: nothing reaches the actor before its `start`. If the function that starts it crashes, it
+The id can be used and passed on at once: nothing reaches the actor before its `start`. Of two new ones that need each other's id, start
+the second with that of the first, and send the first that of the second. If the function that starts it crashes, it
 never was. It lives on the node that started it until the cluster moves it, and after a crash it starts again with what it was
 started with. It cannot be in a `family`. From outside it is `actors.pool_start(p, Wallet.msg_start(100))`, and in a test
 `w.start(Wallet.msg_start(100))`.
@@ -124,12 +128,13 @@ that remembers who is inside:
 
 Undoing what another actor did: it may never have done it, may do it only after its time was up, or may have crashed since and
 forgotten it. So ask it to undo it in the same way after `Got`, `TooLate` and `Down`. The undo leaves a mark, and what
-comes after its own undo is refused:
+comes after its own undo is refused. A refusal leaves the same mark, or a first question that was only slow could still take
+something after a second one was refused:
 
     fn take(mut s: Stock, order: u64) -> bool {
         if s.over.contains(order) { return false }
         if s.taken.contains(order) { return true }                                        // asked again
-        if s.count == 0 { return false }
+        if s.count == 0 { s.over.insert(order, true); return false }                      // a refusal is final, too
         s.count -= 1
         s.taken.insert(order, true)
         true
@@ -137,7 +142,8 @@ comes after its own undo is refused:
     fn put_back(mut s: Stock, order: u64) { s.over.insert(order, true); if s.taken.remove(order) is .Some(_) { s.count += 1 } }
 
 When a second actor is late, do not undo the first yet: the second may still do its part. Undo the second, or ask
-it again until there is an answer, which is safe if it knows each `order` as `take` does.
+it again until there is an answer, which is safe if it knows each `order` as `take` does. Ask again after a pause that grows, with
+`ctx.after`.
 
 Several kinds of actor in one pool are listed in an enum, and may then send to and ask each other as above. A shop and
 a customer may have the same number.
@@ -198,9 +204,10 @@ command with `--engine vm` in place of `--engine native` looks for a shorter one
 - Let `Gen` choose what is done and how much of it (`Gen.below(n)`, `Gen.bool()`), so that a failure can be shortened.
 - Write a rule for everything that must not get lost or come from nowhere: money, stock, places, and that nothing stays under
   way. What no rule looks at is not tested. Check too that all goes well without trouble, or a program that refuses everything passes.
-- `w.look` handles its question at once, before any mail, and like any other message it can change the actor or start timers.
-- `Trouble`: `crash` and `slow` happen one time in 10 unless you say otherwise, and 0 is never. A crashed actor has lost its
+- `w.look` takes only what answers, and handles it at once, before any mail, and like any other message it can change the actor or start timers.
+- `Trouble`: `crash` and `slow` happen one time in 10 unless you say otherwise: `crash: 5` is one in 5, and 0 is never. A crashed actor has lost its
   state, so sums hold only with `crash: 0`, or with those that hold the money `steady: [actors.any(Bank.id(1))]`.
+- `until: .Some(std.time.seconds(60))` stops a run after a minute, before what comes later: mail is handled, longer timers wait for the next `run`.
 - Time stands still until nothing is left to handle, or until `slow` strikes: then it jumps to the next answer that is due or timer that
   rings, however far off. Longer limits do not help against it.
 - For actors on several nodes also `overtake: 5`, asks and undos included, and `lose: 5` if they are meant to bear it. Only
