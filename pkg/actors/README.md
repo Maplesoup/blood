@@ -276,13 +276,10 @@ It works the same with parent and kids on different nodes, and while they move o
 - `hosts/region.c`: memory regions, linked into the host program. It turns off Blood's own reuse of freed blocks, which a program that already has threads
   when it first calls Blood cannot do: `Room.table` ends that one.
 
-    blood test pkg/actors/cluster_tests.blood --seeds 0:500
-    blood test pkg/actors/grid_tests.blood --seeds 0:250
-    blood test pkg/actors/pool_tests.blood --seeds 0:200
+    sh pkg/actors/check.sh            # every test, compiled once
+    sh pkg/actors/check.sh 100        # and with a hundred seeds
     blood test pkg/actors/sim_tests.blood --trials 5000
-    blood test pkg/actors/ask_tests.blood --seeds 0:100
     sh apps/actordemo/hosts/build.sh && sh apps/actordemo/hosts/try_cluster.sh
-    blood test pkg/actors/tree_tests.blood --seeds 0:50
     KILL=1 sh apps/actordemo/hosts/try_tree.sh       # families restart while a node dies
     sh apps/actordemo/hosts/try_asks.sh              # answers follow actors to a node that joins
     bash apps/actordemo/hosts/ask_cluster.sh         # questions between nodes, and that every one is answered
