@@ -18,6 +18,7 @@ pub layer Room.Simulated(dials: Vec<std.sync.Atomic<u64>>): Room {
     fn adopt(_id: u64, _xs: [u8]) {}
     fn kill(_id: u64) {}
     fn now() -> u64 { read(dials[0u64]) }
+    fn wall() -> u64 { read(dials[0u64]) }
     fn fault(key: u64) -> bool { swapped(dials[1u64], 0u64) != 0u64 && key < read(dials[2u64]) }
 }
 
@@ -38,7 +39,9 @@ pub fn sim_step<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
         let .Some(i) = take(p, lanes[at]) else { return true }
         if bad_luck(mut t, trouble.crash) { set(dials[1u64], 1u64) }
         let hold = NOBODY
-        if turn(p, me, i, mut hold) { recover(p, me, i) }
+        let kit = kit_new(p.births, me)
+        if turn(p, me, i, mut hold, mut kit) { recover(p, me, i) }
+        kit_drop(move kit)
         set(dials[1u64], 0u64)
         if hold != NOBODY { enqueue(p, me, hold) }
         if peek(p.left[me * STEP]) > 0u64 { hand_out(p, me) }
@@ -77,14 +80,14 @@ pub fn sim_run<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack
 }
 
 /// Asks from outside, and lets things happen until there is an answer.
-pub fn sim_ask<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack, T, R: bind.Pack, E: Ending>(p: Pool<M>, dials: Vec<std.sync.Atomic<u64>>, to: Id<T>, move m: Asked<T, R, E>) -> E needs { Room, std.Gen } {
+pub fn sim_ask<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack, T, R: bind.Pack>(p: Pool<M>, dials: Vec<std.sync.Atomic<u64>>, to: Id<T>, move m: Asked<T, R>) -> Reply<R> needs { Room, std.Gen } {
     let data = asked_data(move m)
     let question: M = read_here(mut data)
-    let hall = p.free_halls.try_recv() catch { _ => return Ending.ending_late() }
+    let hall = p.free_halls.try_recv() catch { _ => return .TooLate }
     let ticket = open_ticket(p, 3_600_000_000_000u64, Ticket<M> { key: 0u64, msg: .None, hall })
     tell(p, key_of(to), Protocol.asked_by(move question, Asker { node: peek(p.node), ticket }))
     let _ = sim_run(p, dials, no_trouble())
     let end: Ended = p.halls[hall].try_recv() catch { _ => Ended.Late }
     let _ = p.free_halls.try_send(hall)
-    match move end { .Answered { answer: a } => Ending.ending(move a), .Late => Ending.ending_late() }
+    match move end { .Answered { answer: a } => opened_any<R>(move a), .Late => .TooLate }
 }

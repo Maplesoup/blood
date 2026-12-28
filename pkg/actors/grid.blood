@@ -105,7 +105,8 @@ priv fn blend(a: u64) -> u64 {
     y ^ (y >> 31u64)
 }
 
-pub fn shard_of(key: u64) -> u64 { blend(key ^ 0x5EED_0001u64) % SHARDS }
+/// An actor that was started has its shard in its number.
+pub fn shard_of(key: u64) -> u64 { if is_born(key) { born_shard(key) } else { blend(key ^ 0x5EED_0001u64) % SHARDS } }
 
 @overflow(wrap)
 priv fn rank_of(node: u64, shard: u64) -> u64 { blend(node * 0x9E37_79B9_7F4A_7C15u64 + shard) }

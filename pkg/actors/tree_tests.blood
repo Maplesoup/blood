@@ -37,6 +37,7 @@ layer Room.Sick(ill: Vec<std.sync.Atomic<u64>>, rate: u64): Room needs { std.sys
     fn kill(_id: u64) {}
     /// Time flies here, so that nobody waits long for a second try.
     fn now() -> u64 { std.sys.Clock.now() * 20u64 }
+    fn wall() -> u64 { std.time.wall_ns().to_u64() }
     fn fault(key: u64) -> bool {
         // Those who only listen stay well. Word `0` turns random crashes on and off.
         if key >= 4000u64 { return false }

@@ -51,7 +51,7 @@ stays with the actor that asks: the other is only told where to send its answer.
 - The state, and every type that is sent, derives `bind.Pack`. `Option`, `Vec` and `Map` of such types will do.
 - The `S` of `actors.Id<S>` and `actors.Context<S>` is the state of the actor that is meant. Every kind of actor has a state
   type of its own, named differently from its service, so that the compiler knows who understands what. A struct that holds an id is cloned, not `Copy`.
-- An actor starts when first used, unless its `start` takes more than `me`: see below. Ids compare by number:
+- An actor starts when first used, or by `ctx.start` if its `start` takes more than `me`: see below. Ids compare by number:
   `a == b`, `a < b`, `a.number`, which is below 2^48. An actor may send to and ask itself.
 - `ctx` is not among the arguments of `msg_x` and `then_x`, nor is the `Reply`: a function can start to send
   without its callers noticing, and one that takes nothing else is `Bank.then_done()`. Every function of the service is a
@@ -87,25 +87,25 @@ stays with the actor that asks: the other is only told where to send its answer.
 - In Blood `let` can be changed (there is no `let mut`), and a call that changes an argument says so: `tidy(mut s)`.
 - `child_fell(mut s, child: actors.AnyId)` and `family(me) -> actors.Family` are for families, below.
 
-Any number is a good id, so an actor asked for by a wrong number is a new one, with nothing in it. Where that would be a mistake,
-as with a wallet, let `start` take what the actor begins with. It then has to be started:
+Who an actor is depends on its `start`, and there is one way for each:
 
-    fn start(_me: actors.Id<Purse>, money: u64) -> Purse { Purse { money } }      // in the service `Wallet`
+- `start(me)`: whoever knows the number means that actor, as with customer 7: `Customer.id(7)`. Nobody starts it; it is there at
+  its first message. Anything it needs to know comes in an ordinary message.
+- `start(me, ..)` with more than `me`: each is a new one, and `ctx.start` answers its id. No two in the whole cluster ever get the
+  same, whoever starts them and whenever. There is no `Wallet.id(7)`: the id comes from `ctx.start`, or from whoever has it.
 
-    let wallet = Wallet.id(7)
-    ctx.send(wallet, Wallet.msg_start(100))                                       // a second start changes nothing
-    ctx.ask(wallet, Wallet.msg_charge(5), std.time.seconds(1), Order.then_charged())
+      fn start(_me: actors.Id<Purse>, money: u64) -> Purse { Purse { money } }      // in the service `Wallet`
 
-    fn charged(mut s: Sale, reply: actors.ReplyOrMissing<bool>) {                 // not `actors.Reply`
-        match reply {
-            .Got(true) => s.paid = true
-            .Got(false) | .Missing => s.failed = true                             // `Missing`: nobody started that wallet
-            .TooLate | .Down => s.unsure = true
-        }
-    }
+      fn open(mut s: Sale, mut ctx: actors.Context<Sale>) {
+          let wallet = ctx.start(Wallet.msg_start(100))
+          s.wallet = .Some(wallet)                                                  // an `Option<actors.Id<Purse>>`
+          ctx.ask(wallet, Wallet.msg_charge(5), std.time.seconds(1), Order.then_charged())
+      }
 
-What is only sent to one that is not started is lost; the story of a `World` says `NOT STARTED`. One that crashes starts again
-by itself with what it was started with, wherever it is by then.
+The id can be used and passed on at once: nothing reaches the actor before its `start`. If the function that starts it crashes, it
+never was. It lives on the node that started it until the cluster moves it, and after a crash it starts again with what it was
+started with. It cannot be in a `family`. From outside it is `actors.pool_start(p, Wallet.msg_start(100))`, and in a test
+`w.start(Wallet.msg_start(100))`.
 
 Ids are kept in the state as they are, never as plain numbers, which would lose what kind of actor is meant. A room
 that remembers who is inside:
@@ -270,6 +270,7 @@ It works the same with parent and kids on different nodes, and while they move o
 - `cluster.blood`: membership and ordered links. `grid.blood`: which node holds which shard. Neither has
   a socket, thread or clock, so their tests run whole clusters on a simulated network.
 - `world.blood`: the pretend world for tests.
+- `birth.blood`: numbers for actors that are started.
 - `tree.blood`: families: falls, restarts and halts.
 - `sim.blood`: the pool run by one thread in an order that a test draws, so that a failure can be repeated.
 - `node.blood`: the pool, the grid and real sockets together.

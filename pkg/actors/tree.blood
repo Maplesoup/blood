@@ -309,7 +309,7 @@ priv fn give_order<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
     let shard = shard_of(key)
     // One that never started needs no restart, but must not start while its parent is down.
     let i = if order == RESTART { place_of(p, key) } else {
-        let (how, at) = admit(p, shard, key)
+        let (how, at) = admit(p, shard, key, false)
         if how == 1u64 { lower(p.busy[shard], 1u64); at } else { NOBODY }
     }
     if i != NOBODY { set(p.slots[i].order, order) }

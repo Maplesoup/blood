@@ -56,6 +56,7 @@ layer Room.Once(ill: Vec<std.sync.Atomic<u64>>): Room needs { std.sys.Clock } {
     fn adopt(_id: u64, _xs: [u8]) {}
     fn kill(_id: u64) {}
     fn now() -> u64 { std.sys.Clock.now() }
+    fn wall() -> u64 { std.time.wall_ns().to_u64() }
     fn fault(key: u64) -> bool { if key == 51u64 && read(ill[0u64]) > 0u64 { lower(ill[0u64], 1u64); return true }; false }
 }
 
