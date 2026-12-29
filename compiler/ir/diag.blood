@@ -999,7 +999,7 @@ pub fn service_refusal_message(r: ServiceRefusal) -> str {
         ServiceRefusal.TaskServiceUnbound => "this concurrent construct needs `std.tasks.Tasks`, which the enclosing definition does not hold"
         ServiceRefusal.ScopeBlock { token } => "$token must appear inside a scope { ... } block"
         ServiceRefusal.ProgramRoot { name } => "`$name` is a program root: calling it would reach the platform only a root may hold; ask this function for the capability it needs instead"
-        ServiceRefusal.ExportRoot => "a `@c_fn` or `@export` function can be called from Blood only in its own package, and can't be a `fn(...)` value. One without `needs` can be called only in the body of a test, the program's `main` or a native library root, and in a callback there only if the function that takes it is `@inline`"
+        ServiceRefusal.ExportRoot => "a `@c_fn` or `@export` function can be called from Blood only in its own package, and can be a `fn(...)` value only when another `@export` function there without `needs` stores it. One without `needs` can be called only in the body of a test, the program's `main` or a native library root, and in a callback there only if the function that takes it is `@inline`"
         ServiceRefusal.ConstProvide => "`provide { ... }` wires services at run time, so it cannot appear inside a `const`: move the wiring into `main` or the function that needs the service"
         ServiceRefusal.ImplOpNeeds { trait_name, op, service, cause } => match cause {
             Option.Some { value: inner } => match inner {

@@ -51,6 +51,14 @@ priv fn provide_may_call_same_pkg_export(env: Env) -> bool {
     provide_primary_root(env)
 }
 
+/// Whether `env`, a needs-free `@export` root, may store the function at `path` as a `fn(...)` value: only
+/// another needs-free `@export` root of its own package. Whoever gets the value may run that root, which is what
+/// a library that hands its functions to the program that loaded it means. A callback, a worker and any
+/// function that is no such root itself still may not (`main_callee_guard`).
+pub fn export_root_hands(env: Env, path: blood.SlotPath) -> bool {
+    provide_is_cdylib_root(env) && provide_same_pkg(env, path) && provide_callee_is_export(env, path)
+}
+
 pub fn cstr_text_ok(s: str) -> bool {
     for i in 0..s.len { if s.byte(i) == 0u8 { return false } }
     true

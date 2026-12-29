@@ -651,6 +651,9 @@ pub fn rt_tls_model(mode: RtMode, target: LlvmTarget) -> str {
     if target_is_coff(target) || target_is_wasm(target) { return "thread_local" }
     match mode {
         RtMode.Program | RtMode.HostExport => "thread_local(initialexec)"
+        // Its runtime is the program's own, whose per-thread block exists before any library is opened. Mach-O
+        // goes through [[rt_tls_uses_accessor]].
+        RtMode.Shared if !target_is_darwin(target) => "thread_local(initialexec)"
         RtMode.Library | RtMode.Shared | RtMode.Resident => "thread_local"
     }
 }

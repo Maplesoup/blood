@@ -2571,6 +2571,29 @@ test "scoped closure: refuses calling main, passing main or an @export root as a
     assert std.text.starts_with(pass_unheld, "rej:service_wiring:")
 }
 
+test "an @export root may store its own @export roots as fn values, and nobody else may" {
+    let w = cs_world(
+        "app",
+        "namespace app;\nservice Ping { fn hit() -> u64; }\nstruct Offer { f: fn() -> u64 }\nfn take_u64(f: || -> u64) -> u64 { f() }\nfn keep(o: Offer) -> u64 { let f = o.f; f() }\n@export(\"app_run\") fn run() -> u64 { 1u64 }\n@export(\"app_pinged\") fn pinged() -> u64 needs { Ping } { Ping.hit() }\nfn main() { }\n",
+        "apps/app/handed_roots.blood",
+    )?
+    let pkg = blood.PkgMeta { id: blood.PackageId.of_root("apps/app"), trust: blood.PackageTrust.User, allow_ffi: true, is_root: true, is_external: false, caps: 0u32, test_caps: 0u32, root: "apps/app", entry: "app.main" }
+    let row_pkgs: Vec<blood.PackageId> = [pkg.id.clone() for _ in 0..8]
+    let status = |src: str, name: str| -> str { cs_status_pkg(w, src, "apps/app/h.blood", name, pkg.clone(), row_pkgs.clone()) }
+
+    assert status("namespace app; @export(\"app_open\") fn open() -> u64 { app.keep(app.Offer { f: app.run }) }", "app.open") == "ok"
+    // A plain function is no root, so it has nothing to hand on.
+    let plain = status("namespace app; fn plain() -> u64 { app.keep(app.Offer { f: app.run }) }", "app.plain")
+    assert std.text.starts_with(plain, "rej:service_wiring:")
+    // A callback stays barred, and so does storing inside one.
+    let callback = status("namespace app; @export(\"app_open\") fn open() -> u64 { app.take_u64(app.run) }", "app.open")
+    assert std.text.starts_with(callback, "rej:service_wiring:")
+    let within = status("namespace app; @export(\"app_open\") fn open() -> u64 { app.take_u64(|| -> u64 { app.keep(app.Offer { f: app.run }) }) }", "app.open")
+    assert std.text.starts_with(within, "rej:service_wiring:")
+    let entry = status("namespace app; @export(\"app_open\") fn open() -> u64 { app.keep(app.Offer { f: app.main }) }", "app.open")
+    assert std.text.starts_with(entry, "rej:")
+}
+
 test "scoped closure: refuses std.mem.Arena when used, allows unused Arena in needs and fresh inner Arena" {
     let w = cs_world(
         "std.mem",

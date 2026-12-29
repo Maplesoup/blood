@@ -408,7 +408,9 @@ pub fn call_named_fn_stored(env: Env, mut s: State, r: Request, f: Target, fn_ty
         fail reject(at, blood.Code.InvalidConstExpression, [])
     }
     let blood.TyNode.Fn { params, ret } = pat_node(s.b.g.types, fn_ty, at)? else { fail gap(at, blood.Feature.Closure) }
-    let (own, own_ret, _, needs) = named_fn_validate(env, f, at, true, false, false, false)?
+    // A library root may store its own roots: that is how it hands its functions to the program that loads it.
+    let handed = !r.in_plain_fn && !body_no_authority(s) && export_root_hands(env, f.path)
+    let (own, own_ret, _, needs) = named_fn_validate(env, f, at, !handed, false, false, false)?
     if own.len() != params.len() { fail reject(at, blood.Code.ArgumentArityMismatch, [blood.DiagArg.Num { n: params.len() }, blood.DiagArg.Num { n: own.len() }]) }
     let first = s.b.g.locals.rows.len()
     let locals: Vec<u32> = Vec.with_capacity(own.len())

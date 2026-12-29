@@ -40,17 +40,19 @@ test "runtime TLS globals use initial-exec for program and host-export images on
             assert found
         }
         for mode in [RtMode.Library, RtMode.Shared, RtMode.Resident] {
-            assert rt_tls_model(mode, target) == "thread_local"
+            let tls = rt_tls_model(mode, target)
+            // A library on its host's runtime reads the program's own block, except through accessors on Mach-O.
+            assert tls == if mode is .Shared && !target_is_darwin(target) { "thread_local(initialexec)" } else { "thread_local" }
             let vis = rt_visibility(mode)
             let binding = if target_profile(target).obj_format is .Elf && !(mode is .Shared) { "dso_local " } else { vis.clone() }
             let def_line = tls_cone_def(mode, target, vis.clone(), "@__blood_arena_base", "null")?
-            assert def_line == "@__blood_arena_base = ${vis}thread_local global ptr null, align 8"
+            assert def_line == "@__blood_arena_base = ${vis}${tls} global ptr null, align 8"
             let decl_line = rt_global_decl_for(mode, target, "@__blood_arena_base", "ptr", RtStorage.Tls, 8)
-            assert decl_line == "@__blood_arena_base = external ${binding}thread_local global ptr, align 8"
+            assert decl_line == "@__blood_arena_base = external ${binding}${tls} global ptr, align 8"
             let export_def = tls_cone_def(mode, target, vis.clone(), "@__blood_export_jmp", "null")?
-            assert export_def == "@__blood_export_jmp = ${vis}thread_local global ptr null, align 8"
+            assert export_def == "@__blood_export_jmp = ${vis}${tls} global ptr null, align 8"
             let export_decl = tls_cone_export_decl(mode, target, "@__blood_export_jmp")?
-            assert export_decl == "@__blood_export_jmp = external ${binding}thread_local global ptr, align 8"
+            assert export_decl == "@__blood_export_jmp = external ${binding}${tls} global ptr, align 8"
             let rows = runtime_decls_for_target(mode, target)
             let found_decl = false
             let found_export = false

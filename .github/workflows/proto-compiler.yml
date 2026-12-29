@@ -45,3 +45,12 @@ jobs:
           name: blood-proto
           path: ${{ runner.temp }}/blood-dev-build
           retention-days: 5
+      - name: Tests of what this branch changes in the compiler
+        env:
+          BLOOD_JOBS: 3
+        run: |
+          B="$RUNNER_TEMP/blood-dev-build"; fail=0
+          for t in compiler/check/cap_sandbox_tests.blood compiler/check/provide_tests.blood compiler/llvm/llvm_p0_tls_cone_tests.blood compiler/llvm/llvm_wasm_rt_tests.blood; do
+            echo "== $t"; "$B" test "$t" 2>&1 | tail -40 | cut -c1-600 || true; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+          done
+          exit $fail
