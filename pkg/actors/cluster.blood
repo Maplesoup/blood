@@ -11,7 +11,7 @@ namespace actors
 
 /// What is known of a node. A later life (`epoch`) beats an earlier one, then a later `inc`, by which a
 /// node answers a false report of its death, then the worse health.
-@derive(Copy, bind.Pack) pub struct Rumour { node: u64, epoch: u64, inc: u64, health: Health, port: u64 }
+@derive(Copy, bind.Pack) pub struct Rumour { node: u64, epoch: u64, inc: u64, health: Health, port: u64, away: bool = false, release: u64 = 0u64 }
 
 @derive(bind.Pack) pub enum Body {
     Ping { seq: u64 },
@@ -117,6 +117,17 @@ priv fn dice(mut c: Cluster, n: u64) -> u64 {
     (c.rng >> 11u64) % n
 }
 
+/// Tells everybody again how this node is.
+priv fn announce(mut c: Cluster) { c.me.inc += 1u64; for k in 0u64..c.members.len() { c.members[k].told = 0u64 } }
+/// Says whether this node wants actors. One that is `away` owns nothing and still answers.
+pub fn cluster_away(mut c: Cluster, away: bool) { if c.me.away != away { c.me.away = away; announce(mut c) } }
+/// Says that this node goes for good, so that nobody waits to hear from it.
+pub fn cluster_bye(mut c: Cluster) { c.me.away = true; c.me.health = .Dead; announce(mut c) }
+/// The oldest release of the program among the live nodes, this one included.
+pub fn oldest_release(c: Cluster) -> u64 { let n = c.me.release; for m in c.members { if m.is.health != .Dead { n = std.num.min(n, m.is.release) } }; n }
+/// The release that runs on `node`.
+pub fn release_at(c: Cluster, node: u64) -> u64 { if index_of(c, node) is .Some(i) { c.members[i].is.release } else { c.me.release } }
+
 pub fn index_of(c: Cluster, node: u64) -> Option<u64> {
     for i in 0u64..c.members.len() { if c.members[i].is.node == node { return .Some(i) } }
     .None
@@ -164,6 +175,7 @@ pub fn hear(mut c: Cluster, now: u64, r: Rumour) {
     if !newer(r, was) { return }
     if r.epoch != was.epoch { tell_all_again(mut c); c.members[i].greeted = 0u64 }
     c.members[i].is = r
+    if r.away != was.away && r.health != .Dead { c.events.push(.Up { node: r.node, epoch: r.epoch }) }
     c.members[i].told = 0u64
     if r.health != was.health || r.epoch != was.epoch { c.members[i].since = now }
     if r.epoch != was.epoch || (r.health == .Dead && was.health != .Dead) {

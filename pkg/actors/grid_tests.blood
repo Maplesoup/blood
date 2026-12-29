@@ -302,3 +302,32 @@ fn stir(mut w: GridWorld, sky: Sky, crash: bool) {
     for i in 0u64..N { w.side[i] = 0u64; if !w.up[i] { boot(mut w, i) } }
     run_for(mut w, 40_000u64, Sky { lose: 5u64, slow: 10u64 }, false)
 }
+
+test "a node that leaves gives everything away, loses nothing, and may be gone for good" (seed: u64) {
+    let w = grid_world(seed, 3u64, 0u64)
+    let sky = Sky { lose: 30u64, slow: 20u64 }
+    run_for(mut w, 4000u64, sky, true)
+    grid_away(mut w.nodes[1], true)
+    run_for(mut w, 3000u64, sky, true)
+    run_for(mut w, 4000u64, sky, false)
+    for s in 0u64..SHARDS { assert w.nodes[1].shards[s].hold == .None && w.nodes[1].shards[s].queue.len() == 0u64 }
+    assert misplaced(w) == "" && broken(w) == 0u64
+    cluster_bye(mut w.nodes[1].net)
+    run_for(mut w, 500u64, sky, false)
+    w.up[1u64] = false
+    // Nobody waits to hear from it: a claim made now is settled at once.
+    grid_away(mut w.nodes[2], true)
+    run_for(mut w, 900u64, sky, false)
+    for s in 0u64..SHARDS { assert w.nodes[0].shards[s].hold == .Held }
+    run_for(mut w, 4000u64, sky, false)
+    let missed = 0u64
+    for t in w.times { if t != 1u64 { missed += 1u64 } }
+    assert sum_lost(w) == 0u64 && sum_clashes(w) == 0u64 && w.ghosts == 0u64 && missed == 0u64
+    for key in 0u64..KEYS { assert count_at(w, key) == (w.per_key.get(key) ?? 0u64) }
+}
+
+test "three nodes that start at once never hold one group twice" (seed: u64) {
+    let w = grid_world(seed, 3u64, 0u64)
+    run_for(mut w, 4000u64, Sky { lose: 30u64, slow: 20u64 }, true)
+    assert sum_clashes(w) == 0u64
+}

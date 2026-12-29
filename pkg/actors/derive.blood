@@ -29,7 +29,7 @@ pub trait Jobs {}
 @deriver(
     actors.derive_kinds,
     outputs: ["impl bind.Pack for {T}", "impl actors.Protocol for {T}"],
-    uses: [Protocol, bind.Pack, std.Option, Id, kind_in, next_kind, no_family, swap_state, not_a_message, not_here, pack_tag, unpack_tag, nobody, no_buffer, text_buffer, blob_buffer, unnamed],
+    uses: [Protocol, bind.Pack, std.Option, Id, kind_in, next_kind, no_family, swap_state, two_texts, not_a_message, not_here, pack_tag, unpack_tag, nobody, no_buffer, text_buffer, blob_buffer, unnamed],
 )
 pub trait Kinds {}
 
@@ -370,10 +370,9 @@ priv fn pack_impl(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.Item 
     back.push(numbered_arm(mut b, 0u64, st_v))
     let none_v = variant(mut b, u.msg, "none__", [])
     back.push(numbered_arm(mut b, 1u64, none_v))
-    let tag = 1u64
     for o in ops {
         if !is_message(o) { continue }
-        tag += 1u64
+        let tag = say_number(o.name)
         let n = number(mut b, tag)
         let stmts: Vec<std.meta.Expr> = [run_fn(mut b, u.s, "actors.pack_tag", [], [rd(n), io(o1)])?]
         let inits: Vec<std.meta.FieldInit> = []
@@ -525,6 +524,8 @@ priv fn protocol_impl(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.I
         reads.push(numbered_arm(mut b, tag, m))
     }
     fns.push(std.meta.ImplFn { name: "told_as", overflow: .Default, body: tales(mut b, u, ops)? })
+    let record = std.meta.push_expr(mut b, .Str { value: kind_words(u, ops)? })
+    fns.push(std.meta.ImplFn { name: "record", overflow: .Default, body: record })
     let own_name = std.meta.push_expr(mut b, .Str { value: u.name.clone() })
     fns.push(std.meta.ImplFn { name: "called", overflow: .Default, body: own_name })
     let none_b = std.meta.push_expr(mut b, .EnumInit { ty: opt, type_args: [bytes], variant: "None", fields: [] })
@@ -973,6 +974,9 @@ priv fn write_kinds(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let kind4 = run_fn(mut b, s, "actors.next_kind", [], [rd(p0)])?
     fns.push(std.meta.ImplFn { name: "read", overflow: .Default, body: choose(mut b, kind4, move reads) })
     fns.push(std.meta.ImplFn { name: "told_as", overflow: .Default, body: choose(mut b, p0, move told) })
+    let record = std.meta.push_expr(mut b, .Str { value: "" })
+    for v in sorts { let one = member(mut b, proto, "record", [v.ty], []); record = run_fn(mut b, s, "actors.two_texts", [], [rd(record), rd(one)])? }
+    fns.push(std.meta.ImplFn { name: "record", overflow: .Default, body: record })
     let what = run_fn(mut b, s, "actors.unnamed", [], [])?
     names.push(anything(mut b, what))
     fns.push(std.meta.ImplFn { name: "called", overflow: .Default, body: choose(mut b, p0, move names) })

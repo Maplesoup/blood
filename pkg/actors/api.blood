@@ -274,6 +274,8 @@ pub trait Protocol {
     /// For people: what `m` says, as `pay(5)`, and what the kind of an actor is called.
     fn told_as(m: Self) -> str;
     fn called(kind: u64) -> str;
+    /// What it is made of, for whoever carries it from one release to the next: see `record.blood`.
+    fn record() -> str;
 }
 
 /// Adds what is in `from` to `to`.

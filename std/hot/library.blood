@@ -146,3 +146,8 @@ priv struct EntryFn { f: fn(u64) }
 @repr(C) @interior_mut priv struct EntryWords { code: u64, with: u64 }
 @inline priv fn entry_words_addr(h: EntryWords) -> u64 = @intrinsic("atomic_addr");
 priv fn call_entry(e: EntryFn, at: u64) { let f = e.f; f(at) }
+
+/// Has this copy of Blood's runtime give freed memory back to the system at once, whatever the environment says: see
+/// `BLOOD_RT_NOCACHE`. For whoever replaces `malloc` and must see every block go. Answers whether it holds now: it
+/// cannot once Blood has started threads of its own.
+pub fn std.hot.give_back_freed() -> bool { std.rt.give_back_freed() }

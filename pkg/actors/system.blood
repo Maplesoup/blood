@@ -1,0 +1,133 @@
+/// A whole system of actors as a library that `actors run` loads: see `apps/actors`.
+///
+///     @export("blood_library") pub fn blood_library(at: std.ffi.MutPtr<u64>) {
+///         provide { actors.Room.Regions, actors.RegionSys, history.Past, std.sys.Net.Live, .. } {
+///             std.hot.enter(at, "blood-library 1:actors 1;") { seat => actors.system<All>(seat, 100_000, actors.Limits {}) { p => .. } }
+///         }
+///     }
+///
+/// The two sides share a `std.hot.Board`. Its numbers, by place:
+namespace actors
+
+/// What such a library is marked for. A change to the places below needs another number.
+pub const SYSTEM_CONTRACT: str = "actors 1"
+
+// ---- What the program writes ----
+/// 0 to run, [[ORDER_LEAVE]] to hand over and end, [[ORDER_TELL]] to say what it is made of and end.
+pub const AT_ORDER: u64 = 0u64
+pub const ORDER_LEAVE: u64 = 1u64
+pub const ORDER_TELL: u64 = 2u64
+pub const AT_NODE: u64 = 1u64
+pub const AT_EPOCH: u64 = 2u64
+pub const AT_ADDR: u64 = 3u64
+pub const AT_SEED: u64 = 4u64
+pub const AT_SEED_ADDR: u64 = 5u64
+pub const AT_QUORUM: u64 = 6u64
+
+// ---- What the system writes ----
+/// 0 not begun, 1 at work, 2 leaving, 3 ended, 4 its port was taken.
+pub const AT_STATE: u64 = 8u64
+pub const AT_RELEASE: u64 = 9u64
+pub const AT_GROUPS: u64 = 10u64
+pub const AT_ACTORS: u64 = 11u64
+pub const AT_CRASHES: u64 = 12u64
+/// Actors that crashed too often and stay down.
+pub const AT_DOWN: u64 = 13u64
+/// Messages and actors that could not be delivered or read.
+pub const AT_LOST: u64 = 14u64
+/// Questions and timers that are still open.
+pub const AT_OPEN: u64 = 15u64
+pub const AT_HANDLED: u64 = 16u64
+
+// ---- A text, a piece at a time ----
+priv const AT_PIECE: u64 = 20u64
+priv const AT_TAKEN: u64 = 21u64
+priv const AT_SIZE: u64 = 22u64
+priv const AT_TEXT: u64 = 23u64
+priv const PIECE: u64 = 320u64
+
+priv fn a_moment() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.nanos(50_000)) }
+
+/// Hands `text` to the program, which takes it with [[text_from]].
+priv fn text_to(b: std.hot.Board, text: str) needs { std.sys.Clock } {
+    let bytes = std.bytes.of_str(text)
+    let at = 0u64
+    let piece = 0u64
+    while true {
+        let n = std.num.min(PIECE, bytes.len() - at)
+        for w in 0u64..(n + 7u64) / 8u64 { let v = 0u64; for k in 0u64..8u64 { if w * 8u64 + k < n { v |= bytes[at + w * 8u64 + k].to_u64() << (k * 8u64) } }; b.set(AT_TEXT + w, v) }
+        b.set(AT_SIZE, n)
+        piece += 1u64
+        b.set(AT_PIECE, piece)
+        while b.get(AT_TAKEN) != piece { a_moment() }
+        // An empty piece ends it.
+        if n == 0u64 { return }
+        at += n
+    }
+}
+
+/// The text that a system told to [[ORDER_TELL]] gives. `ended` says that it runs no more.
+pub fn text_from(b: std.hot.Board, ended: || -> bool) -> Option<str> needs { std.sys.Clock } {
+    let bytes: Vec<u8> = []
+    let piece = 1u64
+    while true {
+        while b.get(AT_PIECE) != piece { if ended() && b.get(AT_PIECE) != piece { return .None }; a_moment() }
+        let n = std.num.min(b.get(AT_SIZE), PIECE)
+        for i in 0u64..n { bytes.push(((b.get(AT_TEXT + i / 8u64) >> (i % 8u64 * 8u64)) & 0xFFu64).to_u8()) }
+        b.set(AT_TAKEN, piece)
+        if n == 0u64 { return .Some(bytes.to_str() ?? "") }
+        piece += 1u64
+    }
+    .None
+}
+
+/// Runs the actors of `M` as `b` says, with room for `room` of them, until told to leave and everything has moved. `beside`
+/// runs next to them, for jobs or a web server, and must return once the pool has been halted, as `job_run` does.
+pub fn system<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(b: std.hot.Board, room: u64, limits: Limits, beside: |Pool<M>| -> () from {}) needs { Room, Watch, Past, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    b.set(AT_RELEASE, Past.release())
+    if b.get(AT_ORDER) == ORDER_TELL {
+        let text = "release ${Past.release()}\n"
+        for (kind, back) in Past.steps() { text.push(if back { "step $kind\n" } else { "step $kind for good\n" }) }
+        text.push(Protocol.record<M>())
+        text_to(b, text)
+        return
+    }
+    Room.table(room)
+    let p: Pool<M> = pool_new<M>(room, 0u64, limits)
+    let w = wire_new(NodeSpec { node: b.get(AT_NODE), epoch: b.get(AT_EPOCH), addr: b.get(AT_ADDR), seed_node: b.get(AT_SEED), seed_addr: b.get(AT_SEED_ADDR), quorum: b.get(AT_QUORUM) }, Room.now())
+    let up = try {
+        let addr = b.get(AT_ADDR)
+        let udp = std.sys.Net.socket(.V4, .Datagram)?
+        defer std.sys.Net.close_quiet(move udp)
+        std.sys.Net.bind(udp, sock(addr))?
+        let tcp = std.sys.Net.listen(sock(addr), std.sys.ListenOptions { backlog: 64 })?
+        defer std.sys.Net.close_quiet(move tcp)
+        b.set(AT_STATE, 1u64)
+        scope {
+            let s = fork { let _ = try serve(p, w, udp, tcp) }
+            let j = fork { beside(p) }
+            let still = 0u64
+            while still < 100u64 {
+                std.sys.Clock.sleep(std.time.millis(1))
+                let (fallen, halted) = pool_down(p)
+                let (lost, _) = wire_lost(w)
+                b.set(AT_GROUPS, wire_holds(w)); b.set(AT_ACTORS, pool_actors(p)); b.set(AT_CRASHES, pool_crashes(p)); b.set(AT_DOWN, fallen + halted)
+                b.set(AT_LOST, pool_dead(p) + lost); b.set(AT_OPEN, pool_pending(p)); b.set(AT_HANDLED, pool_handled(p))
+                if b.get(AT_ORDER) != ORDER_LEAVE { still = 0u64; continue }
+                if b.get(AT_STATE) == 1u64 { b.set(AT_STATE, 2u64); wire_away(w, true) }
+                // Over a while, as an answer on its way is in none of these.
+                still = if wire_empty(w) && pool_pending(p) == 0u64 && pool_quiet(p) { still + 1u64 } else { 0u64 }
+            }
+            wire_bye(w)
+            std.sys.Clock.sleep(std.time.millis(200))
+            wire_stop(p, w)
+            std.tasks.Task.join_ok(move j)
+            std.tasks.Task.join_ok(move s)
+        }
+        b.set(AT_STATE, 3u64)
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !up { b.set(AT_STATE, 4u64) }
+    pool_drop(move p)
+    wire_drop(move w)
+}

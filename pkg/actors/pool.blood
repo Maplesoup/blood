@@ -85,6 +85,7 @@ pub shareable extern service RegionSys {
 pub layer Room.Regions: Room needs { RegionSys } {
     fn table(n: u64) {
         // A block that Blood keeps to use again would belong to two actors in turn.
+        let _ = std.hot.give_back_freed()
         let before = RegionSys.frees()
         for i in 0u64..4u64 { let v: Vec<u64> = Vec.with_capacity<u64>(5u64); v.push(i); RegionSys.detach([v.len().to_u8()]) }
         RegionSys.sure(before + 4u64)
@@ -382,6 +383,10 @@ pub fn pool_quiet<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
     std.sync.fence(std.sync.Ordering.SeqCst)
     pool_handled(p) == before
 }
+
+/// Handlers that crashed here so far, and messages and actors that could not be delivered or kept.
+pub fn pool_crashes<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> u64 { read(p.crashes) }
+pub fn pool_dead<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> u64 { read(p.dead) }
 
 /// Actors living here.
 pub fn pool_actors<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> u64 { let n = 0u64; for s in 0u64..SHARDS { n += p.doors[s].with { mut d => d.map.len() } }; n }
