@@ -3326,9 +3326,9 @@ test "Darwin callback and ObjC block helpers save and restore TLS_CONT_STATE aro
         trampoline_for(mut rowsc, mh, mut memoc, mut trapsc, linux, flags, 16, cb_h, RtMode.HostExport, false)?
         let irc = ""
         push_rows_text(mut irc, rowsc)
-        assert ltf_pos(irc, "@__blood_trap_assertion_failed") < ltf_pos(irc, "store ptr %cb_uw_in, ptr %cb_uw_hp, align 8\n")
+        assert ltf_pos(irc, "@__blood_trap_assertion_failed") < ltf_pos(irc, "store ptr %cb_jp_back_ret, ptr %cb_jp_tp_ret, align 8\n")
         let c_cbr = ltf_pos(irc, "%cbr_tp = ")
-        assert ltf_pos(irc, "store ptr %cb_uw_in, ptr %cb_uw_hp, align 8\n") < c_cbr && c_cbr < irc.len()
+        assert ltf_pos(irc, "store ptr %cb_jp_back_ret, ptr %cb_jp_tp_ret, align 8\n") < c_cbr && c_cbr < irc.len()
     }
     if std.os.linux() { provide { std.os.Libc } {
         let cc = ir_judge_cc()
