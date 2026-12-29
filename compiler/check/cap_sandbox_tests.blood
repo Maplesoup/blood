@@ -2571,27 +2571,25 @@ test "scoped closure: refuses calling main, passing main or an @export root as a
     assert std.text.starts_with(pass_unheld, "rej:service_wiring:")
 }
 
-test "an @export root may store its own @export roots as fn values, and nobody else may" {
+test "a library root hands over functions with the services around it, unless a layer keeps state, and nobody else does" {
     let w = cs_world(
         "app",
-        "namespace app;\nfn take_u64(f: || -> u64) -> u64 { f() }\nfn keep(f: fn() -> u64) -> u64 { f() }\nstruct Offer { f: fn() -> u64 }\n@export(\"app_run\") fn run() -> u64 { 1u64 }\nfn main() { }\n",
-        "apps/app/handed_roots.blood",
+        "namespace app;\nservice Ping { fn hit() -> u64; }\nlayer Pong: Ping { fn hit() -> u64 { 7u64 } }\nlayer Count: Ping { let n: u64 = 1u64; fn hit() -> u64 { n } }\nfn pinged(a: u64) -> u64 needs { Ping } { Ping.hit() + a }\nfn keep(f: fn(u64) -> u64) -> u64 { f(1u64) }\nstruct Offer { f: fn(u64) -> u64 }\n@export(\"app_run\") fn run(a: u64) -> u64 { a }\nfn main() { }\n",
+        "apps/app/handed.blood",
     )?
     let pkg = blood.PkgMeta { id: blood.PackageId.of_root("apps/app"), trust: blood.PackageTrust.User, allow_ffi: true, is_root: true, is_external: false, caps: 0u32, test_caps: 0u32, root: "apps/app", entry: "app.main" }
-    let row_pkgs: Vec<blood.PackageId> = [pkg.id.clone() for _ in 0..8]
+    let row_pkgs: Vec<blood.PackageId> = [pkg.id.clone() for _ in 0..9]
+    let head = "namespace app; @export(\"app_open\") fn open() -> u64 {"
 
-    assert cs_status_pkg(w, "namespace app; @export(\"app_open\") fn open() -> u64 { app.keep(app.run) }", "apps/app/h.blood", "app.open", pkg, row_pkgs) == "ok"
-    assert cs_status_pkg(w, "namespace app; @export(\"app_open\") fn open() -> u64 { let o = app.Offer { f: app.run }; let f = o.f; f() }", "apps/app/h.blood", "app.open", pkg, row_pkgs) == "ok"
-    // A plain function is no root, so it has nothing to hand on.
-    let plain = cs_status_pkg(w, "namespace app; fn plain() -> u64 { app.keep(app.run) }", "apps/app/h.blood", "app.plain", pkg, row_pkgs)
-    assert std.text.starts_with(plain, "rej:service_wiring:")
-    // A callback stays barred, and so does storing inside one.
-    let callback = cs_status_pkg(w, "namespace app; @export(\"app_open\") fn open() -> u64 { app.take_u64(app.run) }", "apps/app/h.blood", "app.open", pkg, row_pkgs)
-    assert std.text.starts_with(callback, "rej:service_wiring:")
-    let within = cs_status_pkg(w, "namespace app; @export(\"app_open\") fn open() -> u64 { app.take_u64(|| -> u64 { app.keep(app.run) }) }", "apps/app/h.blood", "app.open", pkg, row_pkgs)
-    assert std.text.starts_with(within, "rej:service_wiring:")
-    let entry = cs_status_pkg(w, "namespace app; @export(\"app_open\") fn open() -> u64 { app.keep(app.main) }", "apps/app/h.blood", "app.open", pkg, row_pkgs)
-    assert std.text.starts_with(entry, "rej:")
+    assert cs_status_pkg(w, "$head provide { app.Pong } { app.keep(app.pinged) } }", "apps/app/h.blood", "app.open", pkg, row_pkgs) == "ok"
+    assert cs_status_pkg(w, "$head provide { app.Pong } { let o = app.Offer { f: app.pinged }; let f = o.f; f(2u64) } }", "apps/app/h.blood", "app.open", pkg, row_pkgs) == "ok"
+    // Nothing provides it, it keeps state, or it is a root itself.
+    assert std.text.starts_with(cs_status_pkg(w, "$head app.keep(app.pinged) }", "apps/app/h.blood", "app.open", pkg, row_pkgs), "rej:")
+    assert std.text.starts_with(cs_status_pkg(w, "$head provide { app.Count } { app.keep(app.pinged) } }", "apps/app/h.blood", "app.open", pkg, row_pkgs), "rej:")
+    assert std.text.starts_with(cs_status_pkg(w, "$head app.keep(app.run) }", "apps/app/h.blood", "app.open", pkg, row_pkgs), "rej:service_wiring:")
+    // A function that is no library root, even with the service in hand.
+    assert std.text.starts_with(cs_status_pkg(w, "namespace app; fn plain() -> u64 needs { app.Ping } { app.keep(app.pinged) }", "apps/app/h.blood", "app.plain", pkg, row_pkgs), "rej:")
+    assert std.text.starts_with(cs_status_pkg(w, "namespace app; fn main() { let _ = provide { app.Pong } { app.keep(app.pinged) }; }", "apps/app/h.blood", "app.main", pkg, row_pkgs), "rej:")
 }
 
 test "scoped closure: refuses std.mem.Arena when used, allows unused Arena in needs and fresh inner Arena" {

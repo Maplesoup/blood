@@ -51,13 +51,11 @@ priv fn provide_may_call_same_pkg_export(env: Env) -> bool {
     provide_primary_root(env)
 }
 
-/// Whether `env`, a needs-free `@export` root, may store the function at `path` as a `fn(...)` value, or pass it to a parameter of that type: only
-/// another needs-free `@export` root of its own package. Whoever gets the value may run that root, which is what
-/// a library that hands its functions to the program that loaded it means. A callback, a worker and any
-/// function that is no such root itself still may not (`main_callee_guard`).
-pub fn export_root_hands(env: Env, path: blood.SlotPath) -> bool {
-    provide_is_cdylib_root(env) && provide_same_pkg(env, path) && provide_callee_is_export(env, path)
-}
+/// Whether a function that `needs` services may be stored as a `fn(...)` value here, together with what is
+/// provided around it: in a library's own root, which so hands its functions to the program that loaded it, and in
+/// a test of one. Only the providers go along, which the compiler knows, and nothing of the frame: a layer that
+/// keeps state would be a capture, which no `fn(...)` value has.
+pub fn root_hands_services(env: Env) -> bool { provide_is_cdylib_root(env) || env.subject_kind is SubjectKind.Test }
 
 pub fn cstr_text_ok(s: str) -> bool {
     for i in 0..s.len { if s.byte(i) == 0u8 { return false } }

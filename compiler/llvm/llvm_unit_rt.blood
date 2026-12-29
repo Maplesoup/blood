@@ -436,6 +436,7 @@ priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGa
         push_cstr_global(mut out, "@.exp_trap_bounds_fmt", "trap: %s in %.*s (expr %d): index %llu out of bounds for len %llu")
         push_cstr_global(mut out, "@.exp_trap_bounds_loc_fmt", "trap: %s in %.*s at %s: index %llu out of bounds for len %llu")
     }
+    if rt.stamp != "" { out.push("${rt.stamp} = constant i8 1, align 1\n") }
     push_blame_runtime_for(mut out, link, target)
     push_check_text_writer(mut out, link)
     push_step_global(mut out, mode, target, link)

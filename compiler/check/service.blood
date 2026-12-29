@@ -568,7 +568,8 @@ priv fn service_is_foreign(env: Env, service: blood.SlotPath) -> bool {
 /// wired at that call.
 priv fn service_forwardable(env: Env, s: State, service: blood.SlotPath, at: blood.Site) -> bool fails { blood.Unsupported } {
     let ambient = if s.cur.to_u64() < s.bodies.len() { s.bodies[s.cur.to_u64()].ambient } else { BodyAmbient.Inherit }
-    if ambient is BodyAmbient.Scoped {
+    // A handed function outlives the region too.
+    if ambient is (BodyAmbient.Scoped | BodyAmbient.PlainFn) {
         let is_arena = provide_is_arena_sig(nominal_sig_view(env, service, at)?)
         return !is_arena
     }

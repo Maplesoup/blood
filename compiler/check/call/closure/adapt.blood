@@ -190,10 +190,10 @@ pub fn call_named_fn_arg(env: Env, mut s: State, r: Request, t: Target, mut inf:
     let parallel = !plain && !isolated && !is_inline && !snapshot && call_closure_is_parallel_callee(env, t)
     let want_fwd = call_formal_wants_adapter(t, formal, plain)
     let allow_fwd_fails = want_fwd && !parallel && !snapshot && !isolated
-    // A library root hands its own roots to a `fn(...)` parameter as it stores them (`call_named_fn_stored`).
-    let handed = plain && !in_plain_fn && !body_no_authority(s) && export_root_hands(env, f.path)
-    let no_authority = !handed && (plain || in_plain_fn || body_no_authority(s) || isolated || parallel || (!is_inline && !snapshot))
-    let (own, own_ret, row, needs) = named_fn_validate(env, f, at, no_authority, allow_fwd_fails, !plain, is_tasks)?
+    let no_authority = plain || in_plain_fn || body_no_authority(s) || isolated || parallel || (!is_inline && !snapshot)
+    // A library root hands a function to a `fn(...)` parameter as it stores one (`call_named_fn_stored`).
+    let handed = plain && !in_plain_fn && !body_is_nested(s) && root_hands_services(env)
+    let (own, own_ret, row, needs) = named_fn_validate(env, f, at, no_authority, allow_fwd_fails, !plain || handed, is_tasks)?
     let written = call_named_fn_written(env, e)
     let generics = f.sig.generics.len()
     if written.len() != 0 && written.len() != generics {
@@ -227,7 +227,7 @@ pub fn call_named_fn_arg(env: Env, mut s: State, r: Request, t: Target, mut inf:
         let infer_reach = named_fn_reach(r, needs, ambient, in_plain_fn, concrete.len() != 0)
         return call_named_fn_infer(env, mut s, r, t, mut inf, formal, params, ret, f, own, own_ret, adapter, rebased_row, concrete, infer_reach)?
     }
-    let reach = named_fn_reach(r, needs, ambient, in_plain_fn, rebased_row.len() != 0)
+    let reach = if handed && needs.len() != 0 { handed_reach(r, needs) } else { named_fn_reach(r, needs, ambient, in_plain_fn, rebased_row.len() != 0) }
     // `id<u64>` written on the argument instantiates the callee here, so the lifted body calls
     // that one instance and the closure it becomes is monomorphic.
     let sub = if generics == 0 { args_subst([]) } else {
@@ -344,6 +344,15 @@ priv fn named_fn_reach(r: Request, needs: Vec<blood.SlotPath>, ambient: BodyAmbi
     NamedFnReach { needs: needs.clone(), ambient, req, snapshot: ambient is BodyAmbient.Inherit }
 }
 
+/// The reach of a function that a library root hands over ([[root_hands_services]]): a plain `fn` body, so that it
+/// captures nothing and has none of the root's own `needs`, with the providers around it. One that keeps state is
+/// read through the frame (`@ls:$index:$field`), which is a capture, refused as any other.
+priv fn handed_reach(r: Request, needs: Vec<blood.SlotPath>) -> NamedFnReach {
+    let ctx = Context { mode: FailureMode.Plain, elab: Mode.Synth }
+    let req = Request { expr: r.expr, scope: r.scope.clone(), ctx, provided: r.provided.clone(), in_region: false, in_plain_fn: true, cap_clamp: r.cap_clamp, lazy_unconfirmed: r.lazy_unconfirmed.clone() }
+    NamedFnReach { needs: needs.clone(), ambient: BodyAmbient.PlainFn, req }
+}
+
 /// Open a named `fn` adapter's lifted body under `reach`.
 priv fn named_fn_open(mut s: State, reach: NamedFnReach, result: blood.TyId, first: u64, locals: Vec<u32>, callable: blood.TyId, adapter: blood.cfg.CallbackAdapter) -> u32 fails { blood.Unsupported } {
     let id = v_open_body(mut s, result, first, locals, callable, BodyKind.Lifted, reach.ambient, reach.req.expr)?
@@ -410,9 +419,8 @@ pub fn call_named_fn_stored(env: Env, mut s: State, r: Request, f: Target, fn_ty
         fail reject(at, blood.Code.InvalidConstExpression, [])
     }
     let blood.TyNode.Fn { params, ret } = pat_node(s.b.g.types, fn_ty, at)? else { fail gap(at, blood.Feature.Closure) }
-    // A library root may store its own roots: that is how it hands its functions to the program that loads it.
-    let handed = !r.in_plain_fn && !body_no_authority(s) && export_root_hands(env, f.path)
-    let (own, own_ret, _, needs) = named_fn_validate(env, f, at, !handed, false, false, false)?
+    let handed = !r.in_plain_fn && !body_is_nested(s) && root_hands_services(env)
+    let (own, own_ret, _, needs) = named_fn_validate(env, f, at, true, false, handed, false)?
     if own.len() != params.len() { fail reject(at, blood.Code.ArgumentArityMismatch, [blood.DiagArg.Num { n: params.len() }, blood.DiagArg.Num { n: own.len() }]) }
     let first = s.b.g.locals.rows.len()
     let locals: Vec<u32> = Vec.with_capacity(own.len())
@@ -430,7 +438,7 @@ pub fn call_named_fn_stored(env: Env, mut s: State, r: Request, f: Target, fn_ty
     let result = import_ty(env, mut s, f.sig.types, f.path, own_ret, at)?
     elab_unify_cty(env, mut s, ret, result, Rel.Exact, ExpectOrigin.CallbackResult { site: at }, blood.Code.TypeMismatch)?
     let callable = ty(mut s, blood.TyNode.Fn { params: signature.clone(), ret: result }, at)?
-    let reach = named_fn_reach(r, needs, BodyAmbient.PlainFn, true, false)
+    let reach = if needs.len() != 0 { handed_reach(r, needs) } else { named_fn_reach(r, needs, BodyAmbient.PlainFn, true, false) }
     call_named_fn_wrap(
         env, mut s, f, first, locals, signature, own_ret, result, callable, .None, args_subst([]), reach,
     )?
