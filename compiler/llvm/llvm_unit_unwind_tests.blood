@@ -53,7 +53,7 @@ test "wide_mul_op_preserves_mem rejects UnwindBegin and UnwindEnd" {
 test "UnwindBegin/UnwindEnd emit straight-line TLS_MASK_DEPTH updates with inbounds GEP and pass clang across targets" {
     let (_, shared_b) = uw_emit(uw_begin_wire("x86_64-unknown-linux-gnu"), RtMode.Shared)?
     let (_, shared_e) = uw_emit(uw_end_wire("x86_64-unknown-linux-gnu"), RtMode.Shared)?
-    assert shared_b.contains("@__blood_rt_tls = external thread_local global [512 x i8], align 16")
+    assert shared_b.contains("@__blood_rt_tls = external thread_local(initialexec) global [512 x i8], align 16")
     assert shared_b.contains("getelementptr inbounds i8, ptr %uwb_tp_")
     assert !shared_b.contains("%uwb_fl_") && !shared_b.contains("uwb_ent_") && !shared_b.contains("uwb_do_")
     assert shared_b.contains("i64 ${std.rt.TLS_MASK_DEPTH}") && shared_b.contains("= trunc i64 %uwb_d_")
@@ -244,7 +244,7 @@ test "InterruptTake/Interrupt emit TLS_CONT_STATE updates and zero-valued exits 
     assert take_ir.contains("= phi i1 [ false, %itk_chk_") && take_ir.contains("[ true, %itk_clr_")
 
     let (_, shared_take) = uw_emit(uw_interrupt_take_wire("x86_64-unknown-linux-gnu", false), RtMode.Shared)?
-    assert shared_take.contains("@__blood_rt_tls = external thread_local global [512 x i8], align 16")
+    assert shared_take.contains("@__blood_rt_tls = external thread_local(initialexec) global [512 x i8], align 16")
     assert shared_take.contains("getelementptr inbounds i8, ptr %itk_tp_")
     assert shared_take.contains("i64 ${std.rt.TLS_CONT_STATE}")
 
@@ -264,7 +264,7 @@ test "InterruptTake/Interrupt emit TLS_CONT_STATE updates and zero-valued exits 
     assert !scalar_ir.contains("memory(none)") && !scalar_ir.contains("memory(read)")
 
     let (_, shared_scalar) = uw_emit(uw_interrupt_scalar_wire(false), RtMode.Shared)?
-    assert shared_scalar.contains("@__blood_rt_tls = external thread_local global [512 x i8], align 16")
+    assert shared_scalar.contains("@__blood_rt_tls = external thread_local(initialexec) global [512 x i8], align 16")
     assert shared_scalar.contains("getelementptr inbounds i8, ptr %its_tp_")
     assert shared_scalar.contains("store i64 $interrupted, ptr %its_p_")
 
@@ -291,7 +291,7 @@ test "InterruptTake/Interrupt emit TLS_CONT_STATE updates and zero-valued exits 
     assert sret_zero_at > 0 && sret_ret_at > sret_zero_at
 
     let (_, shared_sret) = uw_emit(uw_interrupt_sret_wire(), RtMode.Shared)?
-    assert shared_sret.contains("@__blood_rt_tls = external thread_local global [512 x i8], align 16")
+    assert shared_sret.contains("@__blood_rt_tls = external thread_local(initialexec) global [512 x i8], align 16")
     assert shared_sret.contains("getelementptr inbounds i8, ptr %its_tp_")
     assert shared_sret.contains("ret void")
     let shared_zero_at = try { shared_sret.find(sret_zero)? } catch { NotFound {} => 0 }
@@ -566,9 +566,9 @@ test "framed exports save/clear/restore TLS_CONT_STATE across modes and targets"
             assert uw_site_text(sites, "@__blood_export_jmp") == "@__blood_export_jmp = external thread_local(initialexec) global ptr, align 8\n"
         } else if mode is RtMode.Shared {
             assert sites.len() == 3u64
-            assert uw_site_text(sites, "@__blood_rt_tls") == "@__blood_rt_tls = external thread_local global [512 x i8], align 16\n"
-            assert uw_site_text(sites, "@__blood_ctx_restore_head") == "@__blood_ctx_restore_head = external thread_local global ptr, align 8\n"
-            assert uw_site_text(sites, "@__blood_export_jmp") == "@__blood_export_jmp = external thread_local global ptr, align 8\n"
+            assert uw_site_text(sites, "@__blood_rt_tls") == "@__blood_rt_tls = external thread_local(initialexec) global [512 x i8], align 16\n"
+            assert uw_site_text(sites, "@__blood_ctx_restore_head") == "@__blood_ctx_restore_head = external thread_local(initialexec) global ptr, align 8\n"
+            assert uw_site_text(sites, "@__blood_export_jmp") == "@__blood_export_jmp = external thread_local(initialexec) global ptr, align 8\n"
         } else if mode is RtMode.Library {
             assert uw_site_text(sites, "@__blood_rt_tls") == "@__blood_rt_tls = external dso_local thread_local global [512 x i8], align 16\n"
             assert uw_site_text(sites, "@__blood_export_jmp") == "@__blood_export_jmp = external dso_local thread_local global ptr, align 8\n"
@@ -626,7 +626,7 @@ test "FrameOnly exports skip arena tracking unless Shared, unwind restores cont-
     assert fo_shared.contains("arena_exit") && fo_shared.contains("@__blood_arena_restore")
     assert !fo_shared.contains("inttoptr (i64 2 to ptr)")
     assert fo_shared_sites.len() == 3u64
-    assert uw_site_text(fo_shared_sites, "@__blood_rt_tls") == "@__blood_rt_tls = external thread_local global [512 x i8], align 16\n"
+    assert uw_site_text(fo_shared_sites, "@__blood_rt_tls") == "@__blood_rt_tls = external thread_local(initialexec) global [512 x i8], align 16\n"
 
     // HostExport and Library (Embedded) runtime unwind helpers save and clear TLS_CONT_STATE
     // before teardown, and write it back only after scope and stack-cap unwinding finish.

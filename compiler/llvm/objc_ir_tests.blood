@@ -3225,21 +3225,9 @@ test "Darwin callback and ObjC block helpers save and restore TLS_CONT_STATE aro
         let l_tp = ltf_pos(inv_l, "%cbr_tp = ")
         let l_st = ltf_pos(inv_l, "store i64 %cbr_sv, ptr %cbr_p, align 8\n")
         let l_done = ltf_pos(inv_l, "cbr_done:\n  ret void\n")
-        if mode is RtMode.Library {
-            assert !inv_l.contains("%cb_csnode")
-            let l_jmp = ltf_pos(inv_l, "  store ptr %cb_jp_back_ret, ptr %cb_jp_tp_ret, align 8\n")
-            assert l_ret < l_pop && l_pop < l_jmp && l_jmp < l_tp && l_tp < l_st && l_st < l_done && l_done < inv_l.len()
-        } else {
-            assert inv_l.contains("  %cb_csnode = alloca { [4 x ptr], i64 }, align 8\n")
-            let l_uw_tp = ltf_pos(inv_l, "%cb_uwm_tp = ")
-            let l_uw_push = ltf_pos(inv_l, "  store ptr %cb_uwnode, ptr %cb_uw_hp, align 8\n")
-            let l_cs_push = ltf_pos(inv_l, "  store ptr %cb_csnode, ptr %cb_csn_hp, align 8\n")
-            assert l_push < l_saved && l_saved < l_uw_tp && l_uw_tp < l_uw_push && l_uw_push < l_cs_push && l_cs_push < l_call
-            let l_unlink = ltf_pos(inv_l, "  store ptr %cb_uw_in, ptr %cb_uw_hp, align 8\n")
-            assert l_call < l_pop && l_pop < l_unlink && l_unlink < l_tp && l_tp < l_done && l_done < inv_l.len()
-            assert std.text.count(inv_l, "  store ptr %cb_uw_in, ptr %cb_uw_hp, align 8\n") == 1
-            assert !inv_l.contains("store ptr %cb_csn_in, ptr %cb_csn_hp")
-        }
+        assert !inv_l.contains("%cb_csnode")
+        let l_jmp = ltf_pos(inv_l, "  store ptr %cb_jp_back_ret, ptr %cb_jp_tp_ret, align 8\n")
+        assert l_ret < l_pop && l_pop < l_jmp && l_jmp < l_tp && l_tp < l_st && l_st < l_done && l_done < inv_l.len()
     }
 
     // 0-capture signal_safe rejects without leaking rows, TLS tracking, or TrapSiteTable sentinels.

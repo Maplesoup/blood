@@ -1367,7 +1367,7 @@ test "tramp_scalar_param handles direct and indirect float ABIs and tramp helper
     tramp_foreign_ty_tags(mut body, mut t, mut traps, m, mut memo, "%p", 99u32, 3u64)
 }
 
-test "Clang round-trip executes TLS_CONT_STATE isolation across nested, fallible abort, and HostExport unwind callbacks" {
+test "Clang round-trip executes TLS_CONT_STATE isolation across nested, fallible abort, and HostExport callbacks" {
     let target = LlvmTarget.X86_64Linux
     let m = ltf_cb_module()
     m.uses_arena = true
@@ -1378,7 +1378,7 @@ test "Clang round-trip executes TLS_CONT_STATE isolation across nested, fallible
     let fall_ir = ltf_tramp_ir(m, mut memo, mut traps, target, flags, 4, ltf_cb_fall(), RtMode.Library)?
     let host_ir = ltf_tramp_ir(m, mut memo, mut traps, target, flags, 2, ltf_cb_ctx(), RtMode.HostExport)?
     assert fall_ir.contains("cb_abort:\n") && fall_ir.contains("cb_abort_pre:\n")
-    assert host_ir.contains("%cb_csnode") && host_ir.contains("store ptr %cb_csnode, ptr %cb_csn_hp, align 8\n")
+    assert !host_ir.contains("%cb_csnode") && host_ir.contains("store ptr null, ptr %cb_jp_ptr")
 
     let rt_src = "source_filename = \"cont_cb\"\n"
     write_export_frame_runtime(mut rt_src, "internal ", ExportFrameMode.Host, target)
@@ -1422,6 +1422,7 @@ test "Clang round-trip executes TLS_CONT_STATE isolation across nested, fallible
     ir.push("declare i64 @c_probe_lib(i64) nounwind\ndeclare void @c_probe_fall(i64) nounwind\ndeclare i32 @c_probe_host(i64) nounwind\n")
     push_cb_arena_exit(mut ir, "@__blood_cb_arena_exit")
     ir.push("define void @c_set_jmp(ptr %p) nounwind {\n  %t = call ptr @llvm.threadlocal.address.p0(ptr @__blood_export_jmp)\n  store ptr %p, ptr %t, align 8\n  ret void\n}\n")
+    ir.push("define ptr @c_jmp() nounwind {\n  %t = call ptr @llvm.threadlocal.address.p0(ptr @__blood_export_jmp)\n  %p = load ptr, ptr %t, align 8\n  ret ptr %p\n}\n")
     ir.push("define void @c_set_head(ptr %h) nounwind {\n  %hp = call ptr @llvm.threadlocal.address.p0(ptr @__blood_ctx_restore_head)\n  store ptr %h, ptr %hp, align 8\n  ret void\n}\n")
     ir.push("define ptr @c_head() nounwind {\n  %hp = call ptr @llvm.threadlocal.address.p0(ptr @__blood_ctx_restore_head)\n  %h = load ptr, ptr %hp, align 8\n  ret ptr %h\n}\n")
     ir.push("define i64 @c_tls_get(i64 %off) nounwind {\n  %tp = call ptr @llvm.threadlocal.address.p0(ptr @__blood_rt_tls)\n  %p = getelementptr i8, ptr %tp, i64 %off\n  %v = load i64, ptr %p, align 8\n  ret i64 %v\n}\n")
@@ -1443,7 +1444,7 @@ test "Clang round-trip executes TLS_CONT_STATE isolation across nested, fallible
     c.push("typedef struct Node { struct Node *prev; void **slot; void *old; void *jp; } Node;\n")
     c.push("typedef struct ContNode { Node n; uint64_t saved; } ContNode;\n")
     c.push("typedef struct { void *caps[2]; int64_t err_state; uint64_t res[2]; } FallEnv;\n")
-    c.push("extern void c_set_jmp(void *p);\nextern void c_set_head(void *h);\nextern void *c_head(void);\n")
+    c.push("extern void c_set_jmp(void *p);\nextern void c_set_head(void *h);\nextern void *c_head(void);\nextern void *c_jmp(void);\n")
     c.push("extern uint64_t c_tls_get(int64_t off);\nextern void c_tls_set(int64_t off, uint64_t v);\n")
     c.push("extern int64_t c_cb_bare(int64_t x);\nextern int32_t c_cb_fall(int64_t x, void *env);\nextern int32_t c_cb_host(int64_t mode, void *env);\n")
     c.push("extern void __blood_ctx_restore_unwind(void *jp);\nextern void __blood_arena_restore(int64_t wm);\nextern void __blood_arena_foreign_exit(void);\n")
@@ -1467,7 +1468,7 @@ test "Clang round-trip executes TLS_CONT_STATE isolation across nested, fallible
     c.push("  if (mode == 3) {\n    assert(c_tls_get(OFF) == RUNNING);\n    c_tls_set(OFF, 0xCAFEULL);\n    return;\n  }\n")
     c.push("  assert(0);\n}\n")
     c.push("int32_t c_probe_host(int64_t mode) {\n  g_host_probe_calls++;\n")
-    c.push("  if (mode == 0) {\n    assert(c_tls_get(OFF) == RUNNING);\n    c_tls_set(OFF, 0xBEEFULL);\n    __blood_ctx_restore_unwind((void *)g_host_jb);\n    _longjmp(g_host_jb, 1);\n    return 0;\n  }\n")
+    c.push("  assert(c_jmp() == NULL);\n")
     c.push("  if (mode == 1) {\n    assert(c_tls_get(OFF) == RUNNING);\n    c_tls_set(OFF, 0x1111ULL);\n    return 5;\n  }\n")
     c.push("  assert(0);\n  return -1;\n}\n")
     c.push("int main(void) {\n")
@@ -1485,10 +1486,7 @@ test "Clang round-trip executes TLS_CONT_STATE isolation across nested, fallible
     c.push("  int fx_before = g_foreign_exits;\n")
     c.push("  assert(c_cb_fall(3, &fenvD) == 0);\n  assert(fenvD.err_state == 1);\n  assert(seenD == 0);\n  assert(g_fall_probe_calls == 0);\n  assert(g_foreign_exits == fx_before + 1);\n  assert(c_tls_get(OFF) == INTERRUPTED);\n")
     c.push("  c_set_jmp((void *)g_host_jb);\n  c_set_head((void *)&g_outer);\n  c_tls_set(OFF, INTERRUPTED);\n  g_host_probe_calls = 0;\n")
-    c.push("  if (_setjmp(g_host_jb) == 0) {\n    (void)c_cb_host(0, g_host_env);\n    return 10;\n  }\n")
-    c.push("  assert(g_host_probe_calls == 1);\n  assert(c_tls_get(OFF) == INTERRUPTED);\n  assert(c_head() == (void *)&g_outer);\n")
-    c.push("  c_set_jmp((void *)g_host_jb);\n  c_set_head((void *)&g_outer);\n  c_tls_set(OFF, INTERRUPTED);\n  g_host_probe_calls = 0;\n")
-    c.push("  assert(c_cb_host(1, g_host_env) == 5);\n  assert(g_host_probe_calls == 1);\n  assert(c_tls_get(OFF) == INTERRUPTED);\n  assert(c_head() == (void *)&g_outer);\n")
+    c.push("  assert(c_cb_host(1, g_host_env) == 5);\n  assert(c_jmp() == (void *)g_host_jb);\n  assert(g_host_probe_calls == 1);\n  assert(c_tls_get(OFF) == INTERRUPTED);\n  assert(c_head() == (void *)&g_outer);\n")
     c.push("  assert(c_tls_get(0) == 0ULL);\n  return 0;\n}\n")
 
     provide { std.os.Libc } {

@@ -202,8 +202,8 @@ test "trampoline_for saves, nulls, and restores @__blood_export_jmp in native Rt
             assert !tracked_meta(memo).tls.contains("@__blood_export_jmp")
         }
 
-        // Program, HostExport, Shared, and WASM Library keep trampolines unguarded; native
-        // HostExport/Shared read @__blood_export_jmp only to tag their mask-save sentinel.
+        // Program and WASM Library keep trampolines unguarded. HostExport/Shared on ELF run jobs that catch
+        // traps, so they put the boundary aside as a Library does.
         for pair in [
             (RtMode.Program, LlvmTarget.X86_64Linux),
             (RtMode.HostExport, LlvmTarget.X86_64Linux),
@@ -215,20 +215,15 @@ test "trampoline_for saves, nulls, and restores @__blood_export_jmp in native Rt
             let memo = emit_memo_for(m, target)
             let traps = trap_table()
             let ir = ltf_tramp_ir(m, mut memo, mut traps, target, unit_flags(), 10, ltf_cb_bare(), mode)?
-            assert !ir.contains("%cb_jp_save")
-            if !(mode is RtMode.HostExport || mode is RtMode.Shared) {
-                assert !ir.contains("@__blood_export_jmp")
-            } else {
-                assert ir.contains("%cb_uwnode = alloca [4 x ptr]") && ir.contains("store ptr %cb_uw_in, ptr %cb_uw_hp, align 8\n") && !ir.contains("store ptr null, ptr %cb_jp_ptr")
-            }
+            let guarded = mode is RtMode.HostExport || mode is RtMode.Shared
+            assert ir.contains("%cb_jp_save") == guarded && ir.contains("store ptr null, ptr %cb_jp_ptr") == guarded
+            assert ir.contains("@__blood_export_jmp") == guarded && !ir.contains("%cb_uwnode")
         }
         let memo_fh = emit_memo_for(m, LlvmTarget.X86_64Linux)
         let traps_fh = trap_table()
         let ir_fh = ltf_tramp_ir(m, mut memo_fh, mut traps_fh, LlvmTarget.X86_64Linux, unit_flags(), 4, ltf_cb_fall(), RtMode.HostExport)?
-        let uwm = ltf_pos(ir_fh, "%cb_uwm_tp = ")
-        assert ltf_pos(ir_fh, "%cb_was_err") < uwm && uwm < ir_fh.len()
-        assert ltf_pos(ir_fh, "fs_failed:\n") < ltf_pos(ir_fh, "store ptr %cb_uw_in, ptr %cb_uw_hp, align 8\n")
-        assert std.text.count(ir_fh, "store ptr %cb_uw_in, ptr %cb_uw_hp, align 8\n") == 2
+        assert ltf_pos(ir_fh, "store ptr null, ptr %cb_jp_ptr") < ltf_pos(ir_fh, "%cb_was_err")
+        for tag in ["ret", "abort", "abpre"] { assert ir_fh.contains("store ptr %cb_jp_back_$tag, ptr %cb_jp_tp_$tag, align 8\n") }
     }
 }
 

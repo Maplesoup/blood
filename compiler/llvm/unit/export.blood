@@ -1225,9 +1225,12 @@ priv fn emit_export_wrapper_plan_at(m: BirModule, mut e: Emit, target: LlvmTarge
     // Where the program's jobs catch traps, an entry that C calls has no boundary of its own: it puts the
     // armed one aside, so that a trap in here ends the program rather than `_longjmp`ing across C.
     if bare_hook is Option.None && !f.signal_safe && !firewall && job_firewall(ctx.rt_mode, target) {
-        declare_cb_export_jmp(mut e.traps, ctx.rt_mode, target)
+        // A framed wrapper declares it for its mask-save sentinel, which it links before the body.
+        if !is_framed { declare_cb_export_jmp(mut e.traps, ctx.rt_mode, target) }
         tramp_alloca(mut t, "%cb_jp_save", "ptr", pal, 8u64)?
-        for i in 0..CB_JMP_SAVE_INSTS.len() { t.allocas.push("  ${CB_JMP_SAVE_INSTS[i]}\n") }
+        let aside = ""
+        for i in 0..CB_JMP_SAVE_INSTS.len() { aside.push("  ${CB_JMP_SAVE_INSTS[i]}\n") }
+        st.body = "$aside${st.body}"
         let back = cb_jmp_restore_insts("ret")
         ret_inst = "${back[0]}\n  ${back[1]}\n  ${back[2]}\n  $ret_inst"
     }

@@ -1278,8 +1278,10 @@ test "native program runtime registers the thread-exit hook and flushes on C thr
         assert std.text.count(ir, "declare hidden fastcc i8 @test_buf_flush() #0\n") == 1
         assert std.text.count(ir, "call fastcc i8 @test_buf_flush()") == 1
         assert !ir.contains("done:\n  call fastcc i8 @test_buf_flush()")
-        for sym in cdylib_only { assert !ir.contains(sym) }
     }
+    // A host catches its jobs' traps, so it has the reset that goes with that and none of the C surface.
+    for ir in [lx.clone(), ma.clone(), wi.clone(), res.clone()] { for sym in cdylib_only { assert !ir.contains(sym) } }
+    for sym in cdylib_only { assert host.contains(sym) == (sym == "@__blood_trap_guard_reset") }
     for ir in [lx.clone(), host.clone(), res.clone()] {
         assert std.text.count(ir, "declare i32 @pthread_key_create(") == 1
         assert std.text.count(ir, "declare i32 @pthread_setspecific(") == 1
