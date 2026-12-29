@@ -1,0 +1,47 @@
+name: proto-compiler
+# Builds this branch's compiler and keeps it for a few days. Only for the actors prototype.
+on:
+  push:
+    branches: ['actors-proto']
+permissions:
+  contents: read
+concurrency:
+  group: proto-compiler-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          sudo swapoff -a || true
+          sudo fallocate -l 12G /swap-proto && sudo chmod 600 /swap-proto && sudo mkswap /swap-proto && sudo swapon /swap-proto
+          nproc; free -m; df -h /
+      - uses: ./.github/actions/install-clang-23
+      - name: Fetch the pinned compiler
+        run: |
+          set -euo pipefail
+          bash .github/release/seed.sh linux-x86_64
+          find "$RUNNER_TEMP/seed" -maxdepth 3 | head -20
+      - name: Build
+        env:
+          BLOOD_JOBS: 2
+        run: |
+          set -euo pipefail
+          sh tools/stage-bootstrap-ws.sh "$RUNNER_TEMP/ws"
+          seed=$(find "$RUNNER_TEMP/seed" -name blood -type f | head -1); chmod +x "$seed"; "$seed" --version
+          cd "$RUNNER_TEMP/ws"
+          ( while sleep 20; do echo "[$(date +%T)] $(free -m | awk '/Mem/{print "used "$3"MB"} /Swap/{print "swap "$3"MB"}' | tr '\n' ' ') disk $(df -m / | awk 'END{print $4}')MB"; done ) & watch=$!
+          /usr/bin/time -v "$seed" build --dev blood.drive.main -o "$RUNNER_TEMP/blood-dev-build" || { kill $watch; exit 1; }
+          kill $watch
+          ls -la "$RUNNER_TEMP/blood-dev-build"; "$RUNNER_TEMP/blood-dev-build" --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blood-proto
+          path: ${{ runner.temp }}/blood-dev-build
+          retention-days: 5
