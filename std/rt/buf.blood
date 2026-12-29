@@ -1665,6 +1665,20 @@ pub fn rt_sanitize_flags() -> u64 {
     if (raw & CACHE_SAN_INIT) != 0u64 { raw } else { rt_sanitize_init() }
 }
 
+/// Has this copy of the runtime give freed memory back at once, as `BLOOD_RT_NOCACHE=1` does, whatever the environment
+/// says and whoever else runs in the process: a library loaded into a program with threads never reads that switch.
+/// Answers whether it holds now. It cannot once Blood has threads of its own, unless it held before they started.
+@overflow(trap)
+pub fn std.rt.give_back_freed() -> bool {
+    if std.os.target_os() == 3u8 { return false }
+    let flags: u64 = rt_sanitize_flags();
+    if (flags & CACHE_NOCACHE_ON) != 0u64 { return true }
+    if pool_state() != POOL_IDLE || (flags & MANAGED_WORKER_BITS) != 0u64 { return false }
+    let _ = std.rt.atomic_fetch_or_at<u32>(root_at(ROOT_SAN_ONCE), (CACHE_SAN_INIT | CACHE_NOCACHE_ON).to_u32(), std.sync.Ordering.AcqRel);
+    tls_set(TLS_FLAGS, flags | CACHE_NOCACHE_ON);
+    true
+}
+
 /// Latch the slow, foreign-slab-safe free path for the whole process: resolves the sanitizer flags
 /// once, then monotonically ORs [[SAN_LATCH_MT]] into the settled `ROOT_SAN_ONCE` latch, keeping
 /// every bit a single-threaded run already published. [[buf_free_bytes]] and [[std.rt.str_plain_free]]
