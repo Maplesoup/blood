@@ -241,7 +241,52 @@ Heavy work goes in a job, too, and can use all cores there. An actor itself does
         fn squares(xs: Vec<u64>) -> Vec<u64> { std.tasks.par_map(xs) { x => x * x } }
     }
 
-`actors.local_with(limits, { job => Disk.perform(job) }) { bank: .. => .. }` runs a pool that does them.
+`actors.local_with(limits, { job => Disk.perform(job) }) { bank: .. => .. }` runs a pool that does them, `Limits.jobs` (64) at
+a time. Each has a thread while it runs, and Blood allows about 250 in a program.
+
+## Web pages
+
+Fetching a page is a job that is ready to use, and takes no thread while it waits: thousands may be under way. It is in the package
+`web`. A function that takes a `web.Request` and returns a `web.Page` answers visitors of your own site.
+
+    @derive(bind.Pack) pub struct Shop { stock: u64 = 5, price: str = "unknown" }
+
+    @derive(actors.Actor)
+    pub service Shops {
+        fn start(_me: actors.Id<Shop>) -> Shop { Shop {} }
+
+        fn look(_s: Shop, mut ctx: actors.Context<Shop>) {
+            ctx.run(web.Web.job_fetch(web.Request { url: "https://example.com/price" }), std.time.seconds(10), Shops.then_seen())
+        }
+        fn seen(mut s: Shop, reply: actors.Reply<web.Fetched>) {
+            match reply {
+                .Got(.Page(p)) => if p.status == 200 { s.price = p.text() }
+                .Got(.Failed { .. }) | .TooLate | .Down => ()
+            }
+        }
+
+        fn page(mut s: Shop, req: web.Request) -> web.Page {
+            if req.method == .Post && s.stock > 0 { s.stock -= 1 }
+            web.Page.of(200, "${s.stock} left at ${s.price}")
+        }
+    }
+
+    web.local(actors.Limits {}, web.Options { port: .Some(8080) }, { job => web.no_jobs(job) }, { req =>
+        let at = req.path()                                          // ["shops", "7"] for /shops/7?sort=up
+        if at.len() == 2 && at[0] == "shops" { web.ask(Shops.id(at[1].parse_u64() ?? 0), Shops.msg_page(req)) }
+        else { web.show(web.Page.of(404, "nothing here")) }
+    }) { shops: actors.Pool<Shops.Msg>, _port => .. }?
+
+- The third argument does other jobs, as `{ job => Disk.perform(job) }`. The fourth says who is asked for what.
+- `req.path()`, `req.query("sort")`, `req.header("accept")` and `req.text()` read a request; `p.status`, `p.header(..)` and `p.text()` a page.
+  `web.Page.of(status, text)` and `web.Page.json(value)` make one. A body to send is bytes: `body: std.bytes.of_str(text)`.
+- Any page that comes is `Page`, whatever its status. `Failed { why }` is for when none does.
+- `Options` allows the least: `plain` for `http://`, `private` for addresses in your own network, `public` for visitors from elsewhere.
+- A visitor whose actor is late (`within`, 30 s) gets a 504, one whose actor crashed a 500.
+- A page is answered at once, as every question is. So fetch what it needs before, with a timer, and show what the state holds.
+- In a test, `w.look(Shops.id(1), Shops.msg_page(web.Request { url: "/shops/1" }))` needs no network, and
+  `w.run_with(trouble, { job => .Some(web.Web.perform(job)) })`, with a layer for `web.Web` provided, stands in for pages elsewhere.
+- A program that runs a pool or a node itself forks `web.run(pool, options, site)` beside it.
 
 ## Families
 
@@ -301,6 +346,8 @@ What to know:
   sender can change places while their actor moves.
 - Changed actors are copied to a second node every 5ms, one copy each however often they changed. A node that
   dies takes with it the changes since, and the messages on their way to it. Those not yet sent go to its heir.
+- One thread of a node watches all that comes in and another does the waiting for what goes out, so a node can talk to every
+  other in the cluster (510). It has about 36 threads in all.
 - Messages between nodes that are ready at the same moment share a frame, and none waits for company. A worker with
   nothing else to do writes its own to the connection. While a worker sleeps, the thread that reads a message
   runs the actor it is for, and another goes on reading if that takes more than 10ms or so.

@@ -211,7 +211,7 @@ priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(n * 1_000_000u64) }
 
 /// Serves as a node. With `payments`, sends that many to `accounts` accounts once `wait` nodes are up.
 @export("demo_node") pub fn demo_node(node: u64, epoch: u64, addr: u64, seed_node: u64, seed_addr: u64, wait: u64, payments: u64, accounts: u64, asks: u64, families: u64, hops: u64) {
-    provide { Host, actors.RegionSys, actors.Room.Regions, Tell, std.sys.Net.Live, std.sys.SystemFs, std.sys.Clock.Live, Disk.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { Host, actors.RegionSys, actors.Room.Regions, Tell, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemFs, std.sys.Clock.Live, Disk.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         actors.Room.table(50_000u64)
         let p: actors.Pool<Branch> = actors.pool_new<Branch>(50_000u64, 2u64, actors.Limits { spin: std.time.nanos(Host.knob(0u64)) })
         let w = actors.wire_new(actors.NodeSpec { node, epoch, addr, seed_node, seed_addr }, actors.Room.now())
@@ -222,7 +222,7 @@ priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(n * 1_000_000u64) }
             let tcp = std.sys.Net.listen(actors.sock(addr), std.sys.ListenOptions { backlog: 64 })?
             defer std.sys.Net.close_quiet(move tcp)
             scope {
-                let s = fork { actors.serve(p, w, udp, tcp) }
+                let s = fork { let _ = try actors.serve(p, w, udp, tcp) }
                 let io = fork { actors.job_run(p, 16u64) { job => Disk.perform(job) } }
                 let sent = payments == 0u64
                 let told = (0u64, 0u64, 0u64)

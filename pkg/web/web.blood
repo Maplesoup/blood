@@ -11,7 +11,7 @@
 ///         }
 ///     }
 ///
-/// [[run]] sees to all of them on one thread, however many are under way ([Blood's own client](../http/h1/outbound_reactor.blood)
+/// [[local]] sees to all of them on one thread, however many are under way ([Blood's own client](../http/h1/outbound_reactor.blood)
 /// does the work), and a few more that look up names.
 namespace web
 

@@ -146,7 +146,7 @@ pub struct Door { open: bool, map: std.Map<u64, u64> }
 
 pub const SPARES: u64 = 32u64
 /// Threads that bring messages from other nodes and may run the actors these are for.
-pub const GUESTS: u64 = 16u64
+pub const GUESTS: u64 = 6u64
 /// Threads there may be at most for workers, spares and jobs together. Blood itself stops at about 256 in the whole program.
 priv const THREADS: u64 = 250u64
 priv const NOBODY: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
