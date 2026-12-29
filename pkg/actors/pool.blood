@@ -223,6 +223,8 @@ pub struct Pool<M> {
     waits: std.sync.Channel<Errand>
     apart: std.sync.Atomic<u64>
     tickets: std.sync.Atomic<u64>
+    /// Timers among them that nobody should wait for: those of more than a second.
+    far: std.sync.Atomic<u64>
     /// Where callers outside wait, and which of these are free.
     halls: Vec<std.sync.Channel<Ended>>
     free_halls: std.sync.Channel<u64>
@@ -306,7 +308,7 @@ pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
         calls: std.sync.Channel.new(0u64), calls_away: std.sync.Channel.new(0u64), vows: std.sync.Channel.new(0u64), wards: std.sync.Mutex.new(Wards {})
         posted: std.sync.Atomic.new(0u64), unrest: std.sync.Atomic.new(0u64), held: std.sync.Atomic.new(0u64)
         open: move open, groups: move groups, dues: std.sync.Mutex.new(std.BinaryHeap.new<Due>()), desk_up: std.sync.Atomic.new(0u64), desk: std.sync.Channel.new(0u64), jobs: std.sync.Channel.new(0u64), waits: std.sync.Channel.new(0u64), apart: std.sync.Atomic.new(0u64)
-        halls: move halls, free_halls: move free_halls, outs_back: move outs_back, backs: std.sync.Channel.new(0u64), node: std.sync.Atomic.new(0u64), tickets: std.sync.Atomic.new(0u64), pending: std.sync.Atomic.new(0u64)
+        halls: move halls, free_halls: move free_halls, outs_back: move outs_back, backs: std.sync.Channel.new(0u64), node: std.sync.Atomic.new(0u64), tickets: std.sync.Atomic.new(0u64), far: std.sync.Atomic.new(0u64), pending: std.sync.Atomic.new(0u64)
         lanes: move lanes, idle: std.sync.Atomic.new(0u64), wake: std.sync.Channel.new(0u64)
         beats: atomics((workers + SPARES + 1u64 + GUESTS) * STEP), tallies: atomics((workers + SPARES + 1u64 + GUESTS) * STEP)
         stuck: std.sync.Atomic.new(0u64), used: std.sync.Atomic.new(workers), halted: std.sync.Atomic.new(0u64)
@@ -615,6 +617,9 @@ priv const ASIDE: u64 = NOBODY - 1u64
 priv const TOGETHER: u64 = NOBODY - 2u64
 /// And of one of these, whose `key` is that ticket. Its own is as much higher as its place among them, and one.
 priv const ONE_OF: u64 = NOBODY - 3u64
+/// And of a timer that is one of `far`.
+priv const FAR: u64 = NOBODY - 4u64
+priv const FAR_NS: u64 = 1_000_000_000u64
 
 pub fn pool_lobby<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> std.sync.Shared<Lobby> { std.sync.Shared.share(p.lobby) }
 pub fn lobby_leave(move l: std.sync.Shared<Lobby>) {
@@ -674,7 +679,7 @@ priv fn finish<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack
     } else if hall == ASIDE {
         let end: Ended = match move answer { .Some(a) => .Answered { answer: a }, .None => .Late }
         heard(p.lobby, Heard { name: key, end })
-    } else if hall != NOBODY {
+    } else if hall != NOBODY && hall != FAR {
         let end: Ended = match move answer { .Some(a) => .Answered { answer: a }, .None => .Late }
         let _ = p.halls[hall].try_send(move end)
     } else if move msg is .Some(m) {
@@ -682,6 +687,7 @@ priv fn finish<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack
             .Some(a) => deliver(p, lane, key, Protocol.answered(move m, move a), mut hold, may_hold)
             .None => deliver(p, lane, key, move m, mut hold, may_hold)
         }
+        if hall == FAR { lower(p.far, 1u64) }
     }
     lower(p.pending, 1u64)
 }
@@ -989,7 +995,11 @@ priv fn send_all<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pa
 @inline priv fn send_one<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, key: u64, q: Asker, s: Sent, mut g: Going, mut hold: u64) needs { Room } {
     match s {
         .To { key: to } => { let msg: M = freed(Protocol.read(mut g.data)); deliver(p, me, to, move msg, mut hold, true) }
-        .Later { ns } => { let _ = open_ticket(p, ns, Ticket<M> { key, msg: .Some(freed(Protocol.read(mut g.data))), hall: NOBODY }) }
+        .Later { ns } => {
+            let far = ns > FAR_NS
+            let _ = open_ticket(p, ns, Ticket<M> { key, msg: .Some(freed(Protocol.read(mut g.data))), hall: if far { FAR } else { NOBODY } })
+            if far { bump(p.far, 1u64) }
+        }
         .Ask { key: to, ns } => {
             let question: M = freed(Protocol.read(mut g.data))
             let ticket = open_ticket(p, ns, Ticket<M> { key, msg: .Some(next_then(q, mut g)), hall: NOBODY })
@@ -1334,11 +1344,13 @@ priv fn run_workers<M: Protocol + std.Portable + std.Storable + std.Clone + bind
     }
 }
 
-/// Waits until every message has been handled, every question answered and every fall dealt with.
+/// Waits until every message has been handled, every question answered and every fall dealt with. A timer of more than a second is
+/// not waited for.
 pub fn settle<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) needs { std.tasks.Tasks } {
     let n = 0u64
     while n < 3u64 {
-        n = if pool_pending(p) == 0u64 && pool_quiet(p) && pool_calm(p) { n + 1u64 } else { 0u64 }
+        let far = read(p.far)
+        n = if pool_pending(p) == far && pool_quiet(p) && pool_calm(p) { n + 1u64 } else { 0u64 }
         try { std.tasks.sleep(std.time.nanos(50_000))? } catch { std.tasks.Cancelled { .. } => return }
     }
 }

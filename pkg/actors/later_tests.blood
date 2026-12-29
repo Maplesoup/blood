@@ -154,3 +154,36 @@ prop "without trouble all of it is there, and a look waits for it" {
         assert w.look(Traders.id(1u64), Traders.msg_all([2u64, 4u64])) == "20 40"
     }
 }
+
+@derive(bind.Pack) pub struct Sleeper { woke: u64 = 0 }
+@derive(Actor)
+pub service Sleepers {
+    fn start(_me: Id<Sleeper>) -> Sleeper { Sleeper {} }
+    fn sleep(_s: Sleeper, ms: i64, mut ctx: Context<Sleeper>) { ctx.after(std.time.millis(ms), Sleepers.msg_wake()) }
+    fn wake(mut s: Sleeper) { s.woke += 1 }
+    fn woke(s: Sleeper) -> u64 { s.woke }
+}
+
+test "a pool ends although a timer has an hour to go" {
+    provide { std.sys.Clock.Live, Room.Plain, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let woke = local(Limits {}) { p: Pool<Sleepers.Msg> =>
+            for ms in [3_600_000i64, 20, 1_200] { pool_send(p, Sleepers.id(1u64), Sleepers.msg_sleep(ms)) }
+            settle(p)
+            let soon = pool_ask(p, Sleepers.id(1u64), Sleepers.msg_woke(), S5)
+            std.sys.Clock.sleep(std.time.millis(1_500))
+            settle(p)
+            (soon, pool_ask(p, Sleepers.id(1u64), Sleepers.msg_woke(), S5))
+        }
+        // The short one is waited for, and the longer ones still ring in their time.
+        assert woke.0 is .Got(1) && woke.1 is .Got(2)
+    }
+}
+
+prop "an answer that is lost is too late, and no question stays open" {
+    provide { Rates.Fixed } {
+        let w: World<Market> = world()
+        for i in 0u64..3u64 { w.send(Buyers.id(i), Buyers.msg_ask(i)) }
+        w.run_with(Trouble { crash: 0u64, slow: 0u64, lose: 3u64 }, { j => .Some(Rates.perform(j)) })
+        for i in 0u64..3u64 { w.check(w.look(Buyers.id(i), Buyers.msg_sums()).0 == 3u64, "that buyer $i hears three answers") }
+    }
+}

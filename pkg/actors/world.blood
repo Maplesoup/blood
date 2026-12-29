@@ -127,12 +127,12 @@ priv fn World.step<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, mut 
     if heads.len() == 0u64 || (w.waits.len() > 0u64 && bad_luck(mut t, trouble.slow)) { return w.pass() }
     let at = if bad_luck(mut t, trouble.overtake) { t.pick(w.mail.len()) } else { heads[t.pick(heads.len())] }
     let item = w.mail.remove(at) catch { _ => return false }
-    let Item { from, to, load, .. } = move item
+    let Item { from, to, lane, load } = move item
     let sender = w.name(from)
     match move load {
         .Mail { msg } => {
             let line = "${w.name(to)} <- $sender: ${Protocol.told_as(msg)}"
-            if from != 0u64 && from != to && bad_luck(mut t, trouble.lose) { w.note("$line  LOST"); return true }
+            if from != 0u64 && from != to && lane == 0u64 && bad_luck(mut t, trouble.lose) { w.note("$line  LOST"); return true }
             let q = Protocol.asker(msg)
             let raw = w.handle(to, move msg)
             if !steady(trouble, to) && bad_luck(mut t, trouble.crash) {
@@ -146,6 +146,8 @@ priv fn World.step<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, mut 
             w.post(to, q, move raw)
         }
         .Answer { ticket, answer } => {
+            // Its question goes on, and is too late in the end.
+            if from != 0u64 && ticket != LOOK && bad_luck(mut t, trouble.lose) { w.note("an answer of $sender  LOST"); return true }
             if ticket == LOOK { w.looked = .Some(move answer); return true }
             if ticket >= MEMBER {
                 let (g, i) = group_of(ticket)

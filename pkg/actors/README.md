@@ -46,7 +46,9 @@ And these are used with
 | `ctx.run(job, within, then)`, see below | |
 | `ctx.ask_all(..)`, `ctx.ask_some(..)`, `ctx.ask_first(..)`: many at once, see below | |
 
-`ctx.me` is the actor itself. A function that wants no more than that takes `ctx` without `mut`. What is given as `then`
+`ctx.send` takes only a function that returns nothing. To have something done and not wait for its answer, write one that returns nothing, and let both share a helper.
+
+`ctx.me` is the actor itself, and `ctx.me.number` its number, a `u64`. A function that wants no more than that takes `ctx` without `mut`. What is given as `then`
 stays with the actor that asks: the other is only told where to send its answer.
 
 - The state, and every type that is sent, derives `bind.Pack`. `Option`, `Vec` and `Map` of such types will do.
@@ -54,7 +56,8 @@ stays with the actor that asks: the other is only told where to send its answer.
   type of its own, named differently from its service, so that the compiler knows who understands what. A struct that holds an id is cloned, not `Copy`.
 - An actor starts when first used, or by `ctx.start` if its `start` takes more than `me`: see below. Ids compare by number:
   `a == b`, `a < b`, `a.number`. A number that you choose is below 2^48. An actor may send to and ask itself.
-- `ctx` is not among the arguments of `msg_x` and `then_x`, nor is the `Reply`: a function can start to send
+- `msg_x`, `job_x` and `then_x` take every `str` and `Vec<u8>` by `move`, also where `x` only reads it: `Bank.msg_label(name.clone())`, or `name` taken by `move`.
+- `ctx` comes last: `fn told(mut s: Account, reply: actors.Reply<u64>, who: u64, mut ctx: ..)`. It is not among the arguments of `msg_x` and `then_x`, nor is the `Reply`: a function can start to send
   without its callers noticing, and one that takes nothing else is `Bank.then_done()`. Every function of the service is a
   message, and one that answers may take `ctx`, too; a helper stands outside of it. Only `start` takes no `ctx`: what is to be sent
   or timed at once goes in a function of its own, which whoever starts the actor sends it right after. A `Vec` or `str` that a function keeps, it takes by `move`: `move parts: Vec<u64>`.
@@ -168,7 +171,7 @@ Running some on one node, as in a test. The pool of one kind is an `actors.Pool<
         }
     }
 
-`settle` waits until everything sent has been handled and answered. The block runs among other tasks, so it returns what
+`settle` waits until everything sent has been handled and answered, timers of up to a second included. The block runs among other tasks, so it returns what
 it finds and the test asserts on that. As a node, a pool is run by `serve` (see `apps/actordemo`).
 
 ## Testing
@@ -206,6 +209,9 @@ command with `--engine vm` in place of `--engine native` looks for a shorter one
 - Write a rule for everything that must not get lost or come from nowhere: money, stock, places, and that nothing stays under
   way. What no rule looks at is not tested. Check too that all goes well without trouble, or a program that refuses everything passes.
 - `w.look` takes only what answers, and handles it at once, before any mail, and like any other message it can change the actor or start timers.
+  For a function that returns `actors.Later<R>` it gives the `R`, too: what is under way goes on, without trouble, until it is there. Jobs fail in it.
+- To ask in the midst of trouble, write an actor for the test that asks and notes the replies, and list it with the others in a second enum:
+  `@derive(actors.Kinds) pub enum Tried { Bank(Bank.Msg), Probe(Probe.Msg) }`.
 - `Trouble`: `crash` and `slow` happen one time in 10 unless you say otherwise: `crash: 5` is one in 5, and 0 is never. A crashed actor has lost its
   state, so sums hold only with `crash: 0`, or with those that hold the money `steady: [actors.any(Bank.id(1))]`.
 - `until: .Some(std.time.seconds(60))` stops a run after a minute, before what comes later: mail is handled, longer timers wait for the next `run`.
@@ -215,7 +221,8 @@ command with `--engine vm` in place of `--engine native` looks for a shorter one
   `overtake` lets an undo come before what it undoes, so without it the mark that an undo leaves is not tested.
 - Actors that never rest, as with a timer that starts itself again, need `until: .Some(std.time.seconds(60))`. A run that takes
   more than `steps` (20,000) messages fails. Those that ask again at once when it is late can get there with a `slow` below 4.
-- Actors with jobs: `w.run_with(trouble, { job => .Some(Disk.perform(job)) })`, with a layer for the test provided.
+- Actors with jobs: `w.run_with(trouble, { job => .Some(Disk.perform(job)) })`, with a layer for the test provided. `.None` is a job that fails. `Gen` cannot be
+  used in there: let it choose before the run.
 - Families do not restart each other in a `World`, and nothing runs at the same moment: for those there is `local`.
 
 ## Answers that come later
@@ -254,6 +261,10 @@ Whoever asks a stall for its price does so as ever, with `Stalls.msg_price()`, a
 - `priced` may return a `Later`, too, and ask on. If the actor crashes on the way, whoever asked first hears `Down`.
 - Meanwhile the actor goes on with other messages, so look at the state again: two may ask for the price before the first answer is in.
 - Give what is asked on less time than whoever asks has, or the answer comes too late for them.
+- One limit for several steps, or parts with limits or types of their own at the same time: ask yourself. Each part is a function of its own
+  that returns a `Later`, and `ctx.ask_all([actors.to(ctx.me, Stalls.msg_part(1)), ..], limit, Stalls.then_joined())` joins them.
+- What is asked for once and then known for a while: keep it as an `Option` in the state, and clear it with a timer. While the first
+  answer is under way nothing is known yet, so whoever comes meanwhile asks as well. Do not tell them that there is none.
 
 Many at once, actors and jobs alike. The list holds `actors.to(id, X.msg_x())` and `actors.job(Disk.job_x())`, which all answer the same type:
 
@@ -263,7 +274,9 @@ Many at once, actors and jobs alike. The list holds `actors.to(id, X.msg_x())` a
 | `ctx.ask_some(3, list, within, then)` | the third that is `Got`, or when there cannot be so many | the same |
 | `ctx.ask_first(list, within, then)` | the first that is `Got` | `reply: actors.Reply<R>`: `Down` if none was |
 
-- `within` is for all of them together. Those that are missing then, or were not waited for, are `TooLate`, and may still do what they were asked.
+- `within` is for all of them together. Those that are missing then, or were not waited for, are `TooLate`, and may still do what they were asked. Their answers are dropped.
+- An empty list ends at once: with no replies, or with `Down` for `ask_first`.
+- A list that several functions need is a `Vec<actors.Question<u64>>`, for questions that answer a `u64`. Name that type where a `let` holds the list, too.
 - They need no `Later`: with a function that returns nothing they are used in any function, as `ctx.ask` is.
 - For answers of different types ask one after the other, or let both answer one enum.
 
@@ -277,6 +290,7 @@ What the compiler says when these are mixed up. `Then<Shop, X, Y>` is what `then
 | ``found `actors.Then<.., actors.Reply<..>, ..>` `` in `ask_all` or `ask_some` | `x` takes `replies: Vec<actors.Reply<R>>`. |
 | ``found `actors.Then<.., std.Vec<..>, ..>` `` in `ask` or `ask_first` | `x` takes `reply: actors.Reply<R>`. |
 | ``found `[..actors.Asked<..>..]` `` or `Job` | Each in the list is `actors.to(id, X.msg_x())` or `actors.job(..)`. |
+| ``found `actors.Asked<..>` `` in `ctx.send`, `pool_send` or `w.send` | That function answers, so it is asked, not sent. |
 | ``a `linear` value must be consumed`` | One of two answers is dropped: ask both with `ctx.ask_all`. |
 
 ## Files, networks and timers
