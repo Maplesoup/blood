@@ -467,8 +467,10 @@ twice as many as meanwhile in the release before. An actor whose step crashes is
 - `tree.blood`: families: falls, restarts and halts.
 - `sim.blood`: the pool run by one thread in an order that a test draws, so that a failure can be repeated.
 - `node.blood`: the pool, the grid and real sockets together.
-- `hosts/region.c`: memory regions, linked into the host program. It turns off Blood's own reuse of freed blocks, which a program that already has threads
-  when it first calls Blood cannot do: `Room.table` ends that one.
+- `system.blood`: a whole system as a library, for `actors run`. `record.blood`: what a program says it is made of, and
+  `steps.blood`: what a migration is written with.
+- `hosts/region.c`: memory regions, linked into the host program or, with `ACTORS_LIBRARY`, into a library. Blood's own reuse
+  of freed blocks has to be off, which `Room.table` sees to. It ends a program where Blood had threads before that.
 
     sh pkg/actors/check.sh            # every test, compiled once
     sh pkg/actors/check.sh 100        # and with a hundred seeds

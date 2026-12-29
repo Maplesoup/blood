@@ -46,6 +46,8 @@ fn full(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? pat
 
 // ---- Running ----
 
+fn answers(at: u64) -> bool needs { std.sys.Net } { try { let c = std.sys.Net.connect(actors.sock(at), .Some(std.os.Timespec { sec: 1i64, nsec: 0i64 }))?; std.sys.Net.close_quiet(move c); true } catch { _ => false } }
+
 fn run(path: str, a: Args) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
     let base = num(arg(a, "port", "7900"))
     let machine = num(arg(a, "machine", "1"))
@@ -53,8 +55,15 @@ fn run(path: str, a: Args) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock
     let join: Option<(u64, u64)> = if arg(a, "join", "") == "" { .None } else {
         let (m, at) = cut(arg(a, "join", ""), "@")
         let (ip, port) = cut(at, ":")
-        // Any of its places may be the one in use: the first is where a system starts out.
-        .Some(((num(m) - 1u64) * 4u64 + 1u64, (ip_word(ip) << 16u64) | (num(port) + (num(m) - 1u64) * 4u64 + 1u64)))
+        // It has four places and moves with each release: whichever answers is in use.
+        let found: Option<(u64, u64)> = .None
+        for k in 1u64..5u64 {
+            let node = (num(m) - 1u64) * 4u64 + k
+            let at = (ip_word(ip) << 16u64) | (num(port) + node)
+            if found is .None && answers(at) { found = .Some((node, at)) }
+        }
+        if found is .None { return "no system of machine ${m} answers at $at" }
+        found
     }
     let word = ""
     for b in std.sys.Random.bytes(16u64) ?? { return "no random numbers here" } { word.push("${b.to_u64() + 100u64}") }
@@ -126,7 +135,8 @@ fn change(first: str, trial: u64) -> str needs { std.sys.Fs, std.sys.Net, std.sy
     if r != "ok" { return if r.starts_with("no: ") { r[4u64..r.len()].clone() } else { r } }
     for _ in 0u64..1500u64 {
         let s = ask("status")
-        if line_of(s, "now") is .Some(n) { if n.n[2] == 64u64 {
+        let old = if line_of(s, "leaving") is .Some(o) { o.n[2] } else { 0u64 }
+        if line_of(s, "now") is .Some(n) { if n.n[2] > 0u64 && old == 0u64 && n.n[1] == 1u64 {
             say("release ${n.n[0]} has taken over, with ${n.n[3]} actors")
             if line_of(s, "leaving") is .Some(o) { if o.n[7] > 0u64 { say("release ${o.n[0]} stays until its last ${o.n[7]} questions and timers are done") } }
             return ""

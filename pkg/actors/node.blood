@@ -142,7 +142,9 @@ priv fn for_all(move all: Vec<(u64, Kept)>, old: u64, mut stuck: u64) -> Vec<(u6
 /// `m` as it goes to another node, in both forms while release `old` runs somewhere and has words for it.
 priv fn letter_of<M: bind.Pack>(m: M, old: u64) -> Vec<u8> needs { Past } {
     let me = Past.release()
-    let bytes: Vec<u8> = [LETTER]
+    // Most fit in this, and need one block.
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(32u64)
+    bytes.push(LETTER)
     bind.Pack.pack(me, mut bytes.items)
     let head = bytes.len()
     bind.Pack.pack(m, mut bytes.items)

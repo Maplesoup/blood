@@ -10,7 +10,7 @@
 namespace actors
 
 /// The number of a message on its way to another program: from its name, so that it stays when others come and go.
-priv fn say_number(name: str) -> u64 { 2u64 + (number_of(name) >> 24u64) }
+priv fn say_number(name: str) -> u64 { 2u64 + (number_of(name) >> 44u64) }
 
 pub fn two_texts(a: str, b: str) -> str { "$a$b" }
 

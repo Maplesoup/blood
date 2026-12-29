@@ -100,6 +100,7 @@ pub fn quarrels(was: Record, now: Record, without: Vec<str>) -> Vec<str> {
                 hit = true
                 if !same(was, now, s.takes, t.takes) || !same(was, now, s.gives, t.gives) { out.push("`$full` was `(${plain(s.takes)})${gives(s)}` in release ${was.release} and is `(${plain(t.takes)})${gives(t)}`, or a type in it has changed. While one release takes over from the other, both send it: give the new one a name of its own, and keep `${s.name}` as it was") }
             }
+            for t in n.says { if t.number == s.number && t.name != s.name { out.push("`$full` of release ${was.release} and `${t.name}` get the same number, which is made from the name: call the new one something else") } }
             if !hit && !without.contains(full) { out.push("`$full` is gone, and the actors of release ${was.release} still send it while they are being moved. Keep it for one more release. If it may be lost, add `--without $full`") }
         }
     }
