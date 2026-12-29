@@ -118,16 +118,17 @@ impl bind.Pack for Parcel {
 }
 
 /// What a question comes back with.
-@derive(bind.Pack) pub enum Answer { Got { parcel: Parcel }, Down }
+/// `Late` and `Each` are for those who asked many: what is missing, and what came of all of them.
+@derive(bind.Pack) pub enum Answer { Got { parcel: Parcel }, Down, Late, Each { all: Vec<Answer> } }
 
 /// Where a function of an actor with state `S` stands: `me` is that actor, and what it sends and asks goes out from
 /// here once the function has finished.
 pub linear struct Context<S> { me: Id<S>, priv raw: Going = Going {}, priv kit: Kit = Kit {} }
-priv struct Going { data: Parcel = Parcel {}, one: Option<Sent> = .None, two: Option<Sent> = .None, more: Vec<Sent> = [], jobs: Vec<RawJob> = [], job_at: u64 = 0u64 }
+priv struct Going { data: Parcel = Parcel {}, one: Option<Sent> = .None, two: Option<Sent> = .None, more: Vec<Sent> = [], jobs: Vec<RawJob> = [], job_at: u64 = 0u64, group: u64 = 0u64, member: u64 = 0u64 }
 /// The answer is apart, so that a message that asks nothing does not carry room for one along.
 pub linear struct RawOut { priv kit: Kit = Kit {}, priv going: Going = Going {}, priv answer: Option<Given> = .None }
 
-@derive(Copy) priv enum Sent { To { key: u64 }, Later { ns: u64 }, Ask { key: u64, ns: u64 }, Run { ns: u64 } }
+@derive(Copy) priv enum Sent { To { key: u64 }, Later { ns: u64 }, Ask { key: u64, ns: u64 }, Run { ns: u64 }, Many { count: u64, enough: u64, ns: u64 }, Member { key: u64 }, JobMember { ns: u64 } }
 
 /// Something to tell an actor with state `S`: made by `msg_x`, for a function `x` that returns nothing.
 pub struct Told<S> { priv data: Parcel }
@@ -135,9 +136,23 @@ pub struct Told<S> { priv data: Parcel }
 pub struct Asked<S, R> { priv data: Parcel }
 /// What a new actor with state `S` begins with: made by `msg_start`, for a `start` that takes more than `me`.
 pub struct Start<S> { priv data: Parcel }
-/// What an actor with state `S` does with an answer of type `R`: made by `then_x`, for its function `x` that takes a
-/// `Reply<R>`.
-pub struct Then<S, R> { priv data: Parcel }
+/// What an actor with state `S` does with an answer: made by `then_x`, for its function `x` that takes `R`, a `Reply<..>` or
+/// a `Vec<Reply<..>>` for those of many. `A` is what asking gives: `Later<..>` when `x` returns something, `()` when it does not.
+pub struct Then<S, R, A> { priv data: Parcel, priv gives: A }
+
+/// The answer to a question, given now ([[now]]) or by another function: what `ctx.ask` and its like give when their `then` is
+/// a function that returns something. A function that answers returns it, and so the compiler sees to it that there is one answer.
+pub linear struct Later<R> { priv now: Option<R> }
+/// `answer`, at once.
+pub fn now<R>(move answer: R) -> Later<R> { Later<R> { now: .Some(answer) } }
+
+/// One of many that are asked together: made by [[to]] or [[job]].
+pub struct Question<R> { priv whom: Whom, priv marks: Option<R> = .None }
+priv enum Whom { Actor { key: u64, data: Parcel }, Job { raw: RawJob } }
+/// The question `m` to the actor `whom`.
+pub fn to<T, R>(whom: Id<T>, move m: Asked<T, R>) -> Question<R> { let Asked { data } = move m; Question<R> { whom: .Actor { key: key_of(whom), data } } }
+/// A job to be done.
+pub fn job<R>(move j: Job<R>) -> Question<R> { let Job { raw } = move j; Question<R> { whom: .Job { raw } } }
 
 /// A job that answers `R`, made by `job_x`.
 pub struct Job<R> { priv raw: RawJob }
@@ -170,22 +185,50 @@ pub fn Context.after<S>(mut c: Context<S>, delay: std.time.Duration, move m: Tol
 
 /// Asks `to`. Its answer goes to `then`, or `TooLate` after `within`. `then` stays here: whoever is asked is only told
 /// where to send the answer.
-pub fn Context.ask<S, T, R>(mut c: Context<S>, to: Id<T>, move m: Asked<T, R>, within: std.time.Duration, move then: Then<S, R>) {
+pub fn Context.ask<S, T, R, A: ?Discard>(mut c: Context<S>, to: Id<T>, move m: Asked<T, R>, within: std.time.Duration, move then: Then<S, Reply<R>, A>) -> A {
     let Asked { data } = move m
-    let Then { data: after_it } = move then
+    let Then { data: after_it, gives } = move then
     note(mut c.raw, .Ask { key: key_of(to), ns: ns_of(within) })
     pour(mut c.raw.data, move data)
     // Read back in this order, too.
     pour(mut c.raw.data, move after_it)
+    move gives
+}
+
+/// Asks all of `questions`. Their answers go to `then` together, once there are all of them or `within` has passed: a `Reply` for
+/// each, in the same order, and those missing are `TooLate`.
+pub fn Context.ask_all<S, R, A: ?Discard>(mut c: Context<S>, questions: [Question<R>], within: std.time.Duration, move then: Then<S, Vec<Reply<R>>, A>) -> A { let n = questions.len(); many(mut c.raw, questions, n, within, move then) }
+/// [[Context.ask_all]] that is content with `enough` that are `Got`. It ends sooner when there cannot be so many any more.
+pub fn Context.ask_some<S, R, A: ?Discard>(mut c: Context<S>, enough: u64, questions: [Question<R>], within: std.time.Duration, move then: Then<S, Vec<Reply<R>>, A>) -> A { let n = std.num.min(enough, NO_MORE); many(mut c.raw, questions, n, within, move then) }
+/// Asks all of `questions`, and only the first that is `Got` goes to `then`. `Down` when none was, `TooLate` when none was in time.
+pub fn Context.ask_first<S, R, A: ?Discard>(mut c: Context<S>, questions: [Question<R>], within: std.time.Duration, move then: Then<S, Reply<R>, A>) -> A { many(mut c.raw, questions, FIRST, within, move then) }
+
+/// Questions that can be asked together at most, and what stands for the first answer alone.
+pub const NO_MORE: u64 = 1_048_575u64
+pub const FIRST: u64 = 0xFFFF_FFFF_FFFFu64
+priv fn many<S, R, X, A: ?Discard>(mut raw: Going, questions: [Question<R>], enough: u64, within: std.time.Duration, move then: Then<S, X, A>) -> A {
+    let Then { data: after_it, gives } = move then
+    let ns = ns_of(within)
+    if questions.len() > NO_MORE { corrupt<()>() }
+    note(mut raw, .Many { count: questions.len(), enough, ns })
+    pour(mut raw.data, move after_it)
+    for q in questions {
+        match q.whom.clone() {
+            .Actor { key, data } => { note(mut raw, .Member { key }); pour(mut raw.data, move data) }
+            .Job { raw: j } => { note(mut raw, .JobMember { ns }); raw.jobs.push(move j) }
+        }
+    }
+    move gives
 }
 
 /// Has `job` done on another thread. Its answer goes to `then`, or `TooLate` after `within`.
-pub fn Context.run<S, R>(mut c: Context<S>, move job: Job<R>, within: std.time.Duration, move then: Then<S, R>) {
+pub fn Context.run<S, R, A: ?Discard>(mut c: Context<S>, move job: Job<R>, within: std.time.Duration, move then: Then<S, Reply<R>, A>) -> A {
     let Job { raw } = move job
-    let Then { data } = move then
+    let Then { data, gives } = move then
     note(mut c.raw, .Run { ns: ns_of(within) })
     c.raw.jobs.push(move raw)
     pour(mut c.raw.data, move data)
+    move gives
 }
 
 /// Nanoseconds; a negative time is none.
@@ -326,7 +369,8 @@ priv fn going_clear(mut g: Going) {
 pub fn asked_of<S, R>(move data: Parcel) -> Asked<S, R> { Asked<S, R> { data } }
 pub fn start_of<S>(move data: Parcel) -> Start<S> { Start<S> { data } }
 pub fn start_data<S>(move m: Start<S>) -> Parcel { let Start { data } = move m; move data }
-pub fn then_of<S, R>(move data: Parcel) -> Then<S, R> { Then<S, R> { data } }
+pub fn then_of<S, R>(move data: Parcel) -> Then<S, R, ()> { Then<S, R, ()> { data, gives: () } }
+pub fn later_of<S, R, A>(move data: Parcel) -> Then<S, R, Later<A>> { Then<S, R, Later<A>> { data, gives: Later<A> { now: .None } } }
 /// The parcel of something sent from outside of actors.
 pub fn told_data<S>(move m: Told<S>) -> Parcel { let Told { data } = move m; move data }
 pub fn asked_data<S, R>(move m: Asked<S, R>) -> Parcel { let Asked { data } = move m; move data }
@@ -334,14 +378,15 @@ pub fn job_of<R>(service: u64, move data: Parcel) -> Job<R> { Job<R> { raw: RawJ
 @inline pub fn new_parcel() -> Parcel { Parcel {} }
 pub fn nobody() -> Asker { Asker {} }
 pub fn late<R>() -> Reply<R> { .TooLate }
+pub fn late_each<R>() -> Vec<Reply<R>> { [] }
 pub fn is_down() -> Answer { .Down }
 
-pub fn opened<R: bind.Pack>(move a: Answer) -> Reply<R> { match move a { .Got { parcel } => .Got(unpack_from<R>(mut parcel)), .Down  => .Down } }
-pub fn opened_text(move a: Answer) -> Reply<str> { match move a { .Got { parcel } => .Got(unpack_from_text(mut parcel)), .Down  => .Down } }
-pub fn opened_blob(move a: Answer) -> Reply<Vec<u8>> { match move a { .Got { parcel } => .Got(unpack_from_blob(mut parcel)), .Down  => .Down } }
+pub fn opened<R: bind.Pack>(move a: Answer) -> Reply<R> { match move a { .Got { parcel } => .Got(unpack_from<R>(mut parcel)), .Down | .Each { .. } => .Down, .Late => .TooLate } }
+pub fn opened_text(move a: Answer) -> Reply<str> { match move a { .Got { parcel } => .Got(unpack_from_text(mut parcel)), .Down | .Each { .. } => .Down, .Late => .TooLate } }
+pub fn opened_blob(move a: Answer) -> Reply<Vec<u8>> { match move a { .Got { parcel } => .Got(unpack_from_blob(mut parcel)), .Down | .Each { .. } => .Down, .Late => .TooLate } }
 
-pub fn opened_word(move a: Answer) -> Reply<u64> { match move a { .Got { parcel } => .Got(unpack_from_word(mut parcel)), .Down  => .Down } }
-pub fn opened_id<S>(move a: Answer) -> Reply<Id<S>> { match move a { .Got { parcel } => .Got(unpack_from_id<S>(mut parcel)), .Down  => .Down } }
+pub fn opened_word(move a: Answer) -> Reply<u64> { match move a { .Got { parcel } => .Got(unpack_from_word(mut parcel)), .Down | .Each { .. } => .Down, .Late => .TooLate } }
+pub fn opened_id<S>(move a: Answer) -> Reply<Id<S>> { match move a { .Got { parcel } => .Got(unpack_from_id<S>(mut parcel)), .Down | .Each { .. } => .Down, .Late => .TooLate } }
 
 pub fn answer_word(x: u64) -> Answer { let p = Parcel {}; pack_in_word(mut p, x); .Got { parcel: p } }
 pub fn answer_id<S>(x: Id<S>) -> Answer { answer_word(key_of(x)) }
@@ -354,9 +399,12 @@ pub fn opened_any<R: bind.Pack>(move a: Answer) -> Reply<R> {
             else if parcel.blob is .Some(_) { let b = unpack_from_blob(mut parcel); pack_in(mut parcel, b) }
             .Got(unpack_from<R>(mut parcel))
         }
-        .Down  => .Down
+        .Down | .Each { .. } => .Down
+        .Late => .TooLate
     }
 }
+/// What came of many questions.
+pub fn opened_each<R: bind.Pack>(move a: Answer) -> Vec<Reply<R>> { let v: Vec<Reply<R>> = []; if move a is .Each { all } { for x in move all { v.push(opened_any<R>(move x)) } }; v }
 pub fn answer<R: bind.Pack>(x: R) -> Answer { let p = Parcel {}; pack_in(mut p, x); .Got { parcel: p } }
 pub fn answer_text(move x: str) -> Answer { .Got { parcel: Parcel { text: .Some(move x) } } }
 pub fn answer_blob(move x: Vec<u8>) -> Answer { .Got { parcel: Parcel { blob: .Some(move x) } } }
@@ -382,9 +430,14 @@ pub fn blob_buffer(b: Vec<u8>) -> [u8] { b.view_of() }
     std.mem.swap(mut kit, mut hand)
     kit_drop(move kit)
     let out: Outbox<M> = Outbox { jobs: move jobs, answer: move answer }
-    let n = (if one is .Some(_) { 1u64 } else { 0u64 }) + (if two is .Some(_) { 1u64 } else { 0u64 }) + more.len()
-    for i in 0u64..n {
-        let s: Sent = if i == 0u64 { one ?? more[0u64] } else if i == 1u64 { two ?? more[0u64] } else { more[i - 2u64] }
+    let all: Vec<Sent> = []
+    if one is .Some(s) { all.push(s) }
+    if two is .Some(s) { all.push(s) }
+    for s in more { all.push(s) }
+    let i = 0u64
+    while i < all.len() {
+        let s = all[i]
+        i += 1u64
         match s {
             .To { key } => { let msg: M = Protocol.read(mut data); if out.step is .None { out.send(key, move msg) } else { out.steps.push(.Mail { mail: Mail<M> { key, msg } }) } }
             .Later { ns } => out.then(.Ask { ask: Ask<M> { what: .Wait, within: ns, otherwise: Protocol.read(mut data) } })
@@ -393,6 +446,13 @@ pub fn blob_buffer(b: Vec<u8>) -> [u8] { b.view_of() }
                 out.then(.Ask { ask: Ask<M> { what: .Actor { key, question }, within: ns, otherwise: Protocol.read(mut data) } })
             }
             .Run { ns } => out.then(.Ask { ask: Ask<M> { what: .Job, within: ns, otherwise: Protocol.read(mut data) } })
+            .Many { count, enough, ns } => {
+                let otherwise: M = Protocol.read(mut data)
+                let parts: Vec<OneOf<M>> = []
+                for _ in 0u64..count { if all[i] is .Member { key } { let question: M = Protocol.read(mut data); parts.push(OneOf<M> { ask: .Some((key, move question)) }) } else { parts.push(OneOf<M> { ask: .None }) }; i += 1u64 }
+                out.then(.Ask { ask: Ask<M> { what: .Many { parts, enough }, within: ns, otherwise } })
+            }
+            .Member { .. } | .JobMember { .. } => ()
         }
     }
     move out
@@ -400,6 +460,12 @@ pub fn blob_buffer(b: Vec<u8>) -> [u8] { b.view_of() }
 
 /// Answers `q`, by way of what a function sends.
 pub fn give_answer(mut out: RawOut, q: Asker, move a: Answer) { out.answer = .Some(Given { to: q, answer: a }) }
+/// Does so if there is an answer now. If not, `q` has gone along with what was asked.
+pub fn give_later<R: bind.Pack>(mut out: RawOut, q: Asker, move x: Later<R>) { let Later { now } = move x; if move now is .Some(r) { give_answer(mut out, q, answer(r)) } }
+pub fn give_later_text(mut out: RawOut, q: Asker, move x: Later<str>) { let Later { now } = move x; if move now is .Some(r) { give_answer(mut out, q, answer_text(move r)) } }
+pub fn give_later_blob(mut out: RawOut, q: Asker, move x: Later<Vec<u8>>) { let Later { now } = move x; if move now is .Some(r) { give_answer(mut out, q, answer_blob(move r)) } }
+pub fn give_later_word(mut out: RawOut, q: Asker, move x: Later<u64>) { let Later { now } = move x; if move now is .Some(r) { give_answer(mut out, q, answer_word(r)) } }
+pub fn give_later_id<S>(mut out: RawOut, q: Asker, move x: Later<Id<S>>) { let Later { now } = move x; if move now is .Some(r) { give_answer(mut out, q, answer_id(r)) } }
 
 // ---- Messages for people to read ----
 
@@ -411,6 +477,7 @@ pub fn tale_text(mut t: str, x: str) { tale_comma(mut t); t.push("'$x'") }
 pub fn tale_flag(mut t: str, x: bool) { tale_comma(mut t); t.push("$x") }
 pub fn tale_other(mut t: str) { tale_comma(mut t); t.push("..") }
 pub fn tale_reply<R>(mut t: str, r: Reply<R>) { tale_comma(mut t); t.push(match r { .Got(_) => "Got(..)", .TooLate => "TooLate", .Down => "Down" }) }
+pub fn tale_each<R>(mut t: str, r: Vec<Reply<R>>) { tale_comma(mut t); let n = 0u64; for x in r { if x is .Got(_) { n += 1u64 } }; t.push("$n of ${r.len()}") }
 pub fn tale_reply_word(mut t: str, r: Reply<u64>) { tale_comma(mut t); t.push(match r { .Got(n) => "Got($n)", .TooLate => "TooLate", .Down => "Down" }) }
 pub fn tale_reply_flag(mut t: str, r: Reply<bool>) { tale_comma(mut t); t.push(match r { .Got(n) => "Got($n)", .TooLate => "TooLate", .Down => "Down" }) }
 pub fn tale_end(move t: str) -> str { t.push(")"); move t }

@@ -19,6 +19,11 @@ pub service Bank {
     }
     fn pay(mut s: Account, amount: u64) { s.seen += 1u64; s.paid += amount }
     fn balance(s: Account) -> u64 { s.paid }
+    /// What this account and `other` have together, which this one has to ask for first.
+    fn joint(s: Account, other: actors.Id<Account>, mut ctx: actors.Context<Account>) -> actors.Later<u64> {
+        ctx.ask(other, Bank.msg_balance(), std.time.seconds(3), Bank.then_joined(s.paid))
+    }
+    fn joined(_s: Account, reply: actors.Reply<u64>, mine: u64) -> u64 { if reply is .Got(n) { mine + n } else { mine } }
     fn memo(mut s: Account, move text: str) { s.memo = move text }
     /// Pays one here, then hops on `left` times: to the next of `among` accounts, or to any by `x`.
     fn hop(mut s: Account, left: u64, among: u64, x: u64, mut ctx: actors.Context<Account>) {
@@ -60,15 +65,29 @@ pub service Bank {
 @derive(actors.Actor)
 pub service Clerk {
     fn start(_me: actors.Id<Round>) -> Round { Round { asked: 0u64, wrong: 0u64 } }
-    /// Asks one account of `among` after another, `left` times more. Each answer pays that account 1.
-    fn poll(mut s: Round, left: u64, among: u64, mut ctx: actors.Context<Round>) {
+    /// Asks one account of `among` after another, `left` times more. Each answer pays that account 1. With `how` 1 the account
+    /// has to ask another first; with 2 four are asked at once, and with 3 the first of these to answer will do.
+    fn poll(mut s: Round, left: u64, among: u64, how: u64, mut ctx: actors.Context<Round>) {
         s.asked += 1u64
-        let who = Bank.id((ctx.me.number + 1u64 + left) % among)
-        ctx.ask(who, Bank.msg_balance(), std.time.seconds(5), Clerk.then_polled(who, left, among))
+        let n = ctx.me.number + 1u64 + left
+        let who = Bank.id(n % among)
+        let four = [actors.to(Bank.id((n + k * 37u64) % among), Bank.msg_balance()) for k in 0u64..4u64]
+        match how {
+            0 => ctx.ask(who, Bank.msg_balance(), std.time.seconds(5), Clerk.then_polled(who, left, among, how))
+            1 => ctx.ask(who, Bank.msg_joint(Bank.id((n * 7u64 + 3u64) % among)), std.time.seconds(5), Clerk.then_polled(who, left, among, how))
+            2 => ctx.ask_all(four, std.time.seconds(5), Clerk.then_polled_all(who, left, among, how))
+            _ => ctx.ask_first(four, std.time.seconds(5), Clerk.then_polled(who, left, among, how))
+        }
     }
-    fn polled(mut s: Round, reply: actors.Reply<u64>, who: actors.Id<Account>, left: u64, among: u64, mut ctx: actors.Context<Round>) {
+    fn polled_all(mut s: Round, replies: Vec<actors.Reply<u64>>, who: actors.Id<Account>, left: u64, among: u64, how: u64, mut ctx: actors.Context<Round>) {
+        let all = true
+        for r in replies { if !(r is .Got(_)) { all = false } }
+        if all && replies.len() == 4u64 { ctx.send(who, Bank.msg_pay(1u64)) } else { s.wrong += 1u64 }
+        if left > 0u64 { ctx.send(ctx.me, Clerk.msg_poll(left - 1u64, among, how)) }
+    }
+    fn polled(mut s: Round, reply: actors.Reply<u64>, who: actors.Id<Account>, left: u64, among: u64, how: u64, mut ctx: actors.Context<Round>) {
         if reply is .Got(_) { ctx.send(who, Bank.msg_pay(1u64)) } else { s.wrong += 1u64 }
-        if left > 0u64 { ctx.send(ctx.me, Clerk.msg_poll(left - 1u64, among)) }
+        if left > 0u64 { ctx.send(ctx.me, Clerk.msg_poll(left - 1u64, among, how)) }
     }
 }
 
@@ -259,7 +278,7 @@ priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(n * 1_000_000u64) }
                             let askers = std.num.max(Host.knob(1u64), 1u64)
                             let from = actors.Room.now()
                             let last = (from, actors.pool_handled(p))
-                            for i in 0u64..askers { actors.pool_send(p, Clerk.id(i), Clerk.msg_poll(Host.knob(4u64) / askers - 1u64, accounts)) }
+                            for i in 0u64..askers { actors.pool_send(p, Clerk.id(i), Clerk.msg_poll(Host.knob(4u64) / askers - 1u64, accounts, Host.knob(5u64))) }
                             while actors.Room.now() - last.0 < 1_000_000_000u64 {
                                 try { std.tasks.sleep(std.time.millis(1))? } catch { std.tasks.Cancelled { .. } => break }
                                 let n = actors.pool_handled(p)

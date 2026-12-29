@@ -11,7 +11,7 @@ namespace actors
     uses: [
         Protocol, bind.Pack, std.Vec, std.Malformed, std.Option, Id, Asker, Context, RawOut, Told, Asked, Then, Reply, Answer, Parcel, Family, id_new, id_at, any_at, knows_only,
         pack_in, pack_in_text, pack_in_blob, pack_in_word, pack_in_id, pack_in_tag, unpack_from, unpack_from_text, unpack_from_blob, unpack_from_word, unpack_from_id, unpack_from_tag, new_context, told_of, asked_of, then_of, new_parcel,
-        nobody, late, is_down, Start, start_of, ItsIdComesFromStart, never_begins, opened, opened_text, opened_blob, opened_word, opened_id, answer, answer_text, answer_blob, answer_word, answer_id, no_buffer, text_buffer, blob_buffer, close_context, give_answer,
+        nobody, late, late_each, opened_each, tale_each, Later, later_of, give_later, give_later_text, give_later_blob, give_later_word, give_later_id, is_down, Start, start_of, ItsIdComesFromStart, never_begins, opened, opened_text, opened_blob, opened_word, opened_id, answer, answer_text, answer_blob, answer_word, answer_id, no_buffer, text_buffer, blob_buffer, close_context, give_answer,
         no_family, swap_state, state_of, state_in, not_a_message, pack_tag, unpack_tag, tale_begin, tale_word, tale_id, tale_text, tale_flag, tale_other, tale_reply, tale_reply_word, tale_reply_flag, tale_end, unnamed, ItGetsAnAnswer, ItTakesNoReply, ThePoolCallsIt,
     ],
 )
@@ -62,7 +62,13 @@ pub fn knows_only(kind: u64, mine: u64) -> bool { kind == mine }
 
 priv struct Part { name: str, ty: std.meta.Ty, convention: std.meta.Convention, kind: Kind }
 /// `args` says how to call it: a number is a part, `CTX` is the context.
-priv struct Op { name: str, role: Role, parts: Vec<Part>, args: Vec<(u64, std.meta.Convention)>, ret: std.meta.Ty, ret_kind: Kind, state: std.meta.Convention }
+priv struct Op { name: str, role: Role, parts: Vec<Part>, args: Vec<(u64, std.meta.Convention)>, ret: std.meta.Ty, ret_kind: Kind, state: std.meta.Convention
+    /// It returns `later`, a `Later<ret>`.
+    later: Option<std.meta.Ty> = .None
+    answers: bool = false
+}
+/// Whether whoever runs `o` owes somebody an answer.
+priv fn owes(o: Op) -> bool { o.role == .Asked || (o.role == .Answer && o.answers) }
 priv const CTX: u64 = 1000u64
 
 /// `begins`: an actor of this kind has to be started.
@@ -119,6 +125,7 @@ priv fn part_of(s: std.meta.Schema, op: str, p: std.meta.ParamSig) -> Part fails
         .Slice { .. } | .View { .. } | .Mut { .. } | .Closure { .. } | .ClosureFrom { .. } => fail no(op, "`${p.name}` of `$op` is borrowed, and what is sent must be owned: use `Vec` or `str`")
         _ => ()
     }
+    if std.meta.instance_item(s, p.ty, "actors.Later") is .Some(_) { fail no(op, "`${p.name}` of `$op` is an `actors.Later`, which can only be returned: to get an answer, take `reply: actors.Reply<R>` and name `$op` with `then_$op` when asking") }
     if std.meta.is_inout(p.convention) { fail no(op, "`${p.name}` of `$op` cannot be `mut`: only the state and `out` can") }
     Part { name: p.name.clone(), ty: p.ty, convention: p.convention, kind: kind_of(s, p.ty) }
 }
@@ -157,7 +164,11 @@ priv fn plan_actor(s: std.meta.Schema) -> (std.meta.Ty, Vec<Op>) fails { std.met
         }
         let parts: Vec<Part> = []
         let args: Vec<(u64, std.meta.Convention)> = []
-        let role: Role = if is_unit(s, o.sig.return_type) { .Told } else { .Asked }
+        let answers = !is_unit(s, o.sig.return_type)
+        let later: Option<std.meta.Ty> = if std.meta.instance_item(s, o.sig.return_type, "actors.Later") is .Some(_) { .Some(o.sig.return_type) } else { .None }
+        let ret = std.meta.instance_item(s, o.sig.return_type, "actors.Later") ?? o.sig.return_type
+        if later is .Some(_) && is_unit(s, ret) { fail no(name, "`$name` must answer something: return `actors.Later<bool>`, or nothing at all") }
+        let role: Role = if !answers { .Told } else { .Asked }
         for i in 1u64..ps.len() {
             let p = ps[i]
             if std.meta.is_instance(s, p.ty, "actors.Context", 1u64) {
@@ -167,9 +178,8 @@ priv fn plan_actor(s: std.meta.Schema) -> (std.meta.Ty, Vec<Op>) fails { std.met
             }
             // Whoever calls would otherwise have to say who is called, twice.
             if (p.name == "me" || p.name == "_me") && is_own_id(s, p.ty, st) { fail no(name, "`$name` finds out who it is from its context: take `ctx: actors.Context<State>`, with `mut` if it sends, and use `ctx.me`") }
-            if reply_in(s, p.ty) is .Some(_) {
+            if reply_in(s, p.ty) is .Some(_) || replies_in(s, p.ty) is .Some(_) {
                 if parts.len() > 0u64 || role == .Answer { fail no(name, "`$name` takes one `actors.Reply`, before anything it is told with it") }
-                if role == .Asked { fail no(name, "`$name` gets an answer, so it cannot be asked: let it return nothing") }
                 role = .Answer
             }
             args.push((parts.len(), p.convention))
@@ -179,13 +189,15 @@ priv fn plan_actor(s: std.meta.Schema) -> (std.meta.Ty, Vec<Op>) fails { std.met
             if role != .Told || parts.len() != 1u64 || !is_named(s, parts[0].ty, "actors.AnyId") { fail no(name, "`child_fell` takes the state and `child: actors.AnyId`, and returns nothing") }
             role = .ChildFell
         }
-        out.push(Op { name: name.clone(), role, parts, args, ret: o.sig.return_type, ret_kind: kind_of(s, o.sig.return_type), state: ps[0].convention })
+        out.push(Op { name: name.clone(), role, parts, args, ret, ret_kind: kind_of(s, ret), state: ps[0].convention, later, answers })
     }
     (st, out)
 }
 
 /// What an answer is, when `t` is a `Reply<R>`.
 priv fn reply_in(s: std.meta.Schema, t: std.meta.Ty) -> Option<std.meta.Ty> { std.meta.instance_item(s, t, "actors.Reply") }
+/// The same for the answers of many, a `Vec<Reply<R>>`.
+priv fn replies_in(s: std.meta.Schema, t: std.meta.Ty) -> Option<std.meta.Ty> { if std.meta.instance_item(s, t, "std.Vec") is .Some(i) { reply_in(s, i) } else { .None } }
 priv fn must_begin(ops: Vec<Op>) -> bool { for o in ops { if o.role == .Begin { return true } }; false }
 
 priv fn of_state(s: std.meta.Schema, t: std.meta.Ty, path: str, state: std.meta.Ty) -> bool { if std.meta.instance_item(s, t, path) is .Some(i) { same_ty(s, i, state) } else { false } }
@@ -266,7 +278,7 @@ priv fn get_from(mut b: std.meta.Builder, u: U, place: std.meta.Expr, p: Part) -
 }
 
 priv fn is_message(o: Op) -> bool { o.role != .Start && o.role != .Family }
-priv fn field_names(o: Op) -> Vec<str> { let v: Vec<str> = []; if o.role == .Asked { v.push("asker__") }; for p in o.parts { v.push(p.name.clone()) }; v }
+priv fn field_names(o: Op) -> Vec<str> { let v: Vec<str> = []; if owes(o) { v.push("asker__") }; for p in o.parts { v.push(p.name.clone()) }; v }
 /// A parameter of a function that is written: what may be moved on is taken by `move`.
 priv fn param(name: str, t: std.meta.Ty, c: std.meta.Convention) -> std.meta.ParamSig { std.meta.ParamSig { name: name.clone(), ty: t, convention: c, attrs: [], refined: .None } }
 priv fn part_param(p: Part) -> std.meta.ParamSig { param(p.name, p.ty, if taken(p.kind) { .Move } else { .Read }) }
@@ -325,7 +337,7 @@ priv fn message_type(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.It
     for o in ops {
         if !is_message(o) { continue }
         let fields: Vec<std.meta.Field> = []
-        if o.role == .Asked { fields.push(a_field("asker__", asker)) }
+        if owes(o) { fields.push(a_field("asker__", asker)) }
         for p in o.parts { fields.push(a_field(p.name, p.ty)) }
         variants.push(std.meta.Variant { name: o.name.clone(), fields, attrs: [] })
     }
@@ -365,7 +377,7 @@ priv fn pack_impl(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.Item 
         let n = number(mut b, tag)
         let stmts: Vec<std.meta.Expr> = [run_fn(mut b, u.s, "actors.pack_tag", [], [rd(n), io(o1)])?]
         let inits: Vec<std.meta.FieldInit> = []
-        if o.role == .Asked {
+        if owes(o) {
             let x = spot(mut b, "m_asker__")
             stmts.push(member(mut b, trait_, "pack", [asker], [rd(x), io(o1)]))
             let y = member(mut b, trait_, "unpack", [asker], [rd(bytes), io(r)])
@@ -484,24 +496,27 @@ priv fn protocol_impl(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.I
             let some = std.meta.push_expr(mut b, .EnumInit { ty: opt, type_args: [bytes], variant: "Some", fields: [init("value", one)] })
             buffers.push(message_arm(mut b, u, o.name, field_names(o), some))
         }
-        if o.role == .Asked {
+        if owes(o) {
             let l = spot(mut b, "m_asker__")
             askers.push(message_arm(mut b, u, o.name, field_names(o), l))
             let again = rebuilt(mut b, u, o, "asker__", p1)
             asked.push(message_arm(mut b, u, o.name, field_names(o), again))
         }
         if o.role == .Answer {
-            let .Some(rt) = reply_in(u.s, o.parts[0].ty) else { fail no(o.name, "`${o.name}` takes `actors.Reply<R>`") }
-            let k = kind_of(u.s, rt)
-            let types = types_for(u.s, k, rt)
-            let open = run_fn(mut b, u.s, verb(k, "opened"), types, [mv(p1)])?
+            let open = if replies_in(u.s, o.parts[0].ty) is .Some(each) { run_fn(mut b, u.s, "actors.opened_each", [each], [mv(p1)])? } else {
+                let .Some(rt) = reply_in(u.s, o.parts[0].ty) else { fail no(o.name, "`${o.name}` takes `actors.Reply<R>`") }
+                let k = kind_of(u.s, rt)
+                let types = types_for(u.s, k, rt)
+                run_fn(mut b, u.s, verb(k, "opened"), types, [mv(p1)])?
+            }
             let again = rebuilt(mut b, u, o, o.parts[0].name, open)
             answered.push(message_arm(mut b, u, o.name, field_names(o), again))
         }
         let inits: Vec<std.meta.FieldInit> = []
-        if o.role == .Asked { inits.push(init("asker__", run_fn(mut b, u.s, "actors.nobody", [], [])?)) }
+        if owes(o) { inits.push(init("asker__", run_fn(mut b, u.s, "actors.nobody", [], [])?)) }
         for i in 0u64..o.parts.len() {
             if o.role == .Answer && i == 0u64 {
+                if replies_in(u.s, o.parts[0].ty) is .Some(each) { inits.push(init(o.parts[0].name, run_fn(mut b, u.s, "actors.late_each", [each], [])?)); continue }
                 let .Some(rt) = reply_in(u.s, o.parts[0].ty) else { continue }
                 inits.push(init(o.parts[0].name, run_fn(mut b, u.s, "actors.late", [rt], [])?))
             } else { inits.push(init(o.parts[i].name, get_from(mut b, u, p0, o.parts[i])?)) }
@@ -540,6 +555,7 @@ priv fn tales(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.Expr fail
             let (how, types, shown): (str, Vec<std.meta.Ty>, bool) = if reply_in(u.s, p.ty) is .Some(rt) {
                 let one = "actors.tale_reply"
                 if kind_of(u.s, rt) == .Word { ("${one}_word", [], true) } else if std.meta.ty_node(u.s, rt) is .Bool { ("${one}_flag", [], true) } else { (one, [rt], true) }
+            } else if replies_in(u.s, p.ty) is .Some(each) { ("actors.tale_each", [each], true)
             } else if p.kind == .Word { ("actors.tale_word", [], true) }
             else if p.kind == .Text { ("actors.tale_text", [], true) }
             else if p.kind == .Who { ("actors.tale_id", types_for(u.s, p.kind, p.ty), true) }
@@ -601,7 +617,12 @@ priv fn handle_body(mut b: std.meta.Builder, u: U, ops: Vec<Op>, bodies: std.met
             else { args.push(by(how, spot(mut b, "m_${o.parts[what].name}"))) }
         }
         let called = member(mut b, u.s.target, o.name, [], args)
-        let done = if o.role == .Asked {
+        let done = if owes(o) && o.later is .Some(full) {
+            let r = spot(mut b, "r__")
+            let q = spot(mut b, "m_asker__")
+            let give = run_fn(mut b, u.s, verb(o.ret_kind, "give_later"), types_for(u.s, o.ret_kind, o.ret), [io(out), rd(q), mv(r)])?
+            let_in(mut b, "r__", full, called, give)
+        } else if owes(o) {
             let r = spot(mut b, "r__")
             let types = types_for(u.s, o.ret_kind, o.ret)
             let a = run_fn(mut b, u.s, verb(o.ret_kind, "answer"), types, [if taken(o.ret_kind) { mv(r) } else { rd(r) }])?
@@ -659,7 +680,7 @@ priv fn before_start(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.Ex
             let put = assign(mut b, s, st)
             arms.push(message_arm(mut b, u, o.name, field_names(o), put))
         }
-        if o.role == .Asked {
+        if owes(o) {
             let out = std.meta.param(mut b, 3u32)
             let q = spot(mut b, "m_asker__")
             let a = run_fn(mut b, u.s, "actors.is_down", [], [])?
@@ -723,11 +744,13 @@ priv fn msg_fn(mut b: std.meta.Builder, u: U, o: Op) -> std.meta.Item fails { st
     parcel_fn(mut b, u, o, 0u64, "${u.name}.msg_${o.name}", ret, if asked { "actors.asked_of" } else if o.role == .Begin { "actors.start_of" } else { "actors.told_of" }, types)?
 }
 
-/// `then_x(..)`: a `Then<State, R>`, the message with all but its answer.
+/// `then_x(..)`: a `Then<State, R, A>`, the message with all but its answer.
 priv fn then_fn(mut b: std.meta.Builder, u: U, o: Op) -> std.meta.Item fails { std.meta.Refused } {
-    let .Some(rt) = reply_in(u.s, o.parts[0].ty) else { fail no(o.name, "`${o.name}` takes `actors.Reply<R>`") }
-    let ret = ty(mut b, use_of(u.s, "actors.Then")?, [u.state, rt])
-    parcel_fn(mut b, u, o, 1u64, "${u.name}.then_${o.name}", ret, "actors.then_of", [u.state, rt])?
+    let rt = o.parts[0].ty
+    let gives = if owes(o) { ty(mut b, use_of(u.s, "actors.Later")?, [o.ret]) } else { std.meta.push_ty(mut b, .Unit) }
+    let ret = ty(mut b, use_of(u.s, "actors.Then")?, [u.state, rt, gives])
+    if owes(o) { parcel_fn(mut b, u, o, 1u64, "${u.name}.then_${o.name}", ret, "actors.later_of", [u.state, rt, o.ret])? }
+    else { parcel_fn(mut b, u, o, 1u64, "${u.name}.then_${o.name}", ret, "actors.then_of", [u.state, rt])? }
 }
 
 // ---- @derive(actors.Kinds) ----
@@ -989,6 +1012,7 @@ priv fn write_jobs(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
     for o in sigs {
         let name = o.sig.name
         if is_unit(s, o.sig.return_type) { fail no(name, "the job `$name` must answer something, if only `true`, so that whoever asked knows it is done") }
+        if std.meta.instance_item(s, o.sig.return_type, "actors.Later") is .Some(_) { fail no(name, "the job `$name` answers when it is done, however long it takes: let it return the answer itself") }
         let parts: Vec<Part> = []
         for p in o.sig.params { parts.push(part_of(s, name, p)?) }
         // job_x(..) -> Job<R>

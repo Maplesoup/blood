@@ -1,0 +1,45 @@
+/// The example of the guide on answers that come later, as it stands there.
+namespace actors.guide
+
+@derive(bind.Pack) pub struct Grower { n: u64 }
+@derive(actors.Actor)
+pub service Growers {
+    fn start(me: actors.Id<Grower>) -> Grower { Grower { n: me.number } }
+    fn price(s: Grower) -> u64 { 10 - s.n }
+}
+@derive(bind.Pack) pub struct Stall { price: u64 = 0 }
+
+@derive(actors.Actor)
+pub service Stalls {
+    fn start(_me: actors.Id<Stall>) -> Stall { Stall {} }
+
+    fn price(s: Stall, mut ctx: actors.Context<Stall>) -> actors.Later<u64> {
+        if s.price > 0 { return actors.now(s.price) }
+        ctx.ask(Growers.id(1), Growers.msg_price(), std.time.seconds(2), Stalls.then_priced())
+    }
+    fn priced(mut s: Stall, reply: actors.Reply<u64>) -> u64 {
+        match reply {
+            .Got(n) => { s.price = n; n }
+            .TooLate | .Down => 0
+        }
+    }
+
+    fn cheapest(_s: Stall, mut ctx: actors.Context<Stall>) -> actors.Later<u64> {
+        let all = [actors.to(Growers.id(n), Growers.msg_price()) for n in 1..6]
+        ctx.ask_all(all, std.time.seconds(2), Stalls.then_compared())
+    }
+    fn compared(_s: Stall, replies: Vec<actors.Reply<u64>>) -> u64 {
+        let least = 0
+        for r in replies { if r is .Got(n) && (least == 0 || n < least) { least = n } }
+        least
+    }
+}
+
+@derive(actors.Kinds) pub enum Fair { Growers(Growers.Msg), Stalls(Stalls.Msg) }
+
+prop "the guide's stall asks before it answers" {
+    let w: actors.World<Fair> = actors.world()
+    assert w.look(Stalls.id(1), Stalls.msg_price()) == 9u64
+    assert w.look(Stalls.id(1), Stalls.msg_price()) == 9u64
+    assert w.look(Stalls.id(1), Stalls.msg_cheapest()) == 5u64
+}

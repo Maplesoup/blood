@@ -1,5 +1,6 @@
 #!/bin/bash
 # Clerks on NODES nodes ask accounts, another kind of actor, for their balance, TOKENS (1) at a time.   bash ask_cluster.sh [QUESTIONS] [NODES]
+# HOW=1: accounts ask another before they answer. HOW=2: four accounts at once, all of them; 3: the first of them.
 # Every answer has its clerk pay that account 1, so the total must come to 10000 + QUESTIONS.
 export POLL=${1:-20000}; L=$(mktemp -d); NODES=${2:-3}; PIDS=""
 i=2; while [ $i -le $NODES ]; do ${DEMO:-/tmp/actordemo} node $i $((7700+i)) 1 7701 > $L/n$i 2>&1 & PIDS="$PIDS $!"; i=$((i+1)); done

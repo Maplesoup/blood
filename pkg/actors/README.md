@@ -44,6 +44,7 @@ And these are used with
 | `ctx.ask(to, Bank.msg_balance(), within, then)` | `actors.pool_ask(pool, to, Bank.msg_balance(), within)`, which waits and returns the `Reply` |
 | `ctx.after(delay, Bank.msg_pay(5))`, to itself | |
 | `ctx.run(job, within, then)`, see below | |
+| `ctx.ask_all(..)`, `ctx.ask_some(..)`, `ctx.ask_first(..)`: many at once, see below | |
 
 `ctx.me` is the actor itself. A function that wants no more than that takes `ctx` without `mut`. What is given as `then`
 stays with the actor that asks: the other is only told where to send its answer.
@@ -217,6 +218,67 @@ command with `--engine vm` in place of `--engine native` looks for a shorter one
 - Actors with jobs: `w.run_with(trouble, { job => .Some(Disk.perform(job)) })`, with a layer for the test provided.
 - Families do not restart each other in a `World`, and nothing runs at the same moment: for those there is `local`.
 
+## Answers that come later
+
+A function that has to ask somebody before it can answer returns `actors.Later<R>`: an answer it has, `actors.now(x)`, or that of the
+function named with `then_`, which returns the `R`. The compiler refuses a way through that ends with neither, or with two.
+
+    @derive(actors.Actor)
+    pub service Stalls {
+        fn start(_me: actors.Id<Stall>) -> Stall { Stall {} }
+
+        fn price(s: Stall, mut ctx: actors.Context<Stall>) -> actors.Later<u64> {
+            if s.price > 0 { return actors.now(s.price) }
+            ctx.ask(Growers.id(1), Growers.msg_price(), std.time.seconds(2), Stalls.then_priced())
+        }
+        fn priced(mut s: Stall, reply: actors.Reply<u64>) -> u64 {
+            match reply {
+                .Got(n) => { s.price = n; n }
+                .TooLate | .Down => 0
+            }
+        }
+
+        fn cheapest(_s: Stall, mut ctx: actors.Context<Stall>) -> actors.Later<u64> {
+            let all = [actors.to(Growers.id(n), Growers.msg_price()) for n in 1..6]
+            ctx.ask_all(all, std.time.seconds(2), Stalls.then_compared())
+        }
+        fn compared(_s: Stall, replies: Vec<actors.Reply<u64>>) -> u64 {
+            let least = 0
+            for r in replies { if r is .Got(n) && (least == 0 || n < least) { least = n } }
+            least
+        }
+    }
+
+Whoever asks a stall for its price does so as ever, with `Stalls.msg_price()`, and cannot tell the difference.
+
+- `priced` may return a `Later`, too, and ask on. If the actor crashes on the way, whoever asked first hears `Down`.
+- Meanwhile the actor goes on with other messages, so look at the state again: two may ask for the price before the first answer is in.
+- Give what is asked on less time than whoever asks has, or the answer comes too late for them.
+
+Many at once, actors and jobs alike. The list holds `actors.to(id, X.msg_x())` and `actors.job(Disk.job_x())`, which all answer the same type:
+
+| | ends with | its function takes |
+|---|---|---|
+| `ctx.ask_all(list, within, then)` | the last of them | `replies: Vec<actors.Reply<R>>`, in the order of the list |
+| `ctx.ask_some(3, list, within, then)` | the third that is `Got`, or when there cannot be so many | the same |
+| `ctx.ask_first(list, within, then)` | the first that is `Got` | `reply: actors.Reply<R>`: `Down` if none was |
+
+- `within` is for all of them together. Those that are missing then, or were not waited for, are `TooLate`, and may still do what they were asked.
+- They need no `Later`: with a function that returns nothing they are used in any function, as `ctx.ask` is.
+- For answers of different types ask one after the other, or let both answer one enum.
+
+What the compiler says when these are mixed up. `Then<Shop, X, Y>` is what `then_x(..)` made: function `x` takes an `X`, and asking gives `Y`:
+
+| | |
+|---|---|
+| ``expected `actors.Later<u64>`, found `u64` `` | The answer is known here: `actors.now(n)`. |
+| ``found `actors.Then<.., actors.Later<u64>>` `` | `x` answers, so `return` what `ctx.ask(..)` gives, from a function that returns `actors.Later<u64>`. If nobody waits for an answer, let `x` return nothing. |
+| ``found `actors.Then<.., ()>` `` | An answer is owed here and `x` returns nothing: let it return the answer. |
+| ``found `actors.Then<.., actors.Reply<..>, ..>` `` in `ask_all` or `ask_some` | `x` takes `replies: Vec<actors.Reply<R>>`. |
+| ``found `actors.Then<.., std.Vec<..>, ..>` `` in `ask` or `ask_first` | `x` takes `reply: actors.Reply<R>`. |
+| ``found `[..actors.Asked<..>..]` `` or `Job` | Each in the list is `actors.to(id, X.msg_x())` or `actors.job(..)`. |
+| ``a `linear` value must be consumed`` | One of two answers is dropped: ask both with `ctx.ask_all`. |
+
 ## Files, networks and timers
 
 A function of an actor may not wait for anything. Slow work is a job: a service of its own, whose layer may use what
@@ -283,7 +345,7 @@ Fetching a page is a job that is ready to use, and takes no thread while it wait
 - Any page that comes is `Page`, whatever its status. `Failed { why }` is for when none does.
 - `Options` allows the least: `plain` for `http://`, `private` for addresses in your own network, `public` for visitors from elsewhere.
 - A visitor whose actor is late (`within`, 30 s) gets a 504, one whose actor crashed a 500.
-- A page is answered at once, as every question is. So fetch what it needs before, with a timer, and show what the state holds.
+- A page that needs something first returns `actors.Later<web.Page>`: see [Answers that come later](#answers-that-come-later).
 - In a test, `w.look(Shops.id(1), Shops.msg_page(web.Request { url: "/shops/1" }))` needs no network, and
   `w.run_with(trouble, { job => .Some(web.Web.perform(job)) })`, with a layer for `web.Web` provided, stands in for pages elsewhere.
 - A program that runs a pool or a node itself forks `web.run(pool, options, site)` beside it.

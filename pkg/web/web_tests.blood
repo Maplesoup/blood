@@ -77,6 +77,16 @@ pub service Stalls {
         s.seen += 1
         Page.of(201, "${s.seen} ${req.method} ${req.path()} ${req.query("x") ?? "-"} ${req.header("X-Mine") ?? "-"} ${req.text()}")
     }
+    /// Fetches two other pages first.
+    fn both(_s: Stall, req: Request, mut ctx: actors.Context<Stall>) -> actors.Later<Page> {
+        let at = "http://${req.header("host") ?? ""}/stalls"
+        ctx.ask_all([actors.job(Web.job_fetch(Request { url: "$at/1?x=one" })), actors.job(Web.job_fetch(Request { url: "$at/2?x=two" }))], std.time.seconds(5), Stalls.then_fetched())
+    }
+    fn fetched(_s: Stall, replies: Vec<actors.Reply<Fetched>>) -> Page {
+        let t = ""
+        for r in replies { t.push(if r is .Got(.Page(p)) { "[${p.text()}]" } else { "[none]" }) }
+        Page.of(200, t)
+    }
 }
 @derive(actors.Kinds) pub enum Mall { Shops(Shops.Msg), Stalls(Stalls.Msg) }
 
@@ -97,7 +107,8 @@ test "visitors are answered by actors" {
     provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, actors.Room.Not88, std.tasks.Tasks = std.tasks.PoolTasks } {
         let got = local(actors.Limits {}, Options { plain: true, private: true, port: .Some(0) }, { job => no_jobs(job) }, { req =>
             let at = req.path()
-            if at.len() == 2u64 && at[0] == "stalls" { ask(Stalls.id(at[1].parse_u64() ?? 0), Stalls.msg_page(req)) } else { show(Page.of(404, "nothing here")) }
+            if at.len() == 1u64 && at[0] == "both" { ask(Stalls.id(9), Stalls.msg_both(req)) }
+            else if at.len() == 2u64 && at[0] == "stalls" { ask(Stalls.id(at[1].parse_u64() ?? 0), Stalls.msg_page(req)) } else { show(Page.of(404, "nothing here")) }
         }) { mall: actors.Pool<Mall>, port =>
             let at = "http://127.0.0.1:$port"
             for i in 0u64..20u64 { actors.pool_send(mall, Shops.id(i), Shops.msg_look(Request { url: "$at/stalls/7?x=a%20b", method: .Put, headers: [Header { name: "x-mine", value: "yes" }], body: std.bytes.of_str("what is sent") }, 5_000)) }
@@ -105,7 +116,9 @@ test "visitors are answered by actors" {
             actors.pool_send(mall, Shops.id(20), Shops.msg_look(Request { url: "$at/other" }, 5_000))
             actors.pool_send(mall, Shops.id(21), Shops.msg_look(Request { url: "$at/stalls/88" }, 5_000))
             actors.settle(mall)
-            [actors.pool_ask(mall, Shops.id(i), Shops.msg_all(), std.time.seconds(5)) for i in 0u64..22u64]
+            actors.pool_send(mall, Shops.id(22), Shops.msg_look(Request { url: "$at/both" }, 5_000))
+            actors.settle(mall)
+            [actors.pool_ask(mall, Shops.id(i), Shops.msg_all(), std.time.seconds(5)) for i in 0u64..23u64]
         }?
         let seen: Vec<bool> = [false for _ in 0u64..21u64]
         for i in 0u64..20u64 {
@@ -120,5 +133,6 @@ test "visitors are answered by actors" {
         assert p.status == 404u64 && p.text() == "nothing here"
         let p = only(got[21])
         assert p.status == 500u64
+        assert only(got[22]).text() == "[1 Method.Get [stalls, 1] one - ][1 Method.Get [stalls, 2] two - ]"
     }
 }
