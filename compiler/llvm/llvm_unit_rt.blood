@@ -471,7 +471,8 @@ priv fn write_unit_runtime(rt: RtInput, image: CrashImage) -> str fails { BodyGa
     // A job runs on whichever thread took it, over that thread's arena: what the job allocated
     // there is its own scratch, so the watermark goes back to where the job found it. Under native
     // `RtMode.Library`, guard each job invocation with its own firewall ([[write_cdylib_run_job]]).
-    if firewall {
+    if job_firewall(mode, target) {
+        if !firewall { write_trap_guard_reset(mut out, link) }
         write_cdylib_run_job(mut out, link, target, pal, rt.apple_objc)
     } else {
         out.push("define ${link}void @blood_rt_run_job(i64 %code, i64 %env) #0 {\nentry:\n  %fp = inttoptr i64 %code to ptr\n  %ep = inttoptr i64 %env to ptr\n  %wmp = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_wm)\n  %wm = load i64, ptr %wmp, align 8\n  %r = call fastcc i8 %fp(ptr %ep)\n  %dp = call ptr @llvm.threadlocal.address.p0(ptr @__blood_arena_drops)\n  %dh = load ptr, ptr %dp, align $pal\n  %has = icmp ne ptr %dh, null\n  br i1 %has, label %restore, label %fast\nrestore:\n  call void @__blood_arena_restore(i64 %wm)\n  ret void\nfast:\n  store i64 %wm, ptr %wmp, align 8\n  ret void\n}\n\n")

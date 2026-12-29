@@ -54,6 +54,16 @@ pub fn cdylib_firewall(mode: RtMode, target: LlvmTarget) -> bool {
     mode is RtMode.Library && !target_is_wasm(target)
 }
 
+/// Whether an image at `mode` lives with a runtime whose `@blood_rt_run_job` catches a trap: an embedded
+/// library, and on ELF a `--export-rt` program with the `--emit dylib` libraries on its runtime, so that
+/// `std.tasks.catch_trap` works in both and one library's crash need not end the program that loaded it.
+/// Whatever C can call there puts the armed boundary aside until it returns, as a trap must never
+/// `_longjmp` across C frames.
+pub fn job_firewall(mode: RtMode, target: LlvmTarget) -> bool {
+    cdylib_firewall(mode, target)
+        || ((mode is RtMode.HostExport || mode is RtMode.Shared) && target_profile(target).obj_format is .Elf)
+}
+
 /// Whether a target has a native thread-exit destructor hook that allocating code registers via
 /// `@__blood_arena_thread_attach`. `RtMode.Shared` calls the hook exported by its
 /// `RtMode.HostExport` host; Wasm has no host thread-exit destructor.

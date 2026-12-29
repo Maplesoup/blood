@@ -2579,18 +2579,17 @@ test "an @export root may store its own @export roots as fn values, and nobody e
     )?
     let pkg = blood.PkgMeta { id: blood.PackageId.of_root("apps/app"), trust: blood.PackageTrust.User, allow_ffi: true, is_root: true, is_external: false, caps: 0u32, test_caps: 0u32, root: "apps/app", entry: "app.main" }
     let row_pkgs: Vec<blood.PackageId> = [pkg.id.clone() for _ in 0..8]
-    let status = |src: str, name: str| -> str { cs_status_pkg(w, src, "apps/app/h.blood", name, pkg.clone(), row_pkgs.clone()) }
 
-    assert status("namespace app; @export(\"app_open\") fn open() -> u64 { app.keep(app.Offer { f: app.run }) }", "app.open") == "ok"
+    assert cs_status_pkg(w, "namespace app; @export(\"app_open\") fn open() -> u64 { app.keep(app.Offer { f: app.run }) }", "apps/app/h.blood", "app.open", pkg, row_pkgs) == "ok"
     // A plain function is no root, so it has nothing to hand on.
-    let plain = status("namespace app; fn plain() -> u64 { app.keep(app.Offer { f: app.run }) }", "app.plain")
+    let plain = cs_status_pkg(w, "namespace app; fn plain() -> u64 { app.keep(app.Offer { f: app.run }) }", "apps/app/h.blood", "app.plain", pkg, row_pkgs)
     assert std.text.starts_with(plain, "rej:service_wiring:")
     // A callback stays barred, and so does storing inside one.
-    let callback = status("namespace app; @export(\"app_open\") fn open() -> u64 { app.take_u64(app.run) }", "app.open")
+    let callback = cs_status_pkg(w, "namespace app; @export(\"app_open\") fn open() -> u64 { app.take_u64(app.run) }", "apps/app/h.blood", "app.open", pkg, row_pkgs)
     assert std.text.starts_with(callback, "rej:service_wiring:")
-    let within = status("namespace app; @export(\"app_open\") fn open() -> u64 { app.take_u64(|| -> u64 { app.keep(app.Offer { f: app.run }) }) }", "app.open")
+    let within = cs_status_pkg(w, "namespace app; @export(\"app_open\") fn open() -> u64 { app.take_u64(|| -> u64 { app.keep(app.Offer { f: app.run }) }) }", "apps/app/h.blood", "app.open", pkg, row_pkgs)
     assert std.text.starts_with(within, "rej:service_wiring:")
-    let entry = status("namespace app; @export(\"app_open\") fn open() -> u64 { app.keep(app.Offer { f: app.main }) }", "app.open")
+    let entry = cs_status_pkg(w, "namespace app; @export(\"app_open\") fn open() -> u64 { app.keep(app.Offer { f: app.main }) }", "apps/app/h.blood", "app.open", pkg, row_pkgs)
     assert std.text.starts_with(entry, "rej:")
 }
 

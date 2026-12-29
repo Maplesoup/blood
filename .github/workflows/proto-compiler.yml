@@ -45,12 +45,38 @@ jobs:
           name: blood-proto
           path: ${{ runner.temp }}/blood-dev-build
           retention-days: 5
-      - name: Tests of what this branch changes in the compiler
+  tests:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        files:
+          - compiler/check/cap_sandbox_tests.blood compiler/check/provide_tests.blood
+          - compiler/llvm/llvm_p0_tls_cone_tests.blood compiler/llvm/llvm_wasm_rt_tests.blood
+          - compiler/llvm/cdylib_trap_abi_tests.blood compiler/llvm/library_trap_firewall_tests.blood
+          - compiler/llvm/llvm_trampoline_tests.blood compiler/llvm/ffi_callback_tests.blood compiler/llvm/objc_ir_tests.blood
+          - compiler/llvm/llvm_unit_rt_tests.blood compiler/llvm/llvm_unit_unwind_tests.blood compiler/llvm/llvm_hot_unwind_tests.blood
+          - compiler/llvm/llvm_unit_tests.blood compiler/llvm/llvm_traps_tests.blood compiler/llvm/llvm_unit_rt_primitives_tests.blood
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-clang-23
+        with:
+          packages: clang-23 lld-23 llvm-23
+      - uses: actions/download-artifact@v4
+        with:
+          name: blood-proto
+          path: ${{ runner.temp }}
+      - name: Tests
         env:
           BLOOD_JOBS: 3
+          FILES: ${{ matrix.files }}
         run: |
-          B="$RUNNER_TEMP/blood-dev-build"; fail=0
-          for t in compiler/check/cap_sandbox_tests.blood compiler/check/provide_tests.blood compiler/llvm/llvm_p0_tls_cone_tests.blood compiler/llvm/llvm_wasm_rt_tests.blood; do
-            echo "== $t"; "$B" test "$t" 2>&1 | tail -40 | cut -c1-600 || true; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
+          B="$RUNNER_TEMP/blood-dev-build"; chmod +x "$B"; fail=0; export PATH=/usr/lib/llvm-23/bin:$PATH
+          for t in $FILES; do
+            echo "== $t"; "$B" test "$t" 2>&1 | tail -60 | cut -c1-600; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
           done
           exit $fail

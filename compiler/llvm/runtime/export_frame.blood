@@ -71,7 +71,7 @@ pub fn write_export_frame_runtime(mut out: str, link: str, mode: ExportFrameMode
     ensure_in_trap_global(mut out)
     write_hot_unwind(mut out, link, target)
     write_mutex_unwind(mut out, link, target)
-    let is_emb: bool = mode is ExportFrameMode.Embedded
+    let is_emb: bool = job_firewall(rt_mode, target)
     let unwind_tc_word: u64 = std.rt.TLS_UNWIND_TRAP_CODE / 8u64
     let unwind_fallback: u64 = std.rt.TRAP_ASSERTION_FAILED.to_u64()
     let unwind_tc_set: str = if is_emb {

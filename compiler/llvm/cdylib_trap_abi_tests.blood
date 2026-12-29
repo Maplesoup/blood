@@ -478,7 +478,10 @@ test "cdylib worker firewall: blood_rt_pool_entry skips outer setjmp and blood_r
 
     let host_ir = unit_rt_ir(RtInput { target: "x86_64-unknown-linux-gnu", arena_capacity_bytes: 65536, unchecked_bounds: false, mode: RtMode.HostExport })?
     let host_rj = ltf_extract_fn(host_ir, "define void @blood_rt_run_job(")
-    assert host_rj.contains("call fastcc") && !host_rj.contains("_setjmp") && !host_rj.contains("@__blood_export_enter")
+    // A program that libraries share a runtime with catches a job's trap as they do.
+    assert host_rj.contains("call i32 @_setjmp(") && host_rj.contains("@__blood_export_enter") && host_ir.contains("define void @__blood_trap_guard_reset()")
+    let mac_ir = unit_rt_ir(RtInput { target: "aarch64-apple-darwin", arena_capacity_bytes: 65536, unchecked_bounds: false, mode: RtMode.HostExport })?
+    assert !ltf_extract_fn(mac_ir, "define void @blood_rt_run_job(").contains("_setjmp")
 
     let wasi_ir = unit_rt_ir(RtInput { target: "wasm32-wasip1", arena_capacity_bytes: 65536, unchecked_bounds: false, mode: RtMode.Library })?
     let wasi_rj = ltf_extract_fn(wasi_ir, "define hidden void @blood_rt_run_job(")
