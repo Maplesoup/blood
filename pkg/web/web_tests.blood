@@ -1,0 +1,68 @@
+namespace web
+
+@derive(bind.Pack) pub struct Shop { got: Vec<Fetched>, silent: u64 = 0 }
+@derive(actors.Actor)
+pub service Shops {
+    fn start(_me: actors.Id<Shop>) -> Shop { Shop { got: [] } }
+    fn look(_s: Shop, mut ctx: actors.Context<Shop>, req: Request, ms: i64) { ctx.run(Web.job_fetch(req), std.time.millis(ms), Shops.then_seen()) }
+    fn seen(mut s: Shop, move reply: actors.Reply<Fetched>) { match move reply { .Got(x) => s.got.push(x), .TooLate | .Down => s.silent += 1u64 } }
+    fn all(s: Shop) -> Vec<Fetched> { s.got.clone() }
+    fn silent(s: Shop) -> u64 { s.silent }
+}
+
+/// Answers on this computer until it is asked to stop: `/hello`, `/slow` after a while, `/late` never, `/cut` with half of what it said.
+priv fn serve(l: std.os.Fd) needs { std.sys.Net, std.sys.Clock } {
+    loop {
+        let c = try { std.sys.Net.accept(l)? } catch { _ => return () }
+        defer std.sys.Net.close_quiet(move c)
+        let got = std.bytes.Bytes.new()
+        let n = try { std.sys.Net.recv_upto(c, mut got, 65_536u64)? } catch { _ => 0u64 }
+        let said = got.to_str() ?? ""
+        if n == 0u64 { continue }
+        if said.contains(" /stop ") { return () }
+        if said.contains(" /slow ") { std.sys.Clock.sleep(std.time.millis(30)) }
+        let body = if said.contains(" /hello ") { "hello" } else { said }
+        let size = if said.contains(" /cut ") { body.len() + 100u64 } else { body.len() }
+        let _ = try std.sys.Net.send(c, std.bytes.of_str("HTTP/1.1 200 OK\r\nX-One: 1\r\nConnection: close\r\nContent-Length: $size\r\n\r\n$body").view_of())
+    }
+}
+
+priv fn stop(port: u16) needs { std.sys.Net } {
+    try {
+        let c = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        defer std.sys.Net.close_quiet(move c)
+        std.sys.Net.send(c, std.bytes.of_str("GET /stop HTTP/1.1\r\n\r\n").view_of())?
+    } catch { _ => () }
+}
+
+test "pages come in, and what is no page says why" {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, actors.Room.Plain, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move l)
+        let port = std.sys.Net.local_port(l)?
+        let at = "http://127.0.0.1:$port"
+        let got = scope {
+            let s = fork { serve(l) }
+            let got = try local(actors.Limits {}, Options { plain: true, private: true }) { shops: actors.Pool<Shops.Msg> =>
+                for i in 0u64..3u64 { actors.pool_send(shops, Shops.id(1), Shops.msg_look(Request { url: "$at/slow" }, 5_000)) }
+                actors.pool_send(shops, Shops.id(2), Shops.msg_look(Request { url: "$at/hello" }, 5_000))
+                actors.pool_send(shops, Shops.id(3), Shops.msg_look(Request { url: "$at/post", method: .Post, headers: [Header { name: "x-mine", value: "yes" }], body: "what is sent" }, 5_000))
+                actors.pool_send(shops, Shops.id(4), Shops.msg_look(Request { url: "$at/cut" }, 5_000))
+                actors.pool_send(shops, Shops.id(5), Shops.msg_look(Request { url: "http://no.such.host.invalid/" }, 5_000))
+                actors.pool_send(shops, Shops.id(5), Shops.msg_look(Request { url: "nonsense" }, 5_000))
+                actors.settle(shops)
+                let all: Vec<Vec<Fetched>> = []
+                for i in 1u64..6u64 { if actors.pool_ask(shops, Shops.id(i), Shops.msg_all(), std.time.seconds(5)) is .Got(x) { all.push(x) } }
+                all
+            }
+            stop(port)
+            std.tasks.Task.join_ok(move s)
+            got?
+        }
+        assert got.len() == 5u64 && got[0].len() == 3u64
+        assert got[1][0] is .Page(p) && p.status == 200 && p.text() == "hello" && p.headers.contains(Header { name: "X-One", value: "1" })
+        assert got[2][0] is .Page(p) && p.text().starts_with("POST /post ") && p.text().contains("x-mine: yes") && p.text().ends_with("what is sent")
+        assert got[3][0] is .Failed { .. }
+        assert got[4].len() == 2u64 && got[4][0] is .Failed { .. } && got[4][1] is .Failed { .. }
+    }
+}

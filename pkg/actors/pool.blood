@@ -112,7 +112,7 @@ pub layer Room.Chaos(move rng: std.sync.Atomic<u64>, victims: u64): Room needs {
 /// and the actor has fallen (see `tree.blood`); `batch` messages at most in one turn; `cap` waiting ones, `0` for any. A node's
 /// `workers` run actors, as many as there are cores for 0. A node's
 /// guests look out for `spin` for another message before they sleep, which costs that much of a core.
-@derive(Copy) pub struct Limits { room: u64 = 10_000u64, workers: u64 = 0u64, retry: u64 = 0u64, max: u64 = 5u64, window: std.time.Duration = std.time.seconds(1), batch: u64 = 64u64, cap: u64 = 0u64, spin: std.time.Duration = std.time.nanos(0u64) }
+@derive(Copy) pub struct Limits { room: u64 = 10_000u64, workers: u64 = 0u64, retry: u64 = 0u64, max: u64 = 5u64, window: std.time.Duration = std.time.seconds(1), batch: u64 = 64u64, jobs: u64 = 64u64, cap: u64 = 0u64, spin: std.time.Duration = std.time.nanos(0u64) }
 
 /// An actor at work or at rest.
 pub struct Seat<M> { key: u64, shard: u64, state: M }
@@ -147,8 +147,8 @@ pub struct Door { open: bool, map: std.Map<u64, u64> }
 pub const SPARES: u64 = 32u64
 /// Threads that bring messages from other nodes and may run the actors these are for.
 pub const GUESTS: u64 = 16u64
-/// Threads there may be at most for workers, spares and jobs together.
-priv const THREADS: u64 = 1024u64
+/// Threads there may be at most for workers, spares and jobs together. Blood itself stops at about 256 in the whole program.
+priv const THREADS: u64 = 250u64
 priv const NOBODY: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
 priv const CARRY: u64 = 0xFFFF_FFFF_FFFF_FFFEu64
 priv const CLOSED: u64 = 0xFFFF_FFFF_FFFF_FFFDu64
@@ -194,6 +194,9 @@ pub struct Pool<M> {
     desk_up: std.sync.Atomic<u64>
     desk: std.sync.Channel<u64>
     jobs: std.sync.Channel<Errand>
+    /// The jobs of service `apart` go here instead, once somebody sees to them who needs no thread for each ([[jobs_apart]]).
+    waits: std.sync.Channel<Errand>
+    apart: std.sync.Atomic<u64>
     tickets: std.sync.Atomic<u64>
     /// Where callers outside wait, and which of these are free.
     halls: Vec<std.sync.Channel<Ended>>
@@ -275,7 +278,7 @@ pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
         away: std.sync.Channel.new(0u64), outs: move outs, left: atomics((workers + SPARES + 1u64 + GUESTS) * STEP), tokens: atomics(GUESTS), changed: move changed, copies: std.sync.Channel.new(0u64), copying: std.sync.Atomic.new(0u64)
         calls: std.sync.Channel.new(0u64), calls_away: std.sync.Channel.new(0u64), vows: std.sync.Channel.new(0u64), wards: std.sync.Mutex.new(Wards {})
         posted: std.sync.Atomic.new(0u64), unrest: std.sync.Atomic.new(0u64), held: std.sync.Atomic.new(0u64)
-        open: move open, dues: std.sync.Mutex.new(std.BinaryHeap.new<Due>()), desk_up: std.sync.Atomic.new(0u64), desk: std.sync.Channel.new(0u64), jobs: std.sync.Channel.new(0u64)
+        open: move open, dues: std.sync.Mutex.new(std.BinaryHeap.new<Due>()), desk_up: std.sync.Atomic.new(0u64), desk: std.sync.Channel.new(0u64), jobs: std.sync.Channel.new(0u64), waits: std.sync.Channel.new(0u64), apart: std.sync.Atomic.new(0u64)
         halls: move halls, free_halls: move free_halls, outs_back: move outs_back, backs: std.sync.Channel.new(0u64), node: std.sync.Atomic.new(0u64), tickets: std.sync.Atomic.new(0u64), pending: std.sync.Atomic.new(0u64)
         lanes: move lanes, idle: std.sync.Atomic.new(0u64), wake: std.sync.Channel.new(0u64)
         beats: atomics((workers + SPARES + 1u64 + GUESTS) * STEP), tallies: atomics((workers + SPARES + 1u64 + GUESTS) * STEP)
@@ -287,7 +290,7 @@ pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
 
 /// Ends a pool no worker runs any more.
 pub fn pool_drop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(move p: Pool<M>) {
-    let Pool { slots, free, doors, away, outs, changed, copies, calls, calls_away, vows, wards, open, dues, desk, jobs, halls, free_halls, outs_back, backs, lanes, wake, births, .. } = move p
+    let Pool { slots, free, doors, away, outs, changed, copies, calls, calls_away, vows, wards, open, dues, desk, jobs, waits, halls, free_halls, outs_back, backs, lanes, wake, births, .. } = move p
     std.sync.Shared.release(move births)
     Vec.drain_with(move slots) { move s =>
         let Slot { mail, book, .. } = move s
@@ -309,6 +312,7 @@ pub fn pool_drop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pa
     let _ = std.sync.Mutex.into_inner(move dues)
     std.sync.Channel.release<u64>(move desk)
     std.sync.Channel.release<Errand>(move jobs)
+    std.sync.Channel.release<Errand>(move waits)
     Vec.drain_with(move halls) { move h => std.sync.Channel.release<Ended>(move h) }
     std.sync.Channel.release<u64>(move free_halls)
     Vec.drain_with(move outs_back) { move o => let _ = std.sync.Mutex.into_inner(move o) }
@@ -328,6 +332,7 @@ pub fn pool_halt<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pa
     std.sync.Channel.close(p.desk)
     std.sync.Channel.close(p.calls)
     std.sync.Channel.close(p.jobs)
+    std.sync.Channel.close(p.waits)
     for i in 0u64..HALLS { std.sync.Channel.close(p.halls[i]) }
 }
 
@@ -654,10 +659,24 @@ priv fn forget_answered<M: Protocol + std.Portable + std.Storable + std.Clone + 
 pub fn next_job<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> Option<Errand> needs { Room } {
     loop {
         let j = try { p.jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return .None }
+        // Asked for before anybody saw to these apart.
+        if j.raw.service == read(p.apart) { let _ = p.waits.try_send(move j); continue }
         if Room.now() < j.at { return .Some(move j) }
     }
 }
 pub fn job_done<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, ticket: u64, move answer: Answer) { let none = NOBODY; finish(p, outside(p), ticket, .Some(move answer), mut none, false) }
+
+/// From now on the jobs of the service that `like` is a job of are for whoever calls [[next_apart]].
+pub fn jobs_apart<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack, R>(p: Pool<M>, move like: Job<R>) { let Job { raw } = move like; set(p.apart, raw.service) }
+/// Waits for the next of those jobs. Its time is up `left` nanoseconds from now.
+pub fn next_apart<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> Option<Apart> needs { Room } {
+    loop {
+        let Errand { ticket, at, raw } = try { p.waits.recv()? } catch { std.sync.ChannelClosed { .. } => return .None }
+        let now = Room.now()
+        if now < at { return .Some(Apart { ticket, left: at - now, job: move raw }) }
+    }
+}
+pub struct Apart { pub ticket: u64, pub left: u64, pub job: RawJob }
 
 /// Does the jobs actors ask for, `at_once` of them at a time, until the pool halts. `work` is the `perform` of the
 /// service whose jobs they are. It may use any service at hand, block or trap: a trap costs that one job, whose
@@ -868,7 +887,8 @@ priv fn send_all<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pa
             let at = g.job_at
             g.job_at += 1u64
             let RawJob { service, data } = std.mem.replace(mut g.jobs[at], RawJob { service: 0u64, data: new_parcel() })
-            let _ = p.jobs.try_send(Errand { ticket, at: Room.now() + ns, raw: RawJob { service, data: freed_parcel(move data) } })
+            let job = Errand { ticket, at: Room.now() + ns, raw: RawJob { service, data: freed_parcel(move data) } }
+            if service == peek(p.apart) { let _ = p.waits.try_send(move job) } else { let _ = p.jobs.try_send(move job) }
         }
     }
 }
@@ -1214,7 +1234,7 @@ pub fn local_with<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
     let got = scope {
         let r = fork { pool_run(p) }
         let b = fork { let x = body(p); settle(p); pool_halt(p); x }
-        job_run(p, 4u64, work)
+        job_run(p, std.num.max(limits.jobs, 1u64), work)
         let x = std.tasks.Task.join_ok(move b)
         std.tasks.Task.join_ok(move r)
         x

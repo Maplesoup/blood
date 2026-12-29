@@ -155,6 +155,9 @@ priv fn reactor_release_shared_roots(move roots: Option<std.sync.Shared<tls.Trus
     if move roots is .Some(shared) { std.sync.Shared.release<tls.TrustStore>(move shared) }
 }
 
+/// `prep` on a connection of its own, for the one retry after `retryable_stale`.
+pub fn PreparedOpen.with_new_connection(move prep: PreparedOpen) -> PreparedOpen { prep.skip_pool_checkout = true; prep }
+
 /// Zeroizes the URL, serialized request head, and body buffers owned by `prep`.
 pub fn PreparedOpen.zeroize(move prep: PreparedOpen) {
     let PreparedOpen { url_text, head_bytes, body, roots, .. } = move prep

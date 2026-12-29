@@ -43,7 +43,11 @@ pub fn state_in<T: bind.Pack>(bytes: [u8], mut r: bind.Reader) -> Vec<T> fails {
 pub fn not_a_message<T>(at: u64) -> T fails { std.Malformed } { fail std.Malformed { at } }
 pub fn pack_tag(tag: u64, mut out: buf<u8>) { bind.Pack.pack(tag, mut out) }
 pub fn unpack_tag(bytes: [u8], mut r: bind.Reader) -> u64 fails { std.Malformed } { bind.Pack.unpack(bytes, mut r)? }
-pub fn raw_data(j: RawJob) -> Parcel { j.data.clone() }
+/// The parts of job `j`, if it is one of service `mine`.
+pub fn raw_data(j: RawJob, mine: u64) -> Parcel {
+    if j.service != mine { let _ = not_a_job() }
+    j.data.clone()
+}
 pub fn swap_state<M: std.Storable>(mut s: M, move new: M) -> M { std.mem.replace(mut s, move new) }
 pub fn not_a_job() -> Answer { .Down }
 
@@ -1020,7 +1024,8 @@ priv fn write_jobs(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
     let t = run_fn(mut b, s, "actors.unpack_from_word", [], [io(dl)])?
     let pick = choose(mut b, t, move arms)
     let raw = std.meta.param(mut b, 0u32)
-    let d = run_fn(mut b, s, "actors.raw_data", [], [rd(raw)])?
+    let mine = number(mut b, which)
+    let d = run_fn(mut b, s, "actors.raw_data", [], [rd(raw), rd(mine)])?
     let body = let_in(mut b, "d__", parcel, d, pick)
     let raw_ty = ty(mut b, use_of(s, "actors.RawJob")?, [])
     let ans = ty(mut b, use_of(s, "actors.Answer")?, [])

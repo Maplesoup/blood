@@ -1,0 +1,10 @@
+/// `web`: web requests of actors, in both directions, with no thread waiting for any of them.
+Package {
+    name: "web"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "actors", allow_ffi: true }
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", caps: [.Fs] }
+    ]
+}
