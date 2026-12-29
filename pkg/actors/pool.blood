@@ -232,6 +232,7 @@ pub struct Pool<M> {
     crashes: std.sync.Atomic<u64>
     stops: std.sync.Atomic<u64>
     births: std.sync.Shared<Births>
+    lobby: std.sync.Shared<Lobby>
 }
 
 @inline priv fn peek(a: std.sync.Atomic<u64>) -> u64 { a.load(std.sync.Ordering.Relaxed) }
@@ -284,14 +285,15 @@ pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
         beats: atomics((workers + SPARES + 1u64 + GUESTS) * STEP), tallies: atomics((workers + SPARES + 1u64 + GUESTS) * STEP)
         stuck: std.sync.Atomic.new(0u64), used: std.sync.Atomic.new(workers), halted: std.sync.Atomic.new(0u64)
         workers, limits, dead: std.sync.Atomic.new(0u64), crashes: std.sync.Atomic.new(0u64), stops: std.sync.Atomic.new(0u64)
-        births: std.sync.Shared.new(births_new(workers + SPARES + 1u64 + GUESTS))
+        births: std.sync.Shared.new(births_new(workers + SPARES + 1u64 + GUESTS)), lobby: std.sync.Shared.new(Lobby { ends: std.sync.Channel.new(0u64), bell: std.sync.Mutex.new(Option<Bell>.None) })
     }
 }
 
 /// Ends a pool no worker runs any more.
 pub fn pool_drop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(move p: Pool<M>) {
-    let Pool { slots, free, doors, away, outs, changed, copies, calls, calls_away, vows, wards, open, dues, desk, jobs, waits, halls, free_halls, outs_back, backs, lanes, wake, births, .. } = move p
+    let Pool { slots, free, doors, away, outs, changed, copies, calls, calls_away, vows, wards, open, dues, desk, jobs, waits, halls, free_halls, outs_back, backs, lanes, wake, births, lobby, .. } = move p
     std.sync.Shared.release(move births)
+    lobby_leave(move lobby)
     Vec.drain_with(move slots) { move s =>
         let Slot { mail, book, .. } = move s
         Mailbox.release<M, Option<Seat<M>>>(move mail)
@@ -333,6 +335,7 @@ pub fn pool_halt<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pa
     std.sync.Channel.close(p.calls)
     std.sync.Channel.close(p.jobs)
     std.sync.Channel.close(p.waits)
+    std.sync.Shared.with(p.lobby) { l => std.sync.Channel.close(l.ends) }
     for i in 0u64..HALLS { std.sync.Channel.close(p.halls[i]) }
 }
 
@@ -572,7 +575,41 @@ pub struct Ticket<M> { key: u64, msg: Option<M>, hall: u64 }
 pub enum Ended { Answered { answer: Answer }, Late }
 priv const TABLES: u64 = 16u64
 /// Callers outside that can wait for answers at a time.
-priv const HALLS: u64 = 64u64
+priv const HALLS: u64 = 256u64
+
+/// Where the answers to questions go that no thread waits for ([[pool_ask_aside]]), until somebody comes for them. Who
+/// does is told by `bell`.
+pub struct Lobby { priv ends: std.sync.Channel<Heard>, priv bell: std.sync.Mutex<Option<Bell>> }
+pub struct Heard { pub name: u64, pub end: Ended }
+pub enum Bell { Poll { waker: std.sys.Waker }, Ring { wake: std.sync.Shared<std.sys.UringWake> } }
+/// The `hall` of those.
+priv const ASIDE: u64 = NOBODY - 1u64
+
+pub fn pool_lobby<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> std.sync.Shared<Lobby> { std.sync.Shared.share(p.lobby) }
+pub fn lobby_leave(move l: std.sync.Shared<Lobby>) {
+    std.sync.Shared.release_with(move l) { move l =>
+        let Lobby { ends, bell } = move l
+        std.sync.Channel.release<Heard>(move ends)
+        if std.sync.Mutex.into_inner(move bell) is .Some(b) { bell_away(move b) }
+    }
+}
+pub fn lobby_bell(l: std.sync.Shared<Lobby>, move b: Option<Bell>) {
+    std.sync.Shared.with(l) { l => l.bell.with { mut o => std.mem.swap(mut o, mut b) } }
+    if move b is .Some(old) { bell_away(move old) }
+}
+pub fn lobby_next(l: Lobby) -> Option<Heard> { if l.ends.try_recv() is .Ok(h) { .Some(h) } else { .None } }
+/// Whether the pool has halted.
+pub fn lobby_shut(l: Lobby) -> bool { l.ends.is_closed() }
+/// Puts `h` there.
+pub fn heard(l: std.sync.Shared<Lobby>, move h: Heard) {
+    let one: Option<Heard> = .Some(move h)
+    std.sync.Shared.with(l) { l => if std.mem.replace<Option<Heard>>(mut one, .None) is .Some(h) { let _ = l.ends.try_send(move h) } }
+    let bell = std.sync.Shared.with(l) { l => l.bell.with { mut o => match o { .Some(b) => Option.Some(bell_too(b)), .None => Option.None } } }
+    if move bell is .Some(b) { bell_ring(b); bell_away(move b) }
+}
+priv fn bell_ring(b: Bell) { match b { .Poll { waker } => waker.wake(), .Ring { wake } => std.sync.Shared.with(wake) { u => u.signal() } } }
+priv fn bell_too(b: Bell) -> Bell { match b { .Poll { waker } => .Poll { waker: waker.share() }, .Ring { wake } => .Ring { wake: std.sync.Shared.share(wake) } } }
+priv fn bell_away(move b: Bell) { match move b { .Poll { waker } => waker.release(), .Ring { wake } => std.sync.Shared.release_with(move wake) { move u => std.sys.UringWake.close(move u) } } }
 
 priv fn table_of(ticket: u64) -> u64 { ticket % TABLES }
 
@@ -594,7 +631,10 @@ priv fn finish<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack
     let got: Option<Ticket<M>> = p.open[table_of(ticket)].with { mut t => t.remove(ticket) }
     let .Some(w) = move got else { return }
     let Ticket { key, msg, hall } = move w
-    if hall != NOBODY {
+    if hall == ASIDE {
+        let end: Ended = match move answer { .Some(a) => .Answered { answer: a }, .None => .Late }
+        heard(p.lobby, Heard { name: key, end })
+    } else if hall != NOBODY {
         let end: Ended = match move answer { .Some(a) => .Answered { answer: a }, .None => .Late }
         let _ = p.halls[hall].try_send(move end)
     } else if move msg is .Some(m) {
@@ -744,6 +784,13 @@ priv fn stop_late(u: std.sync.Mutex<Under>, now: u64) -> u64 {
 pub fn pool_send<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack, T>(p: Pool<M>, to: Id<T>, move m: Told<T>) { let data = told_data(move m); tell(p, key_of(to), read_here(mut data)) }
 
 priv fn read_here<M: Protocol>(mut p: Parcel) -> M { if !Protocol.knows<M>(next_kind(p)) { return not_here<M>() }; Protocol.read(mut p) }
+
+/// Asks the actor `key` what `data` holds, from outside. The answer goes to the lobby as `name`, and no thread waits.
+pub fn pool_ask_aside<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, key: u64, move data: Parcel, within: std.time.Duration, name: u64) needs { Room } {
+    let question: M = read_here(mut data)
+    let ticket = open_ticket(p, ns_of(within), Ticket<M> { key: name, msg: .None, hall: ASIDE })
+    tell(p, key, Protocol.asked_by(move question, Asker { node: peek(p.node), ticket }))
+}
 
 /// Asks from outside any actor and waits. An actor cannot do this: it would keep a worker from everybody else.
 pub fn pool_ask<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack, T, R: bind.Pack>(p: Pool<M>, to: Id<T>, move m: Asked<T, R>, within: std.time.Duration) -> Reply<R> needs { Room } {

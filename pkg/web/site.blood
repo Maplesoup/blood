@@ -1,0 +1,155 @@
+/// Web requests to actors. A function of an actor that takes a [[Request]] and returns a [[Page]] can be asked by a browser:
+///
+///     fn page(s: Shop, _req: web.Request) -> web.Page { web.Page.of(200, "we have ${s.stock} left") }
+///
+/// and the site says who is asked for what:
+///
+///     { req =>
+///         let at = req.path()
+///         if at.len() == 2 && at[0] == "shops" { web.ask(Shops.id(at[1].parse_u64() ?? 0), Shops.msg_page(req)) }
+///         else { web.show(web.Page.of(404, "nothing here")) }
+///     }
+///
+/// While an actor has yet to answer, its visitor costs no thread. One that is late gives a 504, one that is down a 500.
+namespace web
+
+/// What is shown to a visitor: made by [[ask]] or [[show]].
+pub enum Shown { priv Ask { key: u64, data: actors.Parcel }, priv Here { page: Page } }
+/// What the actor `to` answers.
+pub fn ask<T>(to: actors.Id<T>, move question: actors.Asked<T, Page>) -> Shown { .Ask { key: actors.key_of(to), data: actors.asked_data(move question) } }
+/// `page`, with nobody asked.
+pub fn show(move page: Page) -> Shown { .Here { page } }
+
+/// `text` with `status`.
+pub fn Page.of(status: u64, text: str) -> Page { Page { status, headers: [Header { name: "content-type", value: "text/plain; charset=utf-8" }], body: std.bytes.of_str(text) } }
+/// `value` as JSON, with status 200.
+pub fn Page.json<T: std.Json>(value: T) -> Page { Page { status: 200, headers: [Header { name: "content-type", value: "application/json" }], body: std.bytes.of_str(std.json.encode(value)) } }
+
+/// The steps of the path: `["shops", "7"]` for `/shops/7?sort=up`.
+pub fn Request.path(r: Request) -> Vec<str> {
+    let path = r.url[..r.url.find("?") ?? r.url.len()].clone()
+    let out: Vec<str> = []
+    for s in path.split("/") { if s != "" { out.push(decoded(s)) } }
+    out
+}
+priv fn decoded(s: str) -> str { let t = ""; std.enc.push_percent_decode_lossy(mut t, s); t }
+/// What the address says of `name` after its `?`.
+pub fn Request.query(r: Request, name: str) -> Option<str> {
+    let at = r.url.find("?") ?? return .None
+    try { .Some(std.url.query_param(r.url[at + 1..], name)?) } catch { _ => .None }
+}
+/// The first header `name`, however it is spelled.
+pub fn Request.header(r: Request, name: str) -> Option<str> { for h in r.headers { if h.name.eq_ignore_ascii_case(name) { return .Some(h.value.clone()) } }; .None }
+pub fn Page.header(p: Page, name: str) -> Option<str> { for h in p.headers { if h.name.eq_ignore_ascii_case(name) { return .Some(h.value.clone()) } }; .None }
+
+/// A request on its way from the thread that has the connections to the one that asks actors.
+priv struct Visit { name: u64, req: http.Request }
+/// Who is waiting for what. Only the thread that has the connections looks in here.
+priv struct Desk { door: std.sync.Mutex<Option<http.BoundServer>>, asks: std.sync.Channel<Visit>, lobby: std.sync.Shared<actors.Lobby>, open: std.sync.Mutex<Open> }
+priv struct Open { waiting: Map<u64, http.ConnId>, names: u64 = 0, reactor: Option<u64> = .None }
+
+priv const TICK_MS: u64 = 25u64
+priv const LAST_MS: u64 = 1_000u64
+
+priv layer Site.Way(longest: u64): http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let id = 1u32
+        for m in [http.Method.Get, http.Method.Head, http.Method.Post, http.Method.Put, http.Method.Patch, http.Method.Delete] {
+            for path in ["/", "/*rest"] { b.add_with_plan(m, path, id, http.BodyPlan.Worker { max_bytes: .Some(longest) })?; id += 1u32 }
+        }
+    }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { .Reply(http.Response.status(if req.match_status == 0u16 { 404u16 } else { req.match_status })) }
+}
+
+/// In the place of Blood's workers, which have a thread for each request under way.
+priv layer Site.ToActors(desk: view Desk): http.WorkerLane {
+    fn is_active() -> bool { true }
+    fn is_closed() -> bool { std.sync.Shared.with(desk.lobby) { l => actors.lobby_shut(l) } }
+    fn max_response_bytes() -> u64 { http.DEFAULT_WORKER_MAX_RESPONSE_BYTES }
+    fn claim_reactor(reactor_id: u64, move wake: http.OffloadWake) -> bool {
+        let bell: Option<actors.Bell> = match move wake { .Poll { waker } => Option.Some(actors.Bell.Poll { waker }), .Uring { wake } => Option.Some(actors.Bell.Ring { wake }), .None => Option.None }
+        actors.lobby_bell(desk.lobby, move bell)
+        desk.open.with { mut o => o.reactor = .Some(reactor_id) }
+        true
+    }
+    fn release_reactor(_reactor_id: u64) {
+        actors.lobby_bell(desk.lobby, Option<actors.Bell>.None)
+        desk.open.with { mut o => o.waiting.clear(); o.reactor = .None }
+    }
+    fn try_submit(_reactor_id: u64, conn: http.ConnId, _meta: http.RequestMeta, move req: http.Request, move _body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+        let name = desk.open.with { mut o => o.names += 1u64; let _ = o.waiting.insert(o.names, conn); o.names }
+        let _ = desk.asks.try_send(Visit { name, req })
+        .Ok(())
+    }
+    fn drain_into(_reactor_id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
+        let n = 0u64
+        while next(desk) is .Some(h) {
+            let actors.Heard { name, end } = h
+            if desk.open.with({ mut o => o.waiting.remove(name) }) is .Some(conn) { out.push(http.OffloadResult { conn, value: .Reply(reply(end)) }); n += 1u64 }
+        }
+        n
+    }
+    fn in_flight() -> u64 { desk.open.with { mut o => o.waiting.len() } }
+}
+priv fn next(desk: Desk) -> Option<actors.Heard> { std.sync.Shared.with(desk.lobby) { l => actors.lobby_next(l) } }
+
+priv layer Site.Until(desk: view Desk): http.Ticker {
+    fn on_tick(_now_ms: u64) -> http.TickAction { if std.sync.Shared.with(desk.lobby, { l => actors.lobby_shut(l) }) { .Stop } else { .Continue } }
+}
+
+priv fn reply(move end: actors.Ended) -> http.Response {
+    match move end {
+        .Late => http.Response.status(504)
+        .Answered { answer } => match actors.opened_any<Page>(move answer) { .Got(p) => shown(p), .TooLate => http.Response.status(504), .Down => http.Response.status(500) }
+    }
+}
+priv fn shown(move p: Page) -> http.Response {
+    let Page { status, headers, body } = p
+    let r = http.Response.bytes(if status >= 200 && status < 600 { status.to_u16() } else { 500u16 }, move body)
+    for h in headers { r = r.with_added_header(h.name, h.value) }
+    r
+}
+/// `r` as actors know it.
+priv fn asked(r: http.Request) -> Option<Request> {
+    let method = match r.method() { .Get => Method.Get, .Head => Method.Head, .Post => Method.Post, .Put => Method.Put, .Patch => Method.Patch, .Delete => Method.Delete, _ => return .None }
+    let headers: Vec<Header> = []
+    let from = r.head.headers.off.to_u64()
+    for line in std.text.from_utf8_lossy(r.rx.view_range(from, from + r.head.headers.len.to_u64())).split("\r\n") {
+        let at = line.find(":") ?? continue
+        headers.push(Header { name: line[..at].clone(), value: line[at + 1..].trim().clone() })
+    }
+    let from = r.head.target.off.to_u64()
+    .Some(Request { url: std.text.from_utf8_lossy(r.rx.view_range(from, from + r.head.target.len.to_u64())), method, headers, body: r.body_bytes().to_vec() })
+}
+
+priv fn desk_drop(move d: Desk) needs { std.sys.Net } {
+    let Desk { door, asks, lobby, open } = move d
+    if std.sync.Mutex.into_inner(move door) is .Some(s) { s.close() }
+    let _ = std.sync.Mutex.into_inner(move open)
+    std.sync.Channel.release<Visit>(move asks)
+    actors.lobby_leave(move lobby)
+}
+
+/// The next visitor that actors are to be asked about.
+priv fn next_visit(desk: Desk) -> Option<(u64, Request)> {
+    loop {
+        let Visit { name, req } = try { desk.asks.recv()? } catch { _ => return .None }
+        if asked(req) is .Some(q) { return .Some((name, q)) }
+        here(desk, name, Page.of(501, ""))
+    }
+}
+priv fn here(desk: Desk, name: u64, page: Page) { actors.heard(desk.lobby, actors.Heard { name, end: .Answered { answer: actors.answer(page) } }) }
+priv fn see<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, within: std.time.Duration, desk: Desk, name: u64, move what: Shown) needs { actors.Room } {
+    match move what { .Ask { key, data } => actors.pool_ask_aside(p, key, move data, within, name), .Here { page } => here(desk, name, page) }
+}
+priv fn in_at(desk: Desk, options: Options) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    defer desk.asks.close()
+    let door = desk.door.with { mut d => std.mem.replace<Option<http.BoundServer>>(mut d, .None) }
+    if move door is .Some(s) { doors(options.longest, move s, desk)? }
+}
+/// Lets visitors in at `server` until the pool halts.
+priv fn doors(longest: u64, move server: http.BoundServer, desk: Desk) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    provide { http.Exchange = Site.Way(longest), http.WorkerLane = Site.ToActors(desk), http.Ticker = Site.Until(desk), http.SseHub.None, http.PipeLane.None } {
+        try { server.run()? } catch { _ => fail std.sys.io(std.sys.IoKind.Invalid, "the web server could not go on") }
+    }
+}

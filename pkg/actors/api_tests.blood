@@ -149,3 +149,9 @@ test "what one function sends arrives in the order it was written" (seed: u64) {
         assert one is .Got(u) && (u == "true sent a2 b4" || u == "true a2 sent b4" || u == "true a2 b4 sent")
     }
 }
+
+@derive(Jobs) pub shareable service Files2 { fn erase(path: str) -> bool }
+
+test "a job knows whose it is" {
+    assert Files2.job_erase("a").raw.service != Files.job_write("a", "b").raw.service
+}

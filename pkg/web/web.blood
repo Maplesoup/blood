@@ -17,11 +17,12 @@ namespace web
 
 @derive(bind.Pack, std.Show, std.Eq, Copy) pub enum Method { Get, Head, Post, Put, Patch, Delete }
 @derive(bind.Pack, std.Show, std.Eq) pub struct Header { pub name: str, pub value: str }
-@derive(bind.Pack, std.Show, std.Eq) pub struct Request { pub url: str, pub method: Method = .Get, pub headers: Vec<Header> = [], pub body: str = "" }
+@derive(bind.Pack, std.Show, std.Eq) pub struct Request { pub url: str, pub method: Method = .Get, pub headers: Vec<Header> = [], pub body: Vec<u8> = [] }
 
 /// What came back, whatever its status: 404 is a page, too, and so is 302, as nobody is sent on by itself.
 @derive(bind.Pack, std.Show, std.Eq) pub struct Page { pub status: u64, pub headers: Vec<Header> = [], pub body: Vec<u8> = [] }
-/// The body as text. Bytes that are none are left out.
+/// The body as text.
+pub fn Request.text(r: Request) -> str { std.text.from_utf8_lossy(r.body.view_of()) }
 pub fn Page.text(p: Page) -> str { std.text.from_utf8_lossy(p.body.view_of()) }
 /// `Failed` when no page came: no such host, no connection, a page that is too long.
 @derive(bind.Pack, std.Show, std.Eq) pub enum Fetched { Page(Page), Failed { why: str } }
@@ -35,8 +36,14 @@ pub struct Options {
     pub plain: bool = false
     /// Also addresses of this computer and the network it is in. Leave it off where users say what is fetched.
     pub private: bool = false
-    /// Longest body of a page, in bytes.
+    /// Longest body, in bytes, both ways.
     pub longest: u64 = 8_388_608
+    /// Where visitors are let in: 0 for any port that is free. Nobody is without one.
+    pub port: Option<u16> = .None
+    /// Visitors from elsewhere, too, and not only from this computer.
+    pub public: bool = false
+    /// How long a visitor waits for an actor.
+    pub within: std.time.Duration = std.time.seconds(30)
 }
 
 /// Keeps the request of a job, which only its service knows how to open.
@@ -58,36 +65,76 @@ priv const LOOKUPS: u64 = 8u64
 priv const NAMES_FOR: u64 = 30_000_000_000u64
 priv const BITE: u64 = 65_536u64
 
-/// Runs actors that ask for web pages for as long as `body` takes: [[actors.local]] for these.
-pub fn local<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack, R: std.Portable>(limits: actors.Limits, options: Options, body: |actors.Pool<M>| -> R from {}) -> R needs { actors.Room, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { std.sys.IoError } {
-    local_with(limits, options, { _job => actors.Answer.Down }, body)?
-}
-/// [[local]] for actors that have other jobs done as well: [[actors.local_with]] for these.
-pub fn local_with<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack, R: std.Portable>(limits: actors.Limits, options: Options, work: |actors.RawJob| -> actors.Answer from {}, body: |actors.Pool<M>| -> R from {}) -> R needs { actors.Room, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { std.sys.IoError } {
+/// Runs actors that have to do with the web for as long as `body` takes, which gets the pool and the port visitors come in at.
+/// `jobs` does the other jobs of theirs, as in [[actors.local_with]], and `site` says who answers visitors. Without any of these
+/// they are `{ job => web.no_jobs(job) }` and `{ req => web.no_site(req) }`.
+///
+///     web.local(actors.Limits {}, web.Options { port: .Some(8080) }, { job => Disk.perform(job) }, { req => web.ask(..) }) { shops: actors.Pool<Shops.Msg>, port => .. }
+pub fn local<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack, R: std.Portable>(limits: actors.Limits, options: Options, jobs: |actors.RawJob| -> actors.Answer from {}, site: |Request| -> Shown from {}, body: |actors.Pool<M>, u16| -> R from {}) -> R needs { actors.Room, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { std.sys.IoError } {
+    let (port, door) = open_door(options)?
     let p = actors.pool_new<M>(limits.room, limits.workers, limits)
     actors.pool_open_all(p)
     apart(p)
-    let (x, r) = scope {
+    let desk = desk_for(p, move door)
+    let (x, r, s) = scope {
         let turns = fork { actors.pool_run(p) }
-        let net = fork { let r = try run(p, options); if r is .Err(_) { actors.pool_halt(p) }; r }
-        let mine = fork { let x = body(p); actors.settle(p); actors.pool_halt(p); x }
-        actors.job_run(p, std.num.max(limits.jobs, 1u64), work)
+        let mine = fork { let x = body(p, port); actors.settle(p); actors.pool_halt(p); x }
+        let out = fork { let r = try fetches(p, options); if r is .Err(_) { actors.pool_halt(p) }; r }
+        let door = fork { let r = try in_at(desk, options); if r is .Err(_) { actors.pool_halt(p) }; r }
+        let asker = fork { while next_visit(desk) is .Some((name, req)) { see(p, options.within, desk, name, site(req)) } }
+        actors.job_run(p, std.num.max(limits.jobs, 1u64), jobs)
         let x = std.tasks.Task.join_ok(move mine)
-        let r = std.tasks.Task.join_ok(move net)
+        let r = std.tasks.Task.join_ok(move out)
+        let s = std.tasks.Task.join_ok(move door)
+        std.tasks.Task.join_ok(move asker)
         std.tasks.Task.join_ok(move turns)
-        (x, r)
+        (x, r, s)
     }
+    desk_drop(move desk)
     actors.pool_drop(move p)
     r?
+    s?
     x
+}
+pub fn no_jobs(_job: actors.RawJob) -> actors.Answer { .Down }
+pub fn no_site(_req: Request) -> Shown { show(Page.of(404, "")) }
+
+/// The web's part of a program that runs a pool or a node itself: forked beside [[actors.pool_run]], until the pool halts.
+pub fn run<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, options: Options, site: |Request| -> Shown from {}) needs { actors.Room, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { std.sys.IoError } {
+    let (_, door) = open_door(options)?
+    apart(p)
+    let desk = desk_for(p, move door)
+    let (r, s) = scope {
+        let out = fork { let r = try fetches(p, options); if r is .Err(_) { actors.pool_halt(p) }; r }
+        let asker = fork { while next_visit(desk) is .Some((name, req)) { see(p, options.within, desk, name, site(req)) } }
+        let s = try in_at(desk, options)
+        if s is .Err(_) { actors.pool_halt(p) }
+        std.tasks.Task.join_ok(move asker)
+        (std.tasks.Task.join_ok(move out), s)
+    }
+    desk_drop(move desk)
+    r?
+    s?
+}
+
+/// The port, and the door that visitors come in at, if there is one.
+priv fn open_door(options: Options) -> (u16, Option<http.BoundServer>) needs { std.sys.Net } fails { std.sys.IoError } {
+    let port = options.port ?? return (0u16, Option<http.BoundServer>.None)
+    let (server, handle) = http.BoundServer.bind(http.ServerConfig {
+        addr: if options.public { 0u32 } else { http.LOOPBACK }, port, tick_ms: .Some(TICK_MS), drain_ms: LAST_MS,
+        config: http.Config { max_body: options.longest, max_chunked_wire: 2 * options.longest },
+    })?
+    handle.release()
+    (server.port(), .Some(move server))
+}
+priv fn desk_for<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, move door: Option<http.BoundServer>) -> Desk {
+    Desk { door: std.sync.Mutex.new(move door), asks: std.sync.Channel.new(0u64), lobby: actors.pool_lobby(p), open: std.sync.Mutex.new(Open { waiting: Map.new<u64, http.ConnId>() }) }
 }
 
 priv fn apart<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>) { actors.jobs_apart(p, Web.job_fetch(Request { url: "" })) }
 
-/// Sees to the web requests that the actors in `p` ask for, until the pool halts. Forked beside [[actors.pool_run]] by programs
-/// that run a pool or a node themselves.
-pub fn run<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, options: Options) needs { actors.Room, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { std.sys.IoError } {
-    apart(p)
+/// Sees to the web requests that the actors in `p` ask for, until the pool halts.
+priv fn fetches<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, options: Options) needs { actors.Room, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { std.sys.IoError } {
     let config = http.ClientReactorConfig {
         allow_http: options.plain, allow_private_ips: options.private, max_idle_per_host: 64, max_idle_total: 256,
         max_stream_body_bytes: .Some(options.longest),
@@ -147,7 +194,7 @@ priv fn prepare(config: http.ClientReactorConfig, roots: std.sync.Mutex<Option<s
     let ms = (if end > now { end - now } else { 0u64 }) / 1_000_000u64 + 1u64
     let method: http.Method = match req.method { .Get => .Get, .Head => .Head, .Post => .Post, .Put => .Put, .Patch => .Patch, .Delete => .Delete }
     let r = http.ClientRequest.new(method, req.url).with_timeout(http.ClientTimeout { connect_ms: ms, headers_ms: ms, total_ms: ms, idle_ms: ms })
-    if req.body.len() > 0u64 { r = r.with_text_body(req.body) }
+    if req.body.len() > 0u64 { r = r.with_bytes_body(req.body.clone()) }
     for h in req.headers {
         r = try { r.with_header(h.name, h.value)? } catch { e => fail http.ClientError.Request { method, url: req.url.clone(), kind: http.RequestError.InvalidHeader { err: e } } }
     }
