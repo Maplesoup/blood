@@ -456,6 +456,8 @@ twice as many as meanwhile in the release before. An actor whose step crashes is
 - A system goes one release at a time. On several machines, `actors upgrade` each in turn; `run --machine 2 --join 1@IP:7900`
   adds one.
 - What `down` leaves out is lost when you go back, and so are actors of a kind that only the new release has.
+- An actor moves between two messages, never during one, and the 64 groups move whole. One message that computes for a second
+  holds up its group for that second. Split long work over several messages.
 - The old release stays until its last question and timer is done, however long that takes.
 - What runs beside the actors is run again a second after it has crashed, with `first` false.
 - Each release stays in memory until the program ends: a few megabytes, and more with many actors.
