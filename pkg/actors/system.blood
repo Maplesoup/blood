@@ -38,6 +38,10 @@ pub const AT_LOST: u64 = 14u64
 /// Questions and timers that are still open.
 pub const AT_OPEN: u64 = 15u64
 pub const AT_HANDLED: u64 = 16u64
+/// Actors that the steps from the release before, or back to it, fail for.
+pub const AT_STUCK: u64 = 17u64
+/// Actors still elsewhere on whose copies those steps were tried.
+pub const AT_TRIED: u64 = 18u64
 
 // ---- A text, a piece at a time ----
 priv const AT_PIECE: u64 = 20u64
@@ -86,7 +90,7 @@ pub fn text_from(b: std.hot.Board, ended: || -> bool) -> Option<str> needs { std
 pub fn system<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(b: std.hot.Board, room: u64, limits: Limits, beside: |Pool<M>| -> () from {}) needs { Room, Watch, Past, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     b.set(AT_RELEASE, Past.release())
     if b.get(AT_ORDER) == ORDER_TELL {
-        let text = "release ${Past.release()}\n"
+        let text = "release ${Past.release()}\nafter ${Past.after()}\n"
         for (kind, back) in Past.steps() { text.push(if back { "step $kind\n" } else { "step $kind for good\n" }) }
         text.push(Protocol.record<M>())
         text_to(b, text)
@@ -111,6 +115,8 @@ pub fn system<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>
                 std.sys.Clock.sleep(std.time.millis(1))
                 let (fallen, halted) = pool_down(p)
                 let (lost, _) = wire_lost(w)
+                let (stuck, tried) = wire_stuck(w)
+                b.set(AT_STUCK, stuck); b.set(AT_TRIED, tried)
                 b.set(AT_GROUPS, wire_holds(w)); b.set(AT_ACTORS, pool_actors(p)); b.set(AT_CRASHES, pool_crashes(p)); b.set(AT_DOWN, fallen + halted)
                 b.set(AT_LOST, pool_dead(p) + lost); b.set(AT_OPEN, pool_pending(p)); b.set(AT_HANDLED, pool_handled(p))
                 if b.get(AT_ORDER) != ORDER_LEAVE { still = 0u64; continue }

@@ -391,6 +391,71 @@ It works the same with parent and kids on different nodes, and while they move o
 - Kids come back before their parent.
 - A handler that is running finishes before its actor is restarted or halted.
 
+## A new release while it runs
+
+`actors` (`apps/actors`) stays, and loads the whole system as a library. A release takes the place of the one before it
+without a stop: both run for a moment, and actors move over a group at a time with their mail, state and copies.
+
+```sh
+actors migration shop              # once at first, and whenever a state has changed since the last release
+actors release shop                # builds releases/shop-2.so, or says why it could not follow release 1
+actors run releases/shop-1.so      # stays
+actors upgrade releases/shop-2.so  # a trial of 10 seconds with part of the actors, then the rest
+actors rollback                    # back to the one before
+actors status
+```
+
+The program is a package like any other, with this at its end and `region.c` beside it (`#define ACTORS_LIBRARY 1`, then
+`pkg/actors/hosts/region.c`; `package.blood` lists it: `ffi: Ffi { symbols: ["blood_library", "actors_*"], common: Link { c_sources: ["region.c"] } }`):
+
+```blood
+@derive(actors.Kinds) pub enum All { Shop(Shop.Msg), Till(Till.Msg) }
+
+@export("blood_library") pub fn blood_library(at: std.ffi.MutPtr<u64>) {
+    provide { actors.RegionSys, actors.Room.Regions, actors.Watch.Off, shop.history.Past, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        std.hot.enter(at, "blood-library 1:actors 1;") { seat => actors.system<All>(seat, 100_000u64, actors.Limits {}) { p => begin(p, seat.get(actors.AT_SEED) == 0u64) } }
+    }
+}
+/// Runs beside the actors and returns once `actors.pool_over(p)`. `first`: nothing ran before, so whoever is to start is started here.
+fn begin(p: actors.Pool<All>, first: bool) { if first { actors.pool_send(p, Till.id(1), Till.msg_open()) } }
+```
+
+**When a state changes**, `actors migration` writes `history/change.blood`: for each type that changed, a function `.._up` that
+makes the old one into the new one and a function `.._down` back, also for types inside lists, options and maps. What is the
+same is filled in. What you must decide says `fill_in(..)`, and does not compile until you have:
+
+```blood
+pub fn shelf_up(move s: shop.last.Shelf) -> shop.Shelf {
+    let shop.last.Shelf { left, name } = move s
+    shop.Shelf {
+        left,
+        name,
+        // `currency: str` is new: say what it is for one that has none.
+        currency: "GBP",
+    }
+}
+```
+
+Steps only turn one value into another: they send nothing and ask nothing. `--for-good Shop` writes no way back for that kind,
+and then there is no `rollback`. Never change `history/past.blood`, `last.blood` or `last.txt`; keep them with the code.
+
+**Messages keep their meaning.** Both releases send them during the change, so what a message takes and answers stays as it
+is: give a changed one a new name, and remove the old one a release later. `actors release` refuses anything else, and also a
+kind that is gone. One that only the new release knows waits until its actor has moved.
+
+**What is checked.** `up` and `down` are tried on a copy of every actor before the rest moves. The trial is taken back by
+itself, watched or not, when a step crashes, a message is lost, an actor stays down, or more than five crash and more than
+twice as many as meanwhile in the release before. An actor whose step crashes is not touched: it goes back as it was.
+
+- A system goes one release at a time. On several machines, `actors upgrade` each in turn; `run --machine 2 --join 1@IP:7900`
+  adds one.
+- What `down` leaves out is lost when you go back, and so are actors of a kind that only the new release has.
+- The old release stays until its last question and timer is done, however long that takes.
+- A release that crashes as a whole, not in an actor, ends the program with it.
+- Each release stays in memory until the program ends: a few megabytes, and more with many actors.
+- Connections of a web server beside the actors do not move: let the old one finish them.
+- Linux only.
+
 ## Parts
 
 - `api.blood`: what a writer of actors uses. `derive.blood`: how a service becomes an actor.

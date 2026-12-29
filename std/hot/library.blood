@@ -91,7 +91,7 @@ pub fn std.hot.enter(at: std.ffi.MutPtr<u64>, mark: str, body: |std.hot.Board| -
 }
 
 /// Code loaded into this program, for good.
-@derive(Copy) pub struct std.hot.Library { priv entry: u64, priv contract: u64 }
+@derive(Copy) pub struct std.hot.Library { priv entry: u64, priv contract: u64, priv fd: i32 }
 
 @target(os: "linux")
 priv shareable extern service LibrarySys {
@@ -109,11 +109,18 @@ pub fn std.hot.Library.open(path: str, contract: str) -> std.hot.Library needs {
     let bytes = try { std.sys.Fs.read_regular_bounded(path, LIBRARY_MAX)? } catch { _ => fail std.hot.NotOpened.Unreadable }
     let mark = std.bytes.of_str("${MARK}$contract;")
     if std.bytes.find(bytes.view_of(), 0u64, bytes.len(), mark.view_of()) >= bytes.len() { fail std.hot.NotOpened.OtherContract }
-    let entry = load_copy(bytes.view_of())?
-    std.hot.Library { entry, contract: contract_word(contract) }
+    let (entry, fd) = load_copy(bytes.view_of())?
+    std.hot.Library { entry, contract: contract_word(contract), fd }
 }
 
-priv fn load_copy(bytes: [u8]) -> u64 fails { std.hot.NotOpened } {
+/// The same code once more, with memory of its own, as it was when `lib` was opened.
+pub fn std.hot.Library.again(lib: std.hot.Library) -> std.hot.Library needs { std.sys.Fs } fails { std.hot.NotOpened } {
+    let bytes = try { std.sys.Fs.read_regular_bounded("/proc/self/fd/${lib.fd}", LIBRARY_MAX)? } catch { _ => fail std.hot.NotOpened.Unreadable }
+    let (entry, fd) = load_copy(bytes.view_of())?
+    std.hot.Library { entry, contract: lib.contract, fd }
+}
+
+priv fn load_copy(bytes: [u8]) -> (u64, i32) fails { std.hot.NotOpened } {
     provide { LibrarySys } {
         let fd = LibrarySys.memfd_create("blood-library", 1u32)
         if fd < 0i32 { fail std.hot.NotOpened.Refused }
@@ -128,7 +135,7 @@ priv fn load_copy(bytes: [u8]) -> u64 fails { std.hot.NotOpened } {
         if h == 0u64 { let _ = LibrarySys.dlerror(); fail std.hot.NotOpened.Refused }
         let at = LibrarySys.dlsym(h, "blood_library")
         if at == 0u64 { let _ = LibrarySys.dlerror(); fail std.hot.NotOpened.NoEntry }
-        at
+        (at, fd)
     }
 }
 

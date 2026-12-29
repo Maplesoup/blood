@@ -65,6 +65,8 @@ pub layer Watch.Off: Watch { fn note(_what: Notice) {} }
 pub shareable service Past default Past.None {
     /// The number of this release, 0 for a program that is only ever stopped and started.
     fn release() -> u64
+    /// Which release came before, by what it was made of: see `made_of` in `apps/actors`. 0 if none did.
+    fn after() -> u64
     /// A state or a message as release `from` wrote it, in the words of release `to`. `.None` when that has none for it.
     fn turned(from: u64, to: u64, bytes: [u8]) -> Option<Vec<u8>>
     /// The kinds of actor whose state has changed since the release before, by their number, and which can be taken back.
@@ -72,6 +74,7 @@ pub shareable service Past default Past.None {
 }
 pub layer Past.None: Past {
     fn release() -> u64 { 0u64 }
+    fn after() -> u64 { 0u64 }
     fn turned(_from: u64, _to: u64, _bytes: [u8]) -> Option<Vec<u8>> { .None }
     fn steps() -> Vec<(u64, bool)> { [] }
 }
@@ -91,15 +94,46 @@ priv fn as_mine(move k: Kept) -> Option<Kept> needs { Past } {
     .Some(Kept { version: k.version, what: k.what, state, begun, release: me })
 }
 
+/// [[as_mine]], and nothing worse than `.None` when a step of `history/change.blood` crashes.
+priv fn safely_mine(k: Kept) -> Option<Kept> needs { Past } {
+    let out: Option<Kept> = .None
+    if k.release == Past.release() { return .Some(k.clone()) }
+    let _ = std.tasks.catch_trap({ => out = as_mine(k.clone()) })
+    move out
+}
+
+/// Tries this program's steps, there and back, on copies of actors that are still elsewhere.
+priv fn rehearse(mut c: Grid) needs { Past } {
+    if c.untried.len() == 0u64 { return }
+    let old = oldest_release(c.net)
+    // A few at a time: actors here wait meanwhile.
+    for _ in 0u64..std.num.min(c.untried.len(), 64u64) {
+        let key = c.untried.pop() ?? 0u64
+        if c.tried.contains(key) { continue }
+        let copy = c.shards[shard_of(key)].spare.get(key) ?? { continue }
+        let _ = c.tried.insert(key, true)
+        let .Some(mine) = safely_mine(copy) else { c.stuck += 1u64; continue }
+        let _ = for_all([(key, mine)], old, mut c.stuck)
+    }
+}
+
+/// Whether what a kind of actor became can be taken back.
+priv fn returns(state: Vec<u8>) -> bool needs { Past } { let (kind, _) = parted(state.view_of()) ?? { return true }; for (k, back) in Past.steps() { if k == kind { return back } }; true }
+
 /// Actors of this node as others are to get them: with the older form too, while release `old` runs somewhere.
-priv fn for_all(move all: Vec<(u64, Kept)>, old: u64) -> Vec<(u64, Kept)> needs { Past } {
+priv fn for_all(move all: Vec<(u64, Kept)>, old: u64, mut stuck: u64) -> Vec<(u64, Kept)> needs { Past } {
     let me = Past.release()
     if me == 0u64 { return all }
     let out: Vec<(u64, Kept)> = Vec.with_capacity<(u64, Kept)>(all.len())
     for (key, k) in move all {
         let n = move k
         n.release = me
-        if old < me { if turned_or_none(me, old, n.state) is .Some(state) { if turned_or_none(me, old, n.begun) is .Some(begun) { n.before = .Some(Before { release: old, state, begun }) } } }
+        if old < me && returns(n.state) {
+            let was: Option<Before> = .None
+            let _ = std.tasks.catch_trap({ => if turned_or_none(me, old, n.state) is .Some(state) { if turned_or_none(me, old, n.begun) is .Some(begun) { was = .Some(Before { release: old, state, begun }) } } })
+            if was is .None { stuck += 1u64 }
+            n.before = move was
+        }
         out.push((key, move n))
     }
     out
@@ -145,6 +179,8 @@ pub fn wire_away(w: Wire, away: bool) { w.core.with { mut c => grid_away(mut c, 
 /// Whether this node still has work: groups it holds or has yet to pass on, and messages that wait for others.
 pub fn wire_empty(w: Wire) -> bool { w.core.with { mut c => let n = c.later.len(); for s in 0u64..SHARDS { if c.shards[s].hold != .None { n += 1u64 }; n += c.shards[s].queue.len() }; n == 0u64 } }
 /// Messages and actors that this node lost, and how often it put a message off until an older program had gone.
+/// Actors that this program could not read or write for the release before it, and how many it has tried that are elsewhere.
+pub fn wire_stuck(w: Wire) -> (u64, u64) { w.core.with { mut c => (c.stuck, c.tried.len()) } }
 pub fn wire_lost(w: Wire) -> (u64, u64) { w.core.with { mut c => (c.lost, c.held) } }
 /// Tells the others that this node goes for good. Give it a moment before [[wire_stop]].
 pub fn wire_bye(w: Wire) { w.core.with { mut c => cluster_bye(mut c.net) } }
@@ -236,16 +272,19 @@ priv fn flush_here<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
             _ => ()
         }
     }
+    rehearse(mut c)
     let tasks = std.mem.take(mut c.tasks)
     for t in move tasks {
         match move t {
             .Open { shard, actors } => {
                 let mine: Vec<(u64, Kept)> = Vec.with_capacity<(u64, Kept)>(actors.len())
-                for (key, k) in move actors { if as_mine(move k) is .Some(n) { mine.push((key, n)) } else { c.lost += 1u64 } }
-                shard_open(p, shard, mine)
+                for (key, k) in actors { if safely_mine(k) is .Some(n) { mine.push((key, n)) } }
+                if mine.len() == actors.len() { shard_open(p, shard, mine) } else { c.stuck += actors.len() - mine.len(); refused(mut c, shard, move actors) }
             }
+            // What came for a group that stayed shut waits with it.
+            .Deliver { shard, key, body } if c.shards[shard].stuck => c.shards[shard].queue.push(Waiting { key, body, hops: 0u64 })
             .Close { shard } => shard_close(p, shard)
-            .Recopy { shard } => shard_recopy(p, shard)
+            .Recopy { shard } => if !c.shards[shard].stuck { shard_recopy(p, shard) }
             // The first byte tells a letter from a call.
             .Deliver { body, .. } if body.len() > 0u64 && body[0] == CALL => {
                 let r: Option<Call> = try { let at = bind.reader(body.view_of()[1u64..body.len()])?; .Some(bind.Pack.unpack(body.view_of()[1u64..body.len()], mut at)?) } catch { _ => .None }
@@ -257,7 +296,7 @@ priv fn flush_here<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
             }
         }
     }
-    for s in 0u64..SHARDS { if c.shards[s].hold == .Closing { if move shard_empty(p, s) is .Some(all) { let old = oldest_release(c.net); drained(mut c, s, for_all(move all, old)) } } }
+    for s in 0u64..SHARDS { if c.shards[s].hold == .Closing { if move shard_empty(p, s) is .Some(all) { let old = oldest_release(c.net); drained(mut c, s, for_all(move all, old, mut c.stuck)) } } }
     lanes
 }
 
@@ -669,7 +708,7 @@ priv fn copy_loop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
         if some.len() == 0u64 && vows.len() == 0u64 { continue }
         let old = std.mem.take(mut vows)
         let lanes = w.core.with { mut c =>
-            changed(mut c, now / 1_000_000u64, for_all(some, oldest_release(c.net)))
+            changed(mut c, now / 1_000_000u64, for_all(some, oldest_release(c.net), mut c.stuck))
             let l = flush(w, mut c, udp, p)
             settle_vows(p, c, old, mut vows)
             l

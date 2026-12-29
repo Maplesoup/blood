@@ -1,0 +1,9 @@
+/// `actors`: runs a system of actors and changes it for another release while it runs.
+Package {
+    name: "actorctl"
+    version: "0.1.0"
+    src: "."
+    entry: "actorctl.main"
+    deps: [Dep { name: "actors", allow_ffi: true }]
+    ffi: Ffi { symbols: ["actors_*"] }
+}

@@ -79,6 +79,8 @@ pub struct Shard {
     wait: Vec<u64> = []
     /// The claim is over, but some of those asked may have sent the actors already.
     dropping: bool = false
+    /// This program could not read one of its actors. It opens none of them, and gives them on as they came.
+    stuck: bool = false
     /// Nodes whose question cannot be answered yet.
     asks: Vec<u64> = []
     actors: std.Map<u64, Kept> = std.Map.new()
@@ -110,12 +112,27 @@ pub struct Grid {
     /// Whether it is to own nothing.
     away: bool = false
     lost: u64 = 0u64
+    /// Actors that this program could not turn into its own, or not back.
+    stuck: u64 = 0u64
+    /// Copies that came and have not been tried, and those that have: whether this program can read what is yet to come.
+    untried: Vec<u64> = []
+    tried: std.Map<u64, bool> = std.Map.new()
     clashes: u64 = 0u64
     moved: u64 = 0u64
 }
 
 /// Has this node give away what it holds, or take its share again.
 pub fn grid_away(mut g: Grid, away: bool) { g.away = away; if !g.joining { cluster_away(mut g.net, away); g.dirty = true } }
+
+/// Shard `s` was to be opened with these actors, but one of them cannot be read here: they wait, whole, for a node that can.
+pub fn refused(mut g: Grid, s: u64, move actors: Vec<(u64, Kept)>) {
+    for (key, st) in move actors { let _ = keep_newer(mut g.shards[s].actors, key, move st) }
+    g.shards[s].hold = .Claim
+    g.shards[s].asked = true
+    g.shards[s].wait.clear()
+    g.shards[s].stuck = true
+    g.dirty = true
+}
 
 pub fn grid_new(move net: Cluster, quorum: u64, now: u64) -> Grid {
     let c = move net
@@ -294,6 +311,7 @@ priv fn let_go(mut g: Grid, now: u64, s: u64) {
     g.shards[s].hold = .None
     g.shards[s].asked = false
     g.shards[s].dropping = false
+    g.shards[s].stuck = false
     g.shards[s].wait.clear()
     g.shards[s].backup = 0u64
     let queue = std.mem.take(mut g.shards[s].queue)
@@ -414,7 +432,7 @@ priv fn take_in(mut g: Grid, s: u64, from: u64, move actors: Vec<(u64, Kept)>) {
 priv fn on_grid(mut g: Grid, now: u64, from: u64, move m: GridMsg) {
     match move m {
         .Cast { key, body, hops } => route(mut g, now, key, move body, hops)
-        .Copies { actors } => for (key, state) in move actors { let _ = keep_newer(mut g.shards[shard_of(key)].spare, key, move state) }
+        .Copies { actors } => for (key, state) in move actors { if state.release < g.net.me.release && !g.tried.contains(key) { g.untried.push(key) }; let _ = keep_newer(mut g.shards[shard_of(key)].spare, key, move state) }
         .Part { shard, actors } => if shard < SHARDS { for (key, state) in move actors { let _ = keep_newer(mut g.shards[shard].spare, key, move state) } }
         .Take { shard, actors } => if shard < SHARDS { take_in(mut g, shard, from, move actors) }
         .Nope { shard } => if shard < SHARDS { g.shards[shard].wait.retain { w => w != from } }
@@ -488,6 +506,7 @@ priv fn begin(mut g: Grid, now: u64, s: u64) {
     if g.shards[s].hold == .Held && g.shards[s].queue.len() == 0u64 { return }
     if g.shards[s].hold == .None || g.shards[s].hold == .Closing { return }
     if g.shards[s].hold == .Claim {
+        if g.shards[s].stuck { return }
         if g.shards[s].dropping { g.dirty = true; return }
         if !g.shards[s].asked || g.shards[s].wait.len() != 0u64 || now < g.not_before { return }
         let spare = std.mem.take(mut g.shards[s].spare)

@@ -384,6 +384,8 @@ pub fn pool_quiet<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
     pool_handled(p) == before
 }
 
+/// Whether the pool has been halted: whatever runs beside it should end.
+pub fn pool_over<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> bool { read(p.halted) != 0u64 }
 /// Handlers that crashed here so far, and messages and actors that could not be delivered or kept.
 pub fn pool_crashes<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> u64 { read(p.crashes) }
 pub fn pool_dead<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> u64 { read(p.dead) }

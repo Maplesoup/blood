@@ -24,6 +24,7 @@ pub fn main() needs { std.sys.Host } {
             // The same file twice: two of them, each with memory of its own, running at once.
             let one = std.hot.Library.open("../good.so", "shop 1")?
             let two = std.hot.Library.open("../good.so", "shop 1")?
+            let three = one.again()?
             let bad = std.hot.Library.open("../crash.so", "shop 1")?
             let (a, b, c) = (std.hot.Board.new(), std.hot.Board.new(), std.hot.Board.new())
             a.set(0u64, 21u64); b.set(0u64, 50u64)
@@ -37,7 +38,7 @@ pub fn main() needs { std.sys.Host } {
             }
             // Ended ones can be run again.
             a.set(2u64, 1u64)
-            std.sys.Stdio.eprintln("again: ${said(one.run(a))}")
+            std.sys.Stdio.eprintln("again: ${said(one.run(a))} ${said(three.run(b))} ${b.get(1u64)}")
             true
         } catch { _ => false }
         if !ok { std.sys.Stdio.eprintln("a good library was not opened") }
@@ -54,6 +55,6 @@ other: other contract
 none: no entry
 while both run: 42 100, crash: crashed after 5
 good: done done 2
-again: done
+again: done done 200
 W
 diff ../want ../got && echo "libraries: ok"

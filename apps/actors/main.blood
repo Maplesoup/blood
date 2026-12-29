@@ -1,0 +1,230 @@
+/// `actors`: runs a system of actors and changes it for another release while it runs.
+///
+///     actors run LIBRARY              run it, and stay
+///     actors upgrade LIBRARY          put the next release in its place: a trial on part of the actors, then the rest
+///     actors rollback                 go back to the release before
+///     actors status                   what runs, and how the last change ended
+///     actors migration [PACKAGE]      write down how the actors of the last release become those of this one
+///     actors release [PACKAGE]        build a library that can be run, or take over from the last release
+///
+/// `run` leaves its port and a password in `.actors/`, readable by you alone. The others look there, so call them from the
+/// same folder.
+namespace actorctl
+
+const USAGE: str = "actors run LIBRARY [--port 7900] [--machine 1] [--at IP] [--join MACHINE@IP:PORT]\nactors upgrade LIBRARY [--trial SECONDS]\nactors rollback\nactors status\nactors migration [PACKAGE] [--for-good KIND] [--without KIND or KIND.message]\nactors release [PACKAGE] [--without ..]"
+
+struct Args { plain: Vec<str> = [], named: Vec<(str, str)> = [] }
+fn arg(a: Args, name: str, or: str) -> str { for (n, v) in a.named { if n == name { return v.clone() } }; or.clone() }
+fn all_of(a: Args, name: str) -> Vec<str> { let out: Vec<str> = []; for (n, v) in a.named { if n == name { out.push(v.clone()) } }; out }
+fn say(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$s\n") }
+
+fn ip_word(s: str) -> u64 { let n = 0u64; for p in s.split(".") { n = (n << 8u64) | (num(p) & 255u64) }; n }
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let raw: Vec<str> = provide { std.os.Argv } { [b.to_str() ?? "" for b in std.os.args_bytes()] }
+    let a = Args {}
+    let i = 0u64
+    while i < raw.len() { if raw[i].starts_with("--") { a.named.push((raw[i][2u64..raw[i].len()].clone(), if i + 1u64 < raw.len() { raw[i + 1u64].clone() } else { "" })); i += 2u64 } else { a.plain.push(raw[i].clone()); i += 1u64 } }
+    let verb = if a.plain.len() > 0u64 { a.plain[0].clone() } else { "" }
+    let what = if a.plain.len() > 1u64 { a.plain[1].clone() } else { "" }
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let why = if verb == "run" && what != "" { run(what, a) }
+            else if verb == "upgrade" && what != "" { change("load ${full(what)}", num(arg(a, "trial", "10")) * 1000u64) }
+            else if verb == "rollback" { back() }
+            else if verb == "status" { tell(ask("status")) }
+            else if verb == "migration" { migration(if what == "" { "." } else { what }, a) }
+            else if verb == "release" { release(if what == "" { "." } else { what }, a) }
+            else { USAGE }
+        if why == "" { return 0u8 }
+        std.sys.Stdio.eprintln(why)
+        1u8
+    }
+}
+
+/// The one who reads it may be in another folder.
+fn full(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? path }
+
+// ---- Running ----
+
+fn run(path: str, a: Args) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+    let base = num(arg(a, "port", "7900"))
+    let machine = num(arg(a, "machine", "1"))
+    if base == 0u64 || base > 65_000u64 || machine == 0u64 || machine > 127u64 { return USAGE }
+    let join: Option<(u64, u64)> = if arg(a, "join", "") == "" { .None } else {
+        let (m, at) = cut(arg(a, "join", ""), "@")
+        let (ip, port) = cut(at, ":")
+        // Any of its places may be the one in use: the first is where a system starts out.
+        .Some(((num(m) - 1u64) * 4u64 + 1u64, (ip_word(ip) << 16u64) | (num(port) + (num(m) - 1u64) * 4u64 + 1u64)))
+    }
+    let word = ""
+    for b in std.sys.Random.bytes(16u64) ?? { return "no random numbers here" } { word.push("${b.to_u64() + 100u64}") }
+    let wrote = try { let _ = try std.sys.Fs.create_dir_mode(".actors", 0o700u32); std.sys.Fs.write(".actors/orders", std.bytes.of_str("$base $word"))?; true } catch { _ => false }
+    if !wrote { return "`.actors/orders` cannot be written here" }
+    std.sys.Stdio.eprintln("running `$path`")
+    stay(full(path), base.to_u16(), word, base, machine, ip_word(arg(a, "at", "127.0.0.1")), join)
+}
+
+fn ask(what: str) -> str needs { std.sys.Fs, std.sys.Net } {
+    let text = std.sys.Fs.read_text(".actors/orders") ?? { return "no: `actors run` has not been started in this folder" }
+    let (port, word) = cut(text, " ")
+    try {
+        let c = std.sys.Net.connect(std.sys.SocketAddr.localhost(num(port).to_u16()), .None)?
+        defer std.sys.Net.close_quiet(move c)
+        std.sys.Net.send(c, std.bytes.of_str("$word $what\n").view_of())?
+        let got = std.bytes.Bytes.new()
+        while std.sys.Net.recv(c, mut got)? > 0u64 { () }
+        got.to_str() ?? ""
+    } catch { _ => "no: `actors run` does not answer" }
+}
+
+/// One system: release, state, groups, actors, crashes, down, lost, open, handled, stuck, tried.
+struct Line { role: str, n: Vec<u64> }
+fn lines_of(text: str) -> Vec<Line> { let out: Vec<Line> = []; for l in text.lines() { let (role, rest) = cut(l, " "); if role != "said" { out.push(Line { role, n: [num(w) for w in rest.split(" ")] }) } }; out }
+fn said_in(text: str) -> str { for l in text.lines() { let (role, rest) = cut(l, " "); if role == "said" { return rest } }; "" }
+fn line_of(text: str, role: str) -> Option<Line> { for l in lines_of(text) { if l.role == role && l.n.len() == 11u64 { return .Some(Line { role: l.role.clone(), n: l.n.clone() }) } }; .None }
+
+fn tell(text: str) -> str needs { std.sys.Stdio } {
+    if text.starts_with("no") { return text.clone() }
+    for l in lines_of(text) {
+        if l.n.len() != 11u64 { continue }
+        let role = if l.role == "now" { "in charge" } else if l.role == "trial" { "on trial" } else { "leaving" }
+        say("release ${l.n[0]} $role: ${l.n[3]} actors in ${l.n[2]} of 64 groups, ${l.n[8]} messages handled, ${l.n[4]} crashes, ${l.n[5]} down, ${l.n[6]} lost, ${l.n[7]} questions and timers open")
+    }
+    say(said_in(text))
+    ""
+}
+
+/// Has a release begin, looks on for `trial` milliseconds, and lets it have the rest. The other side takes it back by
+/// itself if it does badly, and leaves it on trial if nobody says to finish.
+fn change(first: str, trial: u64) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let r = ask(first)
+    if r != "ok" { return if r.starts_with("no: ") { r[4u64..r.len()].clone() } else { r } }
+    let waited = 0u64
+    let shown = false
+    let left = trial
+    let (most, same) = (0u64, 0u64)
+    while true {
+        let s = ask("status")
+        if s.starts_with("no") { return s }
+        let .Some(t) = line_of(s, "trial") else { return said_in(s) }
+        if t.n[2] == 0u64 { waited += 20u64; if waited > 30_000u64 { let _ = ask("rollback"); return "it did not begin within 30 seconds, and was taken back" } }
+        else {
+            if !shown { shown = true; say("release ${t.n[0]} is on trial with ${t.n[2]} of 64 groups"); }
+            left -= std.num.min(left, 20u64)
+            // The steps have been tried on every actor, here or on a copy, or nothing more turns up to try them on.
+            let all = if line_of(s, "now") is .Some(n) { n.n[3] + t.n[3] } else { 0u64 }
+            let seen = t.n[3] + t.n[10]
+            if seen > most { most = seen; same = 0u64 } else { same += 20u64 }
+            if left == 0u64 && (first == "rollback" || seen >= all || same >= 3_000u64) {
+                if first != "rollback" { say("its steps work for ${std.num.min(seen, all)} of $all actors, there and back") }
+                break
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    let r = ask("finish")
+    if r != "ok" { return if r.starts_with("no: ") { r[4u64..r.len()].clone() } else { r } }
+    for _ in 0u64..1500u64 {
+        let s = ask("status")
+        if line_of(s, "now") is .Some(n) { if n.n[2] == 64u64 {
+            say("release ${n.n[0]} has taken over, with ${n.n[3]} actors")
+            if line_of(s, "leaving") is .Some(o) { if o.n[7] > 0u64 { say("release ${o.n[0]} stays until its last ${o.n[7]} questions and timers are done") } }
+            return ""
+        } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    "it is in charge, but does not hold everything yet: see `actors status`"
+}
+
+fn back() -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let s = ask("status")
+    if s.starts_with("no") { return s }
+    if line_of(s, "trial") is .Some(t) { let r = ask("rollback"); if r == "back" { say("the trial of release ${t.n[0]} is over"); return "" }; return r }
+    change("rollback", 0u64)
+}
+
+// ---- Releases ----
+
+fn read_or(path: str, or: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? or }
+fn put(path: str, text: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.write(path, std.bytes.of_str(text))?; true } catch { _ => false } }
+fn name_of(dir: str) -> str needs { std.sys.Fs } { let t = read_or("$dir/package.blood", ""); let (_, rest) = cut(t, "name: \""); let (n, _) = cut(rest, "\""); n }
+
+/// Builds the package in `dir` and answers what it is made of, or why not.
+fn built(dir: str, pack: str, out: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let r = try { std.sys.Process.run_status(std.sys.Command { program: "blood", args: ["build", "$pack.main", "--release", "--emit", "cdylib", "-o", out.clone()], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 1_800_000_000_000u64 })? } catch { _ => return .Err("`blood` could not be started") }
+    if !(r.status is .Code { code } && code == 0u8) { return .Err("${r.stdout}${r.stderr}") }
+    let _ = dir
+    match look_into(out) { .Ok(x) => .Ok(x.1), .Err(why) => .Err(why) }
+}
+
+fn migration(dir: str, a: Args) -> str needs { std.sys.Host, std.tasks.Tasks } {
+    let pack = name_of(dir)
+    if pack == "" { return "there is no `package.blood` with a name in `$dir`" }
+    let _ = try std.sys.Fs.make_dir_all("$dir/history")
+    let past = "$dir/history/past.blood"
+    if read_or(past, "") == "" {
+        if !put(past, past_file(.None, 0u64, Record {}, [], [], [], pack)) { return "`$past` cannot be written" }
+        say("`$past` is new. `provide` its layer, `$pack.history.Past`, where the library begins")
+        return ""
+    }
+    let last = read_or("$dir/history/last.txt", "")
+    if last == "" { say("there has been no release yet, so there is nothing to carry over"); return "" }
+    let _ = try std.sys.Fs.make_dir_all("releases")
+    let text = match built(dir, pack, "releases/.look.so") { .Ok(t) => t, .Err(why) => return why }
+    let _ = try std.sys.Fs.remove("releases/.look.so")
+    let (was, now) = (read_record(last), read_record(text))
+    let without = all_of(a, "without")
+    let bad = quarrels(was, now, without)
+    if bad.len() > 0u64 { let all = ""; for b in bad { all.push(b); all.push("\n") }; return all }
+    let kinds = changed(was, now)
+    for k in kinds { if !k.state.starts_with("@") { return "the state of `${k.name}` is `${plain(k.state)}` and has changed: make it a `struct` of its own, so that a migration has something to go by" } }
+    let good = all_of(a, "for-good")
+    let steps = "$dir/history/change.blood"
+    let have = read_or(steps, "")
+    let more = change_steps(was, now, kinds, good, pack, have)
+    if kinds.len() == 0u64 { let _ = try std.sys.Fs.remove(steps); let _ = try std.sys.Fs.remove("$dir/history/last.blood") }
+    else {
+        let _ = put("$dir/history/last.blood", last_file(was, now, kinds, pack))
+        if more != "" { let _ = put(steps, if have == "" { "/// How the actors of release ${was.release} become those of this one, and back. Write what the compiler finds missing.\nnamespace $pack.history\n$more" } else { "$have$more" }) }
+    }
+    if !put(past, past_file(.Some(was.clone()), mark_of(last), now, kinds, good, without, pack)) { return "`$past` cannot be written" }
+    if kinds.len() == 0u64 { say("no state has changed since release ${was.release}: nothing to write"); return "" }
+    for k in kinds { say("`${k.name}` has changed${if good.contains(short(k.name)) { ", for good" } else { "" }}") }
+    say(if more == "" { "`$steps` has all it needs" } else { "fill in `$steps` where it says `fill_in`" })
+    ""
+}
+
+fn release(dir: str, a: Args) -> str needs { std.sys.Host, std.tasks.Tasks } {
+    let pack = name_of(dir)
+    if pack == "" { return "there is no `package.blood` with a name in `$dir`" }
+    if read_or("$dir/history/past.blood", "") == "" { return "there is no `$dir/history/past.blood`: run `actors migration $dir` first" }
+    let _ = try std.sys.Fs.make_dir_all("releases")
+    let text = match built(dir, pack, "releases/.new.so") { .Ok(t) => t, .Err(why) => return why }
+    let now = read_record(text)
+    let last = read_or("$dir/history/last.txt", "")
+    if last != "" {
+        let was = read_record(last)
+        let bad = quarrels(was, now, all_of(a, "without"))
+        if now.after != mark_of(last) || now.release != was.release + 1u64 { bad.push("`$dir/history/past.blood` belongs to another release: run `actors migration $dir`") }
+        for k in changed(was, now) { let hit = false; for s in now.steps { if s.0 == k.number { hit = true } }; if !hit { bad.push("the state of `${k.name}` has changed since release ${was.release}: run `actors migration $dir`") } }
+        // Written for a change that has been changed again.
+        for k in now.kinds { let known = past_names(read_or("$dir/history/past.blood", ""), was, k); if known != "" { bad.push("$known: run `actors migration $dir`") } }
+        if bad.len() > 0u64 { let _ = try std.sys.Fs.remove("releases/.new.so"); let all = ""; for b in bad { all.push(b); all.push("\n") }; return all }
+    }
+    let out = "releases/$pack-${now.release}.so"
+    let ok = try { std.sys.Fs.rename("releases/.new.so", out)?; true } catch { _ => false }
+    if !ok || !put("$dir/history/last.txt", text) { return "`$out` cannot be written" }
+    let _ = try std.sys.Fs.remove("$dir/history/change.blood")
+    let _ = try std.sys.Fs.remove("$dir/history/last.blood")
+    let next = read_record(text)
+    if !put("$dir/history/past.blood", past_file(.Some(next.clone()), mark_of(text), next, [], [], [], pack)) { return "`$dir/history/past.blood` cannot be written" }
+    say("`$out` is release ${now.release}. Keep `$dir/history` with your code")
+    ""
+}
+
+/// A message that is new in this release and that `past.blood` does not know to be.
+fn past_names(past: str, was: Record, k: Kind) -> str {
+    let old = kind_named(was, k.name) ?? { return if past.contains("${k.number}u64, _)") { "" } else { "`${short(k.name)}` is new since release ${was.release}" } }
+    for s in k.says { let had = false; for t in old.says { if t.name == s.name { had = true } }; if !had && !past.contains("${k.number}u64, ${s.number}u64)") { return "`${short(k.name)}.${s.name}` is new since release ${was.release}" } }
+    ""
+}

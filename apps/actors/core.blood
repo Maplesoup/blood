@@ -1,0 +1,202 @@
+/// The part that stays. It loads systems of actors and has one take over from another, and takes orders from `actors
+/// upgrade` and the like. It alone knows how far a change has got, so whoever gave the order may go away at any time.
+namespace actorctl
+
+/// Systems that run at once at most: one in charge, one on trial, and two that still wait for their last timers.
+const SEATS: u64 = 4u64
+/// Crashes that a release on trial may have before it is taken back, unless the one before it has as many.
+const CRASHES: u64 = 5u64
+
+/// A library that was opened. `text` is what it says it is made of.
+struct Loaded { lib: std.hot.Library, path: str, text: str }
+/// One that runs or ran. `what` is its place in `all`.
+struct Run { what: u64, board: std.hot.Board, node: u64, seed: u64, ended: bool = false }
+/// `now` is in charge and `trial` tries to be: places in `runs`. `before` is what was in charge earlier, a place in `all`.
+struct Desk {
+    base: u64, machine: u64, ip: u64, join: Option<(u64, u64)> = .None
+    all: Vec<Loaded> = [], runs: Vec<Run> = []
+    now: Option<u64> = .None, trial: Option<u64> = .None, before: Option<u64> = .None
+    /// Crashes of the one in charge until the trial began.
+    crashed: u64 = 0u64
+    said: str = "nothing has been changed yet"
+}
+
+struct Job { run: u64, lib: std.hot.Library, board: std.hot.Board }
+
+/// Runs systems, each to its end.
+fn runner(jobs: std.sync.Channel<Job>, desk: std.sync.Shared<std.sync.Mutex<Desk>>) {
+    while true {
+        let j = jobs.recv() ?? { return () }
+        let end = j.lib.run(j.board)
+        std.sync.Shared.with(desk) { m => m.with { mut d =>
+            d.runs[j.run].ended = true
+            if end != .Done { d.said = "a system crashed as a whole" }
+        } }
+    }
+}
+
+fn address(d: Desk, node: u64) -> u64 { (d.ip << 16u64) | (d.base + node) }
+
+/// Has `what` begin beside whatever runs, and answers its place in `runs`.
+fn begin(mut d: Desk, what: u64, jobs: std.sync.Channel<Job>, ms: u64) -> Option<u64> {
+    let node = 0u64
+    for k in 1u64..SEATS + 1u64 { let n = (d.machine - 1u64) * SEATS + k; let used = false; for r in d.runs { if !r.ended && r.node == n { used = true } }; if !used && node == 0u64 { node = n } }
+    if node == 0u64 { return .None }
+    let b = std.hot.Board.new()
+    b.set(actors.AT_NODE, node); b.set(actors.AT_EPOCH, ms); b.set(actors.AT_ADDR, address(d, node))
+    let (seed, at) = if d.now is .Some(i) { (d.runs[i].node, address(d, d.runs[i].node)) } else if d.join is .Some(j) { j } else { (0u64, 0u64) }
+    b.set(actors.AT_SEED, seed); b.set(actors.AT_SEED_ADDR, at)
+    d.runs.push(Run { what, board: b, node, seed })
+    let _ = jobs.try_send(Job { run: d.runs.len() - 1u64, lib: d.all[what].lib, board: b })
+    .Some(d.runs.len() - 1u64)
+}
+
+/// Opens a library and has it say what it is made of, without running any actor.
+pub fn look_into(path: str) -> Result<(std.hot.Library, str), str> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let lib = try { std.hot.Library.open(path, actors.SYSTEM_CONTRACT)? } catch { e => return .Err(match e {
+        .Unreadable => "`$path` cannot be read", .OtherContract => "`$path` is no system of actors, or one made for another version of `actors`"
+        .Refused => "`$path` was refused by the system: it is broken or made for another machine", .NoEntry => "`$path` has no `blood_library`", .Unsupported => "this system cannot load libraries"
+    }) }
+    let b = std.hot.Board.new()
+    b.set(actors.AT_ORDER, actors.ORDER_TELL)
+    let over = std.hot.Board.new()
+    let text: Option<str> = .None
+    scope {
+        let t = fork { let _ = lib.run(b); over.set(0u64, 1u64) }
+        text = actors.text_from(b) { over.get(0u64) != 0u64 }
+        std.tasks.Task.join_ok(move t)
+    }
+    match text { .Some(t) => .Ok((lib, t)), .None => .Err("`$path` crashed when it was asked what it is made of") }
+}
+
+/// Why `next` cannot take over from `now`, or nothing.
+pub fn unfit(now: str, next: str) -> str {
+    let (a, b) = (read_record(now), read_record(next))
+    if b.release == a.release + 1u64 {
+        if b.after != mark_of(now) { return "it was made to follow another release ${a.release} than the one that runs" }
+        return ""
+    }
+    if b.release + 1u64 == a.release {
+        if a.after != mark_of(next) { return "the release that runs was made to follow another release ${b.release} than this one" }
+        for s in a.steps { if !s.1 { return "release ${a.release} was made with `--for-good`: what it has done to its actors cannot be undone" } }
+        return ""
+    }
+    if b.release == a.release { return "release ${a.release} runs already" }
+    "it is release ${b.release} and release ${a.release} runs: a system goes one release at a time"
+}
+
+const TRIAL_ON: str = "no: a change is under way, see `actors status`"
+
+fn order(mut d: Desk, verb: str, opened: Option<(std.hot.Library, str, str)>, jobs: std.sync.Channel<Job>, ms: u64) -> str {
+    if verb == "load" {
+        let .Some(o) = opened else { return "no: nothing to load" }
+        if d.trial is .Some(_) { return TRIAL_ON }
+        if d.now is .Some(i) { let why = unfit(d.all[d.runs[i].what].text, o.1); if why != "" { return "no: $why" } }
+        d.all.push(Loaded { lib: o.0, path: o.2, text: o.1 })
+        return start(mut d, d.all.len() - 1u64, jobs, ms)
+    }
+    if verb == "rollback" {
+        if d.trial is .Some(t) { d.runs[t].board.set(actors.AT_ORDER, actors.ORDER_LEAVE); d.trial = .None; d.said = "taken back during its trial"; return "back" }
+        let (Option.Some(o), Option.Some(i)) = (opened.clone(), d.now) else { return "no: there is nothing to go back to" }
+        let why = unfit(d.all[d.runs[i].what].text, o.1)
+        if why != "" { return "no: $why" }
+        d.all.push(Loaded { lib: o.0, path: o.2, text: o.1 })
+        return start(mut d, d.all.len() - 1u64, jobs, ms)
+    }
+    if verb == "finish" {
+        let (Option.Some(t), Option.Some(i)) = (d.trial, d.now) else { return "no: nothing is on trial. ${d.said}" }
+        if d.runs[t].board.get(actors.AT_GROUPS) == 0u64 { return "no: it has not begun yet" }
+        d.runs[i].board.set(actors.AT_ORDER, actors.ORDER_LEAVE)
+        d.before = .Some(d.runs[i].what)
+        d.now = .Some(t); d.trial = .None
+        d.said = "release ${d.runs[t].board.get(actors.AT_RELEASE)} took over"
+        return "ok"
+    }
+    "no: `$verb` is not an order"
+}
+fn start(mut d: Desk, what: u64, jobs: std.sync.Channel<Job>, ms: u64) -> str {
+    let .Some(r) = begin(mut d, what, jobs, ms) else { return "no: too many systems still wait for their last timers" }
+    if d.now is .Some(i) { d.trial = .Some(r); d.crashed = d.runs[i].board.get(actors.AT_CRASHES) } else { d.now = .Some(r) }
+    "ok"
+}
+
+/// Looks after a trial: one that crashes, loses something or cannot begin is taken back, whether or not anybody watches.
+fn judge(mut d: Desk) {
+    let (Option.Some(t), Option.Some(i)) = (d.trial, d.now) else { return }
+    let (b, old) = (d.runs[t].board, d.runs[i].board)
+    let crashes = b.get(actors.AT_CRASHES)
+    let why = if d.runs[t].ended || b.get(actors.AT_STATE) == 4u64 { "it could not run" }
+        else if b.get(actors.AT_STUCK) > 0u64 { "its steps from the release before, or back to it, fail for ${b.get(actors.AT_STUCK)} actors" }
+        else if crashes > CRASHES && crashes > 2u64 * (old.get(actors.AT_CRASHES) - d.crashed) { "$crashes actors crashed" }
+        else if b.get(actors.AT_DOWN) > old.get(actors.AT_DOWN) { "${b.get(actors.AT_DOWN)} actors crashed for good" }
+        else if b.get(actors.AT_LOST) > 0u64 && crashes == 0u64 { "${b.get(actors.AT_LOST)} messages or actors were lost" } else { "" }
+    if why == "" { return }
+    b.set(actors.AT_ORDER, actors.ORDER_LEAVE)
+    d.trial = .None
+    d.said = "release ${b.get(actors.AT_RELEASE)} was taken back: $why"
+}
+
+/// A line for each system that runs: what it is to the core, and its numbers.
+fn status(d: Desk) -> str {
+    let out = "said ${d.said}\n"
+    for i in 0u64..d.runs.len() {
+        let r = d.runs[i]
+        if r.ended { continue }
+        let role = if d.now is .Some(n) && n == i { "now" } else if d.trial is .Some(n) && n == i { "trial" } else { "leaving" }
+        let b = r.board
+        out.push("$role ${b.get(actors.AT_RELEASE)} ${b.get(actors.AT_STATE)} ${b.get(actors.AT_GROUPS)} ${b.get(actors.AT_ACTORS)} ${b.get(actors.AT_CRASHES)} ${b.get(actors.AT_DOWN)} ${b.get(actors.AT_LOST)} ${b.get(actors.AT_OPEN)} ${b.get(actors.AT_HANDLED)} ${b.get(actors.AT_STUCK)} ${b.get(actors.AT_TRIED)}\n")
+    }
+    out
+}
+
+fn wall() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000i64).to_u64() }
+
+/// Runs the system at `path` until the program is ended. Orders come on `port` of this machine, and need `word`.
+pub fn stay(path: str, port: u16, word: str, base: u64, machine: u64, ip: u64, join: Option<(u64, u64)>) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    let l = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})? } catch { _ => return "port $port is taken: another `actors run` may be at work here" }
+    defer std.sys.Net.close_quiet(move l)
+    let (lib, text) = match look_into(path) { .Ok(x) => x, .Err(why) => return why }
+    let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0u64)
+    let desk = std.sync.Shared.new(std.sync.Mutex.new(Desk { base, machine, ip, join }))
+    let ms = wall()
+    let first = Option.Some((lib, text.clone(), path.clone()))
+    let _ = std.sync.Shared.with(desk) { m => m.with { mut d => order(mut d, "load", first, jobs, ms) } }
+    scope {
+        let ts: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
+        for _ in 0u64..SEATS { ts.push(fork { runner(jobs, desk) }) }
+        ts.push(fork { while !jobs.is_closed() { std.sync.Shared.with(desk) { m => m.with { mut d => judge(mut d) } }; std.sys.Clock.sleep(std.time.millis(5)) } })
+        hear(l, word, jobs, desk)
+        jobs.close()
+        for t in move ts { std.tasks.Task.join_ok(move t) }
+    }
+    std.sync.Channel.release<Job>(move jobs)
+    std.sync.Shared.release_mutex(move desk)
+    ""
+}
+
+/// What ran before, opened anew: a system never runs twice in the same memory.
+fn earlier(desk: std.sync.Shared<std.sync.Mutex<Desk>>) -> Option<(std.hot.Library, str, str)> needs { std.sys.Fs } {
+    let was: Option<(std.hot.Library, str, str)> = std.sync.Shared.with(desk) { m => m.with { mut d => if d.trial is .None && d.before is .Some(w) { .Some((d.all[w].lib, d.all[w].text.clone(), d.all[w].path.clone())) } else { .None } } }
+    let .Some(o) = was else { return .None }
+    let lib = std.hot.Library.again(o.0) ?? { return .None }
+    .Some((lib, o.1.clone(), o.2.clone()))
+}
+
+/// Orders are one line: the word, the order, and what goes with it.
+fn hear(l: std.os.Fd, word: str, jobs: std.sync.Channel<Job>, desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    while true {
+        let s = try { std.sys.Net.accept(l)? } catch { _ => return () }
+        defer std.sys.Net.close_quiet(move s)
+        let got = std.bytes.Bytes.new()
+        let _ = try { std.sys.Net.recv(s, mut got)? } catch { _ => 0u64 }
+        let (key, rest) = cut(std.text.trim(got.to_str() ?? ""), " ")
+        let (verb, more) = cut(rest, " ")
+        let ms = wall()
+        let answer = if key != word { "no: this is not yours to change" }
+            else if verb == "status" { std.sync.Shared.with(desk) { m => m.with { mut d => status(d) } } }
+            else if verb == "load" { match look_into(more) { .Err(why) => "no: $why", .Ok(x) => { let o = Option.Some((x.0, x.1.clone(), more.clone())); std.sync.Shared.with(desk) { m => m.with { mut d => order(mut d, verb, o, jobs, ms) } } } } }
+            else if verb == "rollback" { let o = earlier(desk); std.sync.Shared.with(desk) { m => m.with { mut d => order(mut d, verb, o, jobs, ms) } } }
+            else { std.sync.Shared.with(desk) { m => m.with { mut d => order(mut d, verb, .None, jobs, ms) } } }
+        let _ = try std.sys.Net.send(s, std.bytes.of_str(answer).view_of())
+    }
+}
