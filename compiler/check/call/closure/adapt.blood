@@ -194,6 +194,7 @@ pub fn call_named_fn_arg(env: Env, mut s: State, r: Request, t: Target, mut inf:
     // A library root hands a function to a `fn(...)` parameter as it stores one (`call_named_fn_stored`).
     let handed = plain && !in_plain_fn && !body_is_nested(s) && root_hands_services(env)
     let (own, own_ret, row, needs) = named_fn_validate(env, f, at, no_authority, allow_fwd_fails, !plain || handed, is_tasks)?
+    if handed { handed_shareable(env, f, needs, at)? }
     let written = call_named_fn_written(env, e)
     let generics = f.sig.generics.len()
     if written.len() != 0 && written.len() != generics {
@@ -344,6 +345,17 @@ priv fn named_fn_reach(r: Request, needs: Vec<blood.SlotPath>, ambient: BodyAmbi
     NamedFnReach { needs: needs.clone(), ambient, req, snapshot: ambient is BodyAmbient.Inherit }
 }
 
+/// Refuse a service that a handed function may not have: whoever gets the function may call it on any thread, so
+/// each has to be `shareable`, which holds every layer of it to that too.
+priv fn handed_shareable(env: Env, f: Target, needs: Vec<blood.SlotPath>, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
+    for q in needs {
+        let service = need_path(env, f.path, q, at)?
+        if service_is_shareable(env, service) { continue }
+        let raw = provide_row_name(env, service)
+        fail reject(at, blood.Code.ServiceWiring, [blood.DiagArg.Def { slot: service.clone() }, blood.DiagArg.Refusal { refusal: blood.ServiceRefusal.Capture { service: if raw != "" { raw } else { "this service" }, kind: blood.CaptureKind.ParallelUnshareable } }])
+    }
+}
+
 /// The reach of a function that a library root hands over ([[root_hands_services]]): a plain `fn` body, so that it
 /// captures nothing and has none of the root's own `needs`, with the providers around it. One that keeps state is
 /// read through the frame (`@ls:$index:$field`), which is a capture, refused as any other.
@@ -421,6 +433,7 @@ pub fn call_named_fn_stored(env: Env, mut s: State, r: Request, f: Target, fn_ty
     let blood.TyNode.Fn { params, ret } = pat_node(s.b.g.types, fn_ty, at)? else { fail gap(at, blood.Feature.Closure) }
     let handed = !r.in_plain_fn && !body_is_nested(s) && root_hands_services(env)
     let (own, own_ret, _, needs) = named_fn_validate(env, f, at, true, false, handed, false)?
+    if handed { handed_shareable(env, f, needs, at)? }
     if own.len() != params.len() { fail reject(at, blood.Code.ArgumentArityMismatch, [blood.DiagArg.Num { n: params.len() }, blood.DiagArg.Num { n: own.len() }]) }
     let first = s.b.g.locals.rows.len()
     let locals: Vec<u32> = Vec.with_capacity(own.len())

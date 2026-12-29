@@ -31,7 +31,10 @@ priv fn tm_crossing_node(nodes: Vec<blood.TyNode>, i: u64) -> CrossingNode {
     if i >= nodes.len() { return CrossingNode.Missing }
     match nodes[i] {
         blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int | blood.TyNode.Float | blood.TyNode.Str => CrossingNode.Zero
-        blood.TyNode.Mut | blood.TyNode.Fn | blood.TyNode.Closure => CrossingNode.One
+        // A `fn` value captures nothing, and what it brings along is code: the services of one that a library
+        // root handed over are `shareable` (`handed_shareable`), and any other has none.
+        blood.TyNode.Fn => CrossingNode.Zero
+        blood.TyNode.Mut | blood.TyNode.Closure => CrossingNode.One
         blood.TyNode.View { elem } | blood.TyNode.Slice { elem } => CrossingNode.Ref { elem }
         blood.TyNode.Param { index } => CrossingNode.Param { index }
         blood.TyNode.Buf { elem } => CrossingNode.Guard { elem }

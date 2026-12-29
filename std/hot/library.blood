@@ -1,97 +1,86 @@
 /// Loading code into a running program.
 ///
-/// A library made with `--emit cdylib` brings its own copy of Blood's runtime, so all that the two may share is a
-/// [[Board]]: numbers that either side reads and changes at any time. Anything larger goes over a socket or a file.
-/// Neither side ever sees an address, and the two may have been built by different versions of Blood.
+/// A library made with `--emit dylib` runs on the runtime of the program that loads it, so whatever the program can
+/// pass to a function of its own it can pass to one of the library's. What the library has is a struct of functions,
+/// written once in a package that both use:
 ///
-/// The program:
+///     @derive(Copy) pub struct shop.Shop { pay: fn(u64, u64) -> u64, total: fn(shop.Day) -> str }
 ///
-///     let lib = std.hot.Library.open("releases/shop-2.so", "shop 1")?
-///     let board = std.hot.Board.new()
-///     let end = lib.run(board)      // on a thread of its own, for as long as the library runs
+/// The library, in a package with `ffi: Ffi { symbols: ["blood_library"] }` and `entry: "shop_two.blood_library"`:
 ///
-/// The library, in a package with `ffi: Ffi { symbols: ["blood_library"] }`:
-///
+///     fn pay(who: u64, n: u64) -> u64 { .. }
+///     fn total(d: shop.Day) -> str needs { std.sys.Clock } { .. }
 ///     @export("blood_library") pub fn blood_library(at: std.ffi.MutPtr<u64>) {
-///         provide { std.sys.Clock.Live } { std.hot.enter(at, "blood-library 1:shop 1;") { board => .. } }
+///         provide { std.sys.Clock.Live } { std.hot.offer(at, shop.Shop { pay, total }) }
 ///     }
 ///
-/// The text says what the numbers mean. [[Library.open]] looks for it in the file and refuses one that says anything
-/// else, before any of its code runs. A library is never unloaded: threads of its runtime may outlive the call.
+/// The program, built with `--export-rt`:
+///
+///     let now = std.hot.load<shop.Shop>("releases/shop-2.so")?
+///     let pay = now.pay
+///     let left = pay(7u64, 100u64)
+///
+/// [[load]] refuses a library that another build of Blood made, before any of its code runs, and one whose `Shop`, or
+/// any type that its functions mention, is not the same down to the last field. Loading a file again gives its code of
+/// now beside the old, and nothing is ever unloaded, so a function that was handed over can always be called. A crash
+/// in one is a crash in whoever called it, for `std.tasks.catch_trap` to catch.
 namespace std.hot;
 
-/// How many numbers a [[Board]] has.
-pub const std.hot.BOARD: u64 = 64u64
-priv const BOARD_HEAD: u64 = 3u64
-priv const BOARD_MAGIC: u64 = 0x424C_4F4F_4442_4F41u64
 /// The most that a library may hold.
 priv const LIBRARY_MAX: u64 = 1_073_741_824u64
+priv const OFFER_MAGIC: u64 = 0x424C_4F4F_444F_4646u64
+priv const OFFER_TAKEN: u64 = 1u64
+priv const OFFER_OTHER: u64 = 2u64
+/// What every library asks the program for by name, followed by 32 digits that name the Blood that made it.
+priv const RUNTIME_MARK: str = "__blood_runtime_"
 
-/// Numbers that a program and a library it loaded both read and change, one at a time. They start at 0 and stay for as
-/// long as the program runs.
-@derive(Copy) pub struct std.hot.Board { priv at: u64 }
+/// Where a library leaves what it offers: filled in by both sides, seen by neither's user.
+@repr(C) @interior_mut priv struct OfferBox { magic: u64, lo: u64, hi: u64, said: u64, at: u64 }
+@inline priv fn offer_box_addr(b: OfferBox) -> u64 = @intrinsic("atomic_addr");
 
-pub fn std.hot.Board.new() -> std.hot.Board {
-    let bytes = (BOARD_HEAD + BOARD) * 8u64
-    let at = std.rt.cell_alloc(bytes)
-    for i in 0u64..BOARD_HEAD + BOARD { std.rt.atomic_store_at<u64>(at + i * 8u64, 0u64, std.sync.Ordering.Relaxed) }
-    std.rt.atomic_store_at<u64>(at, BOARD_MAGIC, std.sync.Ordering.Release)
-    std.hot.Board { at }
+/// `T` by name and by layout, with all that its functions take and give, and the runtime's own state, which both sides
+/// also share.
+priv fn offer_tag<T>() -> (u64, u64) {
+    let (a, b) = hot_box_tag<T>()
+    let (c, d) = hot_box_tag<std.rt.RtRoot>()
+    let (e, f) = hot_box_tag<std.rt.RtTls>()
+    hot_box_tag_from(a, b, c ^ std.u64.rotate_left(e, 17u64), d ^ std.u64.rotate_left(f, 17u64))
 }
-@inline priv fn board_word(b: std.hot.Board, i: u64) -> u64 { b.at + (BOARD_HEAD + i) * 8u64 }
-pub fn std.hot.Board.get(b: std.hot.Board, i: u64) -> u64 requires i < BOARD { std.rt.atomic_load_at<u64>(board_word(b, i), std.sync.Ordering.Acquire) }
-pub fn std.hot.Board.set(b: std.hot.Board, i: u64, v: u64) requires i < BOARD { std.rt.atomic_store_at<u64>(board_word(b, i), v, std.sync.Ordering.Release) }
-/// Adds `n` and answers what was there before.
-pub fn std.hot.Board.add(b: std.hot.Board, i: u64, n: u64) -> u64 requires i < BOARD { std.rt.atomic_fetch_add_at<u64>(board_word(b, i), n, std.sync.Ordering.AcqRel) }
 
-// What the second number of a board's head says of the library.
-priv const RUN_REFUSED: u64 = 1u64
-priv const RUN_BEGUN: u64 = 2u64
-priv const RUN_DONE: u64 = 3u64
-
-priv const MARK: str = "blood-library 1:"
-priv fn contract_word(contract: str) -> u64 { let h = std.hash.blake3(std.bytes.of_str(contract).view_of()); let n = 0u64; for i in 0u64..8u64 { n = (n << 8u64) | h[i].to_u64() }; n }
-
-/// In the library: runs `body` with the board of the program that called, if `mark` is for the contract that program
-/// opened it by. `mark` is `"blood-library 1:"`, the contract and `";"`, written out, so that it can be read in the file.
-pub fn std.hot.enter(at: std.ffi.MutPtr<u64>, mark: str, body: |std.hot.Board| -> ()) {
-    let b = std.hot.Board { at: std.ffi.MutPtr.raw(at) }
-    if b.at == 0u64 || std.rt.atomic_load_at<u64>(b.at, std.sync.Ordering.Acquire) != BOARD_MAGIC { return () }
-    let mine = if mark.starts_with(MARK) && mark.ends_with(";") { contract_word(mark[MARK.len()..mark.len() - 1u64]) } else { 0u64 }
-    if std.rt.atomic_load_at<u64>(b.at + 8u64, std.sync.Ordering.Acquire) != mine {
-        std.rt.atomic_store_at<u64>(b.at + 16u64, RUN_REFUSED, std.sync.Ordering.Release)
-        return ()
+/// In a library's `blood_library`: hands `offer` to the program that is loading it.
+pub fn std.hot.offer<T: std.Copy + std.Portable>(at: std.ffi.MutPtr<u64>, move offer: T) {
+    let b = std.ffi.MutPtr.raw(at)
+    if b == 0u64 || std.rt.atomic_load_at<u64>(b, std.sync.Ordering.Acquire) != OFFER_MAGIC { return }
+    let (lo, hi) = offer_tag<T>()
+    let same = std.rt.atomic_load_at<u64>(b + 8u64, std.sync.Ordering.Relaxed) == lo && std.rt.atomic_load_at<u64>(b + 16u64, std.sync.Ordering.Relaxed) == hi
+    if same {
+        let cell = std.rt.cell_alloc_aligned(std.num.max(std.mem.size_of<T>(), 1u64), std.num.max(std.mem.align_of<T>(), 16u64))
+        if cell == 0u64 { return }
+        std.rt.cell_store_at<T>(cell, move offer)
+        std.rt.atomic_store_at<u64>(b + 32u64, cell, std.sync.Ordering.Relaxed)
     }
-    std.rt.atomic_store_at<u64>(b.at + 16u64, RUN_BEGUN, std.sync.Ordering.Release)
-    body(b)
-    std.rt.atomic_store_at<u64>(b.at + 16u64, RUN_DONE, std.sync.Ordering.Release)
+    std.rt.atomic_store_at<u64>(b + 24u64, if same { OFFER_TAKEN } else { OFFER_OTHER }, std.sync.Ordering.Release)
 }
 
-/// Why a library was not opened.
-@derive(Copy, Eq) pub enum std.hot.NotOpened {
+/// Why a library was not loaded.
+@derive(Copy, Eq) pub enum std.hot.NotLoaded {
     /// The file could not be read.
     Unreadable,
-    /// It is not marked as a library for this contract.
-    OtherContract,
-    /// The system refused it: it was made for another machine, or needs something that is not here.
+    /// It is not a Blood library made with `--emit dylib`.
+    NoLibrary,
+    /// This program was not built with `--export-rt`, so it can load none.
+    NoHost,
+    /// Another build of Blood made it than made this program: build it again with this one.
+    OtherBlood,
+    /// It has no `blood_library`, or that offered nothing.
+    NoOffer,
+    /// What it offers is another type, or the types that its functions take and give have changed since.
+    OtherTypes,
+    /// The system refused it: it is damaged, made for another machine, or needs something that is not here.
     Refused,
-    /// It is marked, but has no `blood_library` to call.
-    NoEntry,
     /// This system cannot load libraries.
     Unsupported,
 }
-/// How a library's call ended.
-@derive(Copy, Eq) pub enum std.hot.Ended {
-    /// `body` ran to its end.
-    Done,
-    /// It crashed. What it did until then has been done.
-    Crashed,
-    /// It was for another contract after all, and did nothing.
-    Refused,
-}
-
-/// Code loaded into this program, for good.
-@derive(Copy) pub struct std.hot.Library { priv entry: u64, priv contract: u64, priv fd: i32 }
 
 @target(os: "linux")
 priv shareable extern service LibrarySys {
@@ -102,50 +91,76 @@ priv shareable extern service LibrarySys {
     fn write(fd: i32, bytes: [u8]) -> i64 = "write"
 }
 
-/// Opens the library at `path` if it is one for `contract`. It is a copy in memory that is looked at and then loaded, so
-/// the file may change or go at any time, and opening the same path again gives the new code beside the old.
-pub fn std.hot.Library.open(path: str, contract: str) -> std.hot.Library needs { std.sys.Fs } fails { std.hot.NotOpened } {
-    if !std.os.linux() { fail std.hot.NotOpened.Unsupported }
-    let bytes = try { std.sys.Fs.read_regular_bounded(path, LIBRARY_MAX)? } catch { _ => fail std.hot.NotOpened.Unreadable }
-    let mark = std.bytes.of_str("${MARK}$contract;")
-    if std.bytes.find(bytes.view_of(), 0u64, bytes.len(), mark.view_of()) >= bytes.len() { fail std.hot.NotOpened.OtherContract }
-    let (entry, fd) = load_copy(bytes.view_of())?
-    std.hot.Library { entry, contract: contract_word(contract), fd }
+/// The name of the runtime that the library in `bytes` was made for.
+priv fn runtime_wanted(bytes: [u8]) -> Option<str> {
+    let mark = std.bytes.of_str(RUNTIME_MARK)
+    let from = 0u64
+    while from < bytes.len {
+        let at = std.bytes.find(bytes, from, bytes.len, mark.view_of())
+        if at + 48u64 > bytes.len { return .None }
+        if (for i in at + 16u64..at + 48u64 { let c = bytes[i]; if !((c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8)) { break false } } else { true }) {
+            let name = bytes[at..at + 48u64].to_vec().to_str() ?? { return .None }
+            return .Some(name)
+        }
+        from = at + 16u64
+    }
+    .None
 }
 
-/// The same code once more, with memory of its own, as it was when `lib` was opened.
-pub fn std.hot.Library.again(lib: std.hot.Library) -> std.hot.Library needs { std.sys.Fs } fails { std.hot.NotOpened } {
-    let bytes = try { std.sys.Fs.read_regular_bounded("/proc/self/fd/${lib.fd}", LIBRARY_MAX)? } catch { _ => fail std.hot.NotOpened.Unreadable }
-    let (entry, fd) = load_copy(bytes.view_of())?
-    std.hot.Library { entry, contract: lib.contract, fd }
+/// Loads the library at `path` and gives what it offers. It is a copy in memory that is looked at and then loaded, so the
+/// file may change or go at any time. The code stays for as long as the program runs.
+pub fn std.hot.load<T: std.Copy + std.Portable>(path: str) -> T needs { std.sys.Fs } fails { std.hot.NotLoaded } {
+    if !std.os.linux() { fail std.hot.NotLoaded.Unsupported }
+    let bytes = try { std.sys.Fs.read_regular_bounded(path, LIBRARY_MAX)? } catch { _ => fail std.hot.NotLoaded.Unreadable }
+    std.hot.load_bytes<T>(bytes.view_of())?
 }
 
-priv fn load_copy(bytes: [u8]) -> (u64, i32) fails { std.hot.NotOpened } {
+/// [[load]] for a library that is in memory already.
+pub fn std.hot.load_bytes<T: std.Copy + std.Portable>(bytes: [u8]) -> T fails { std.hot.NotLoaded } {
+    if !std.os.linux() { fail std.hot.NotLoaded.Unsupported }
+    let entry = library_entry(bytes)?
+    let (lo, hi) = offer_tag<T>()
+    let b = OfferBox { magic: OFFER_MAGIC, lo, hi, said: 0u64, at: 0u64 }
+    let at = offer_box_addr(b)
+    let words = EntryWords { code: entry, with: 0u64 }
+    call_entry(std.rt.cell_load_at<EntryFn>(entry_words_addr(words)), at)
+    match std.rt.atomic_load_at<u64>(at + 24u64, std.sync.Ordering.Acquire) {
+        1u64 => {
+            let cell = std.rt.atomic_load_at<u64>(at + 32u64, std.sync.Ordering.Relaxed)
+            let offer = std.rt.cell_load_at<T>(cell)
+            std.rt.cell_free_aligned(cell, std.num.max(std.mem.align_of<T>(), 16u64))
+            offer
+        }
+        2u64 => fail std.hot.NotLoaded.OtherTypes
+        _ => fail std.hot.NotLoaded.NoOffer
+    }
+}
+
+priv fn library_entry(bytes: [u8]) -> u64 fails { std.hot.NotLoaded } {
+    let wanted = runtime_wanted(bytes) ?? fail std.hot.NotLoaded.NoLibrary
     provide { LibrarySys } {
+        // Of the program itself, which is what the null handle stands for.
+        if LibrarySys.dlsym(0u64, wanted) == 0u64 {
+            let _ = LibrarySys.dlerror()
+            let host = LibrarySys.dlsym(0u64, "__blood_export_jmp") != 0u64
+            let _ = LibrarySys.dlerror()
+            fail if host { std.hot.NotLoaded.OtherBlood } else { std.hot.NotLoaded.NoHost }
+        }
         let fd = LibrarySys.memfd_create("blood-library", 1u32)
-        if fd < 0i32 { fail std.hot.NotOpened.Refused }
+        if fd < 0i32 { fail std.hot.NotLoaded.Refused }
         let done = 0u64
         while done < bytes.len {
             let n = LibrarySys.write(fd, bytes[done..bytes.len])
-            if n <= 0i64 { fail std.hot.NotOpened.Refused }
+            if n <= 0i64 { fail std.hot.NotLoaded.Refused }
             done += n.to_u64()
         }
         // It stays open: the loader knows a library by its name, and must not take another for this one.
         let h = LibrarySys.dlopen("/proc/self/fd/$fd", 2i32)
-        if h == 0u64 { let _ = LibrarySys.dlerror(); fail std.hot.NotOpened.Refused }
+        if h == 0u64 { let _ = LibrarySys.dlerror(); fail std.hot.NotLoaded.Refused }
         let at = LibrarySys.dlsym(h, "blood_library")
-        if at == 0u64 { let _ = LibrarySys.dlerror(); fail std.hot.NotOpened.NoEntry }
-        (at, fd)
+        if at == 0u64 { let _ = LibrarySys.dlerror(); fail std.hot.NotLoaded.NoOffer }
+        at
     }
-}
-
-/// Runs the library with `board` on this thread, until it returns.
-pub fn std.hot.Library.run(lib: std.hot.Library, board: std.hot.Board) -> std.hot.Ended {
-    std.rt.atomic_store_at<u64>(board.at + 8u64, lib.contract, std.sync.Ordering.Release)
-    std.rt.atomic_store_at<u64>(board.at + 16u64, 0u64, std.sync.Ordering.Release)
-    let words = EntryWords { code: lib.entry, with: 0u64 }
-    call_entry(std.rt.cell_load_at<EntryFn>(entry_words_addr(words)), board.at)
-    match std.rt.atomic_load_at<u64>(board.at + 16u64, std.sync.Ordering.Acquire) { 3u64 => .Done, 1u64 => .Refused, _ => .Crashed }
 }
 
 // A function value is its code and what goes with it. An exported function takes the one word that crosses as C does.

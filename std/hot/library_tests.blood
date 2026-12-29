@@ -1,23 +1,30 @@
 namespace std.hot;
 
-test "a board starts at nothing and keeps what either side writes" {
-    let b = std.hot.Board.new()
-    for i in 0u64..std.hot.BOARD { assert b.get(i) == 0u64 }
-    b.set(63u64, 7u64)
-    assert b.add(63u64, 5u64) == 7u64
-    assert b.get(63u64) == 12u64 && b.get(62u64) == 0u64
-}
+@derive(Copy) struct LibraryOffer { f: fn(u64) -> u64 }
+priv fn why(p: str) -> Option<std.hot.NotLoaded> needs { std.sys.Fs } { try { let _ = std.hot.load<LibraryOffer>(p)?; .None } catch { e => .Some(e) } }
 
-priv fn why(p: str) -> Option<std.hot.NotOpened> needs { std.sys.Fs } { try { let _ = std.hot.Library.open(p, "shop 1")?; .None } catch { e => .Some(e) } }
-
-test "a file that is no library for the contract is refused before it is loaded" {
+test "a file that is no library for this program is refused before it is loaded" {
     provide { std.sys.SystemFs } {
         let path = "/tmp/blood-library-test"
         defer { let _ = try std.sys.Fs.remove(path) }
         assert why(path) == .Some(.Unreadable)
-        std.sys.Fs.write(path, std.bytes.of_str("blood-library 1:shop 2;"))?
-        assert why(path) == .Some(.OtherContract)
-        std.sys.Fs.write(path, std.bytes.of_str("marked, but no program: blood-library 1:shop 1;"))?
-        assert why(path) == .Some(.Refused)
+        std.sys.Fs.write(path, std.bytes.of_str("no library"))?
+        assert why(path) == .Some(.NoLibrary)
+        std.sys.Fs.write(path, std.bytes.of_str("__blood_runtime_ and __blood_runtime_0123456789abcdef0123456789abcde"))?
+        assert why(path) == .Some(.NoLibrary)
+        // Marked, but this program is no host.
+        std.sys.Fs.write(path, std.bytes.of_str("..__blood_runtime_0123456789abcdef0123456789abcdef.."))?
+        assert why(path) == .Some(.NoHost)
     }
+}
+
+/// What `T` is to a library, seen from the outside.
+struct ShopA { day: u64 }
+struct ShopB { day: u64, year: u64 }
+@derive(Copy) struct OfferA { f: fn(ShopA) -> u64 }
+@derive(Copy) struct OfferB { f: fn(ShopB) -> u64 }
+test "the tag of an offer tells types apart that only its functions mention" {
+    assert offer_tag<OfferA>() == offer_tag<OfferA>()
+    assert offer_tag<OfferA>() != offer_tag<OfferB>()
+    assert offer_tag<LibraryOffer>() != offer_tag<OfferA>()
 }
