@@ -3307,7 +3307,7 @@ test "Darwin callback and ObjC block helpers save and restore TLS_CONT_STATE aro
     let _ = emit_objc_block_helpers(mut rows_a, ma_blk, mut memo_a, mut traps_a, mac, flags, 14, ObjcBlockKind.View, cb, RtMode.Library, true)?
     assert rows_a.len() == 7u64 && memo_a.tracking.meta.tls.contains("@__sentinel_tls") && memo_a.tracking.meta.tls.contains("@__blood_arena_base") && memo_a.tracking.meta.tls.contains("@__blood_arena_wm")
 
-    // Non-null CRet.Handle conversion traps before unlinking %cb_uwnode/%cb_csnode on HostExport.
+    // Non-null CRet.Handle conversion traps before the armed boundary is back on HostExport.
     {
         let mh = objc_block_test_module()
         let memoh = emit_memo_for(mh, linux)
@@ -3317,9 +3317,9 @@ test "Darwin callback and ObjC block helpers save and restore TLS_CONT_STATE aro
         let _ = emit_objc_block_helpers(mut rowsh, mh, mut memoh, mut trapsh, linux, flags, 16, ObjcBlockKind.Repeatable, cb_h, RtMode.HostExport, false)?
         let irh = ""
         push_rows_text(mut irh, rowsh)
-        assert ltf_pos(irh, "@__blood_trap_assertion_failed") < ltf_pos(irh, "store ptr %cb_uw_in, ptr %cb_uw_hp, align 8\n")
+        assert ltf_pos(irh, "@__blood_trap_assertion_failed") < ltf_pos(irh, "store ptr %cb_jp_back_ret, ptr %cb_jp_tp_ret, align 8\n")
         let h_cbr = ltf_pos(irh, "%cbr_tp = ")
-        assert ltf_pos(irh, "store ptr %cb_uw_in, ptr %cb_uw_hp, align 8\n") < h_cbr && h_cbr < irh.len()
+        assert ltf_pos(irh, "store ptr %cb_jp_back_ret, ptr %cb_jp_tp_ret, align 8\n") < h_cbr && h_cbr < irh.len()
         let rowsc: Vec<EmitRow> = Vec.new()
         let memoc = emit_memo_for(mh, linux)
         let trapsc = trap_table()

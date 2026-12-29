@@ -51,7 +51,7 @@ priv fn provide_may_call_same_pkg_export(env: Env) -> bool {
     provide_primary_root(env)
 }
 
-/// Whether `env`, a needs-free `@export` root, may store the function at `path` as a `fn(...)` value: only
+/// Whether `env`, a needs-free `@export` root, may store the function at `path` as a `fn(...)` value, or pass it to a parameter of that type: only
 /// another needs-free `@export` root of its own package. Whoever gets the value may run that root, which is what
 /// a library that hands its functions to the program that loaded it means. A callback, a worker and any
 /// function that is no such root itself still may not (`main_callee_guard`).

@@ -190,7 +190,9 @@ pub fn call_named_fn_arg(env: Env, mut s: State, r: Request, t: Target, mut inf:
     let parallel = !plain && !isolated && !is_inline && !snapshot && call_closure_is_parallel_callee(env, t)
     let want_fwd = call_formal_wants_adapter(t, formal, plain)
     let allow_fwd_fails = want_fwd && !parallel && !snapshot && !isolated
-    let no_authority = plain || in_plain_fn || body_no_authority(s) || isolated || parallel || (!is_inline && !snapshot)
+    // A library root hands its own roots to a `fn(...)` parameter as it stores them (`call_named_fn_stored`).
+    let handed = plain && !in_plain_fn && !body_no_authority(s) && export_root_hands(env, f.path)
+    let no_authority = !handed && (plain || in_plain_fn || body_no_authority(s) || isolated || parallel || (!is_inline && !snapshot))
     let (own, own_ret, row, needs) = named_fn_validate(env, f, at, no_authority, allow_fwd_fails, !plain, is_tasks)?
     let written = call_named_fn_written(env, e)
     let generics = f.sig.generics.len()

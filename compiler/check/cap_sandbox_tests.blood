@@ -2574,13 +2574,14 @@ test "scoped closure: refuses calling main, passing main or an @export root as a
 test "an @export root may store its own @export roots as fn values, and nobody else may" {
     let w = cs_world(
         "app",
-        "namespace app;\nservice Ping { fn hit() -> u64; }\nfn take_u64(f: || -> u64) -> u64 { f() }\nfn keep(f: fn() -> u64) -> u64 { f() }\n@export(\"app_run\") fn run() -> u64 { 1u64 }\n@export(\"app_pinged\") fn pinged() -> u64 needs { Ping } { Ping.hit() }\nfn main() { }\n",
+        "namespace app;\nfn take_u64(f: || -> u64) -> u64 { f() }\nfn keep(f: fn() -> u64) -> u64 { f() }\nstruct Offer { f: fn() -> u64 }\n@export(\"app_run\") fn run() -> u64 { 1u64 }\nfn main() { }\n",
         "apps/app/handed_roots.blood",
     )?
     let pkg = blood.PkgMeta { id: blood.PackageId.of_root("apps/app"), trust: blood.PackageTrust.User, allow_ffi: true, is_root: true, is_external: false, caps: 0u32, test_caps: 0u32, root: "apps/app", entry: "app.main" }
     let row_pkgs: Vec<blood.PackageId> = [pkg.id.clone() for _ in 0..8]
 
     assert cs_status_pkg(w, "namespace app; @export(\"app_open\") fn open() -> u64 { app.keep(app.run) }", "apps/app/h.blood", "app.open", pkg, row_pkgs) == "ok"
+    assert cs_status_pkg(w, "namespace app; @export(\"app_open\") fn open() -> u64 { let o = app.Offer { f: app.run }; let f = o.f; f() }", "apps/app/h.blood", "app.open", pkg, row_pkgs) == "ok"
     // A plain function is no root, so it has nothing to hand on.
     let plain = cs_status_pkg(w, "namespace app; fn plain() -> u64 { app.keep(app.run) }", "apps/app/h.blood", "app.plain", pkg, row_pkgs)
     assert std.text.starts_with(plain, "rej:service_wiring:")
