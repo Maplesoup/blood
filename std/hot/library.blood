@@ -76,7 +76,7 @@ pub fn std.hot.offer<T: std.Copy + std.Portable>(at: std.ffi.MutPtr<u64>, move o
     NoOffer,
     /// What it offers is another type, or the types that its functions take and give have changed since.
     OtherTypes,
-    /// The system refused it: it is damaged, made for another machine, or needs something that is not here.
+    /// The system refused it: it is damaged or not all there, made for another machine, or needs something that is not here.
     Refused,
     /// This system cannot load libraries.
     Unsupported,
@@ -105,6 +105,23 @@ priv fn runtime_wanted(bytes: [u8]) -> Option<str> {
         from = at + 16u64
     }
     .None
+}
+
+priv fn elf_word(bytes: [u8], at: u64, size: u64) -> u64 { let n = 0u64; for i in 0u64..size { n |= bytes[at + i].to_u64() << (i * 8u64) }; n }
+/// Whether `n` things of `size` from `from` on are in `bytes`.
+priv fn elf_inside(bytes: [u8], from: u64, n: u64, size: u64) -> bool { from <= bytes.len && n <= (bytes.len - from) / std.num.max(size, 1u64) }
+/// Whether `bytes` is a whole ELF file: the system's loader takes one on trust, and a copy that is still being written
+/// would crash the program. All that is loaded has to be there, and the table at its very end.
+priv fn elf_whole(bytes: [u8]) -> bool {
+    if bytes.len < 64u64 || bytes[0] != 0x7Fu8 || bytes[1] != 69u8 || bytes[2] != 76u8 || bytes[3] != 70u8 || bytes[4] != 2u8 || bytes[5] != 1u8 { return false }
+    let (heads, sections) = (elf_word(bytes, 32u64, 8u64), elf_word(bytes, 40u64, 8u64))
+    let (head_size, head_n, section_size, section_n) = (elf_word(bytes, 54u64, 2u64), elf_word(bytes, 56u64, 2u64), elf_word(bytes, 58u64, 2u64), elf_word(bytes, 60u64, 2u64))
+    if head_size < 56u64 || head_n == 0u64 || !elf_inside(bytes, heads, head_n, head_size) || !elf_inside(bytes, sections, section_n, section_size) { return false }
+    for i in 0u64..head_n {
+        let at = heads + i * head_size
+        if elf_word(bytes, at, 4u64) == 1u64 && !elf_inside(bytes, elf_word(bytes, at + 8u64, 8u64), elf_word(bytes, at + 32u64, 8u64), 1u64) { return false }
+    }
+    true
 }
 
 /// Loads the library at `path` and gives what it offers. It is a copy in memory that is looked at and then loaded, so the
@@ -146,6 +163,7 @@ priv fn library_entry(bytes: [u8]) -> u64 fails { std.hot.NotLoaded } {
             let _ = LibrarySys.dlerror()
             fail if host { std.hot.NotLoaded.OtherBlood } else { std.hot.NotLoaded.NoHost }
         }
+        if !elf_whole(bytes) { fail std.hot.NotLoaded.Refused }
         let fd = LibrarySys.memfd_create("blood-library", 1u32)
         if fd < 0i32 { fail std.hot.NotLoaded.Refused }
         let done = 0u64

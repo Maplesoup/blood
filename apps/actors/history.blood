@@ -147,7 +147,7 @@ pub fn change_steps(was: Record, now: Record, kinds: Vec<Kind>, for_good: Vec<st
     for way in [true, false] {
         for k in kinds {
             if !way && for_good.contains(short(k.name)) { continue }
-            for p in changed_types(was, now, [k.state]) {
+            for p in changed_types(was, now, [k.state.clone()]) {
                 let name = "${low(p)}_${if way { "up" } else { "down" }}"
                 if done.contains(name) || have.contains("fn $name(") { continue }
                 done.push(name)

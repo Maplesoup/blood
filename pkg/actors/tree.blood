@@ -133,7 +133,7 @@ priv fn obey<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
     let order = swapped(p.slots[i].order, NONE)
     if order == NONE { return false }
     let _ = Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, .None)
-    Room.kill(i)
+    Room.kill(p.base + i)
     p.slots[i].book.with { mut s => s.crashes = 0u64; s.since = 0u64 }
     put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
     if peek(p.copying) != 0u64 { list_change(p, lane, i) }

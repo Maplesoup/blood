@@ -44,9 +44,10 @@ fn next() -> u64 needs { Count } { Count.next() }
 @export("blood_library") pub fn blood_library(at: std.ffi.MutPtr<u64>) { provide { Counter } { std.hot.offer(at, Offer { f: next }) } }
 B
 HOST='
+fn crash(s: shop.Shop, heard: std.sync.Atomic<u64>) { let bad = s.bad; for i in 0u64..1000u64 { if std.tasks.catch_trap({ => let _ = bad(i) }) != 0u8 { let _ = heard.fetch_add(1u64, .Relaxed) } } }
 fn open(name: str) -> str needs { std.sys.Fs } { try { let _ = std.hot.load<shop.Shop>("../$name.so")?; "loaded" } catch { e => match e { .Unreadable => "unreadable", .NoLibrary => "no library", .NoHost => "no host", .OtherBlood => "other blood", .NoOffer => "no offer", .OtherTypes => "other types", .Refused => "refused", .Unsupported => "unsupported" } } }
 pub fn main() needs { std.sys.Host } {
-    for name in ["missing", "text", "own", "odd", "none", "cut", "other", "changed"] { std.sys.Stdio.eprintln("$name: ${open(name)}") }
+    for name in ["missing", "text", "own", "odd", "none", "cut", "short", "other", "changed"] { std.sys.Stdio.eprintln("$name: ${open(name)}") }
     provide { std.tasks.Tasks = std.tasks.PoolTasks } {
         let ok = try {
             let shops: Vec<shop.Shop> = [std.hot.load<shop.Shop>("../one.so")?, std.hot.load<shop.Shop>("../two.so")?, std.hot.load<shop.Shop>("../one.so")?]
@@ -57,9 +58,11 @@ pub fn main() needs { std.sys.Host } {
             // Crashes on many threads at once, each heard where it was called.
             let heard = std.sync.Atomic.new(0u64)
             scope {
-                let ts: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
-                for k in 0u64..4u64 { let bad = shops[k % 3u64].bad; ts.push(fork { for i in 0u64..1000u64 { if std.tasks.catch_trap({ => let _ = bad(i) }) != 0u8 { let _ = heard.fetch_add(1u64, .Relaxed) } } }) }
-                for t in move ts { std.tasks.Task.join_ok(move t) }
+                let a = fork { crash(shops[0], heard) }
+                let b = fork { crash(shops[1], heard) }
+                let c = fork { crash(shops[2], heard) }
+                crash(shops[0], heard)
+                std.tasks.Task.join_ok(move a); std.tasks.Task.join_ok(move b); std.tasks.Task.join_ok(move c)
             }
             std.sys.Stdio.eprintln("crashes heard: ${heard.load(.Relaxed)}")
             true
@@ -76,7 +79,7 @@ if blood build keeps.blood_library --release --emit dylib -o keeps.so > log 2>&1
 build blood build one.blood_library --release --emit cdylib -o own.so
 build blood build host.main --release --export-rt -o hostx
 build blood build plain.main --release -o plainx
-echo text > text.so; head -c 60000 one.so > cut.so
+echo text > text.so; head -c 60000 one.so > cut.so; head -c -100 one.so > short.so
 if [ -n "$OTHER" ]; then build "$OTHER" build one.blood_library --release --emit dylib -o other.so
 else sed 's/__blood_runtime_[0-9a-f]\{8\}/__blood_runtime_00000000/g' one.so > other.so; fi
 sed -i 's/year: u64, name/year: u64, month: u64 = 1u64, name/' shop/main.blood; build blood build one.blood_library --release --emit dylib -o changed.so
@@ -88,6 +91,7 @@ own: no library
 odd: other types
 none: no offer
 cut: refused
+short: refused
 other: other blood
 changed: other types
 21 Monday! 2001 after 1 by version 1

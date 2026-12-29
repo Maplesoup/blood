@@ -161,7 +161,7 @@ fn name_of(dir: str) -> str needs { std.sys.Fs } { let t = read_or("$dir/package
 
 /// Builds the package in `dir` and answers what it is made of, or why not.
 fn built(dir: str, pack: str, out: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
-    let r = try { std.sys.Process.run_status(std.sys.Command { program: "blood", args: ["build", "$pack.main", "--release", "--emit", "cdylib", "-o", out.clone()], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 1_800_000_000_000u64 })? } catch { _ => return .Err("`blood` could not be started") }
+    let r = try { std.sys.Process.run_status(std.sys.Command { program: "blood", args: ["build", "$pack.blood_library", "--release", "--emit", "dylib", "-o", out.clone()], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 1_800_000_000_000u64 })? } catch { _ => return .Err("`blood` could not be started") }
     if !(r.status is .Code { code } && code == 0u8) { return .Err("${r.stdout}${r.stderr}") }
     let _ = dir
     match look_into(out) { .Ok(x) => .Ok(x.1), .Err(why) => .Err(why) }

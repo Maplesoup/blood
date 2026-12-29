@@ -49,7 +49,8 @@ pub service Union {
 
 /// Crashes the first handlers of 51, as many as `ill` says.
 layer Room.Once(ill: Vec<std.sync.Atomic<u64>>): Room needs { std.sys.Clock } {
-    fn table(_n: u64) {}
+    fn table(_n: u64) -> u64 { 0u64 }
+    fn done(_first: u64, _n: u64) {}
     fn enter(_id: u64) {}
     fn leave() {}
     fn detach(_xs: [u8]) {}

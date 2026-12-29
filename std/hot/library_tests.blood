@@ -28,3 +28,12 @@ test "the tag of an offer tells types apart that only its functions mention" {
     assert offer_tag<OfferA>() != offer_tag<OfferB>()
     assert offer_tag<LibraryOffer>() != offer_tag<OfferA>()
 }
+
+test "a library that is not all there is not whole" {
+    provide { std.sys.SystemFs } {
+        // This very program will do.
+        let me = std.sys.Fs.read_regular_bounded("/proc/self/exe", LIBRARY_MAX)?
+        assert elf_whole(me.view_of())
+        for cut in [1u64, 64u64, me.len() / 2u64, me.len() - 60u64, me.len()] { assert !elf_whole(me.view_of()[0u64..me.len() - cut]) }
+    }
+}

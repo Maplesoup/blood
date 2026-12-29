@@ -1,126 +1,108 @@
 /// A whole system of actors as a library that `actors run` loads: see `apps/actors`.
 ///
-///     @export("blood_library") pub fn blood_library(at: std.ffi.MutPtr<u64>) {
-///         provide { actors.Room.Regions, actors.RegionSys, history.Past, std.sys.Net.Live, .. } {
-///             std.hot.enter(at, "blood-library 1:actors 1;") { seat => actors.system<All>(seat, 100_000, actors.Limits {}) { p => .. } }
-///         }
+///     fn told() -> str needs { actors.Past } { actors.told<All>() }
+///     fn run(seat: actors.Running) needs { actors.Room, actors.Past, std.sys.Net, .. } {
+///         actors.system<All>(seat, 100_000, actors.Limits {}) { p, first => .. }
 ///     }
-///
-/// The two sides share a `std.hot.Board`. Its numbers, by place:
+///     @export("blood_library") pub fn blood_library(at: std.ffi.MutPtr<u64>) {
+///         provide { actors.Room.Regions, actors.RegionSys, history.Past, std.sys.Net.Live, .. } { std.hot.offer(at, actors.Release { told, run }) }
+///     }
 namespace actors
 
-/// What such a library is marked for. A change to the places below needs another number.
-pub const SYSTEM_CONTRACT: str = "actors 1"
+/// What a library of actors offers. `told` says what it is made of, and `run` runs it until its seat is told to leave.
+@derive(Copy) pub struct Release { told: fn() -> str, run: fn(Running) }
 
-// ---- What the program writes ----
-/// 0 to run, [[ORDER_LEAVE]] to hand over and end, [[ORDER_TELL]] to say what it is made of and end.
-pub const AT_ORDER: u64 = 0u64
-pub const ORDER_LEAVE: u64 = 1u64
-pub const ORDER_TELL: u64 = 2u64
-pub const AT_NODE: u64 = 1u64
-pub const AT_EPOCH: u64 = 2u64
-pub const AT_ADDR: u64 = 3u64
-pub const AT_SEED: u64 = 4u64
-pub const AT_SEED_ADDR: u64 = 5u64
-pub const AT_QUORUM: u64 = 6u64
-
-// ---- What the system writes ----
-/// 0 not begun, 1 at work, 2 leaving, 3 ended, 4 its port was taken.
-pub const AT_STATE: u64 = 8u64
-pub const AT_RELEASE: u64 = 9u64
-pub const AT_GROUPS: u64 = 10u64
-pub const AT_ACTORS: u64 = 11u64
-pub const AT_CRASHES: u64 = 12u64
-/// Actors that crashed too often and stay down.
-pub const AT_DOWN: u64 = 13u64
-/// Messages and actors that could not be delivered or read.
-pub const AT_LOST: u64 = 14u64
-/// Questions and timers that are still open.
-pub const AT_OPEN: u64 = 15u64
-pub const AT_HANDLED: u64 = 16u64
-/// Actors that the steps from the release before, or back to it, fail for.
-pub const AT_STUCK: u64 = 17u64
-/// Actors still elsewhere on whose copies those steps were tried.
-pub const AT_TRIED: u64 = 18u64
-
-// ---- A text, a piece at a time ----
-priv const AT_PIECE: u64 = 20u64
-priv const AT_TAKEN: u64 = 21u64
-priv const AT_SIZE: u64 = 22u64
-priv const AT_TEXT: u64 = 23u64
-priv const PIECE: u64 = 320u64
-
-priv fn a_moment() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.nanos(50_000)) }
-
-/// Hands `text` to the program, which takes it with [[text_from]].
-priv fn text_to(b: std.hot.Board, text: str) needs { std.sys.Clock } {
-    let bytes = std.bytes.of_str(text)
-    let at = 0u64
-    let piece = 0u64
-    while true {
-        let n = std.num.min(PIECE, bytes.len() - at)
-        for w in 0u64..(n + 7u64) / 8u64 { let v = 0u64; for k in 0u64..8u64 { if w * 8u64 + k < n { v |= bytes[at + w * 8u64 + k].to_u64() << (k * 8u64) } }; b.set(AT_TEXT + w, v) }
-        b.set(AT_SIZE, n)
-        piece += 1u64
-        b.set(AT_PIECE, piece)
-        while b.get(AT_TAKEN) != piece { a_moment() }
-        // An empty piece ends it.
-        if n == 0u64 { return }
-        at += n
-    }
+/// What the program and one running system tell each other. Both may look and write at any time.
+pub struct Running {
+    // From the program.
+    priv leave: std.sync.Atomic<u64>
+    priv node: std.sync.Atomic<u64>, priv epoch: std.sync.Atomic<u64>, priv addr: std.sync.Atomic<u64>
+    priv seed_node: std.sync.Atomic<u64>, priv seed_addr: std.sync.Atomic<u64>, priv quorum: std.sync.Atomic<u64>
+    // From the system: see `Sight`.
+    priv state: std.sync.Atomic<u64>, priv release: std.sync.Atomic<u64>
+    priv groups: std.sync.Atomic<u64>, priv actors: std.sync.Atomic<u64>, priv crashes: std.sync.Atomic<u64>, priv down: std.sync.Atomic<u64>
+    priv lost: std.sync.Atomic<u64>, priv open: std.sync.Atomic<u64>, priv handled: std.sync.Atomic<u64>
+    priv stuck: std.sync.Atomic<u64>, priv tried: std.sync.Atomic<u64>
 }
 
-/// The text that a system told to [[ORDER_TELL]] gives. `ended` says that it runs no more.
-pub fn text_from(b: std.hot.Board, ended: || -> bool) -> Option<str> needs { std.sys.Clock } {
-    let bytes: Vec<u8> = []
-    let piece = 1u64
-    while true {
-        while b.get(AT_PIECE) != piece { if ended() && b.get(AT_PIECE) != piece { return .None }; a_moment() }
-        let n = std.num.min(b.get(AT_SIZE), PIECE)
-        for i in 0u64..n { bytes.push(((b.get(AT_TEXT + i / 8u64) >> (i % 8u64 * 8u64)) & 0xFFu64).to_u8()) }
-        b.set(AT_TAKEN, piece)
-        if n == 0u64 { return .Some(bytes.to_str() ?? "") }
-        piece += 1u64
-    }
-    .None
+// How far a system is.
+pub const SEAT_NEW: u64 = 0u64
+pub const SEAT_AT_WORK: u64 = 1u64
+pub const SEAT_LEAVING: u64 = 2u64
+pub const SEAT_ENDED: u64 = 3u64
+/// Its port was taken.
+pub const SEAT_NO_PORT: u64 = 4u64
+
+/// What can be seen of a system. `state` is one of the above.
+@derive(Copy) pub struct Sight {
+    state: u64, release: u64, groups: u64, actors: u64
+    crashes: u64
+    /// Actors that crashed too often and stay down.
+    down: u64
+    /// Messages and actors that could not be delivered or read.
+    lost: u64
+    /// Questions and timers that are still open.
+    open: u64
+    handled: u64
+    /// Actors that the steps from the release before, or back to it, fail for.
+    stuck: u64
+    /// Actors still elsewhere on whose copies those steps were tried.
+    tried: u64
 }
 
-/// Runs the actors of `M` as `b` says, with room for `room` of them, until told to leave and everything has moved. `beside`
-/// runs next to them, for jobs or a web server, and must return once the pool has been halted, as `job_run` does.
-pub fn system<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(b: std.hot.Board, room: u64, limits: Limits, beside: |Pool<M>| -> () from {}) needs { Room, Watch, Past, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
-    b.set(AT_RELEASE, Past.release())
-    if b.get(AT_ORDER) == ORDER_TELL {
-        let text = "release ${Past.release()}\nafter ${Past.after()}\n"
-        for (kind, back) in Past.steps() { text.push(if back { "step $kind\n" } else { "step $kind for good\n" }) }
-        text.push(Protocol.record<M>())
-        text_to(b, text)
-        return
-    }
-    Room.table(room)
+priv fn zero() -> std.sync.Atomic<u64> { std.sync.Atomic.new(0u64) }
+pub fn seat_new() -> Running {
+    Running { leave: zero(), node: zero(), epoch: zero(), addr: zero(), seed_node: zero(), seed_addr: zero(), quorum: zero(), state: zero(), release: zero(), groups: zero(), actors: zero(), crashes: zero(), down: zero(), lost: zero(), open: zero(), handled: zero(), stuck: zero(), tried: zero() }
+}
+/// Makes a seat ready for the next system, which will be the node `spec`.
+pub fn seat_set(s: Running, spec: NodeSpec) {
+    set(s.leave, 0u64); set(s.state, SEAT_NEW); set(s.release, 0u64); set(s.groups, 0u64); set(s.actors, 0u64); set(s.crashes, 0u64)
+    set(s.down, 0u64); set(s.lost, 0u64); set(s.open, 0u64); set(s.handled, 0u64); set(s.stuck, 0u64); set(s.tried, 0u64)
+    set(s.node, spec.node); set(s.epoch, spec.epoch); set(s.addr, spec.addr); set(s.seed_node, spec.seed_node); set(s.seed_addr, spec.seed_addr); set(s.quorum, spec.quorum)
+}
+/// Has the system there hand over its actors and end.
+pub fn seat_leave(s: Running) { set(s.leave, 1u64) }
+pub fn seat_sight(s: Running) -> Sight {
+    Sight { state: read(s.state), release: read(s.release), groups: read(s.groups), actors: read(s.actors), crashes: read(s.crashes), down: read(s.down), lost: read(s.lost), open: read(s.open), handled: read(s.handled), stuck: read(s.stuck), tried: read(s.tried) }
+}
+
+/// What a system of `M` is made of, for `actors` to compare it with another release.
+pub fn told<M: Protocol>() -> str needs { Past } {
+    let text = "release ${Past.release()}\nafter ${Past.after()}\n"
+    for (kind, back) in Past.steps() { text.push(if back { "step $kind\n" } else { "step $kind for good\n" }) }
+    text.push(Protocol.record<M>())
+    text
+}
+
+/// Runs the actors of `M` in seat `s`, with room for `room` of them, until told to leave and everything has moved. `beside`
+/// runs next to them, for jobs or a web server, and must return once `pool_over`, as `job_run` does. It is also told whether
+/// this is the very first system, with nobody to take actors over from: whoever is to start is started then.
+pub fn system<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(s: Running, room: u64, limits: Limits, beside: |Pool<M>, bool| -> () from {}) needs { Room, Watch, Past, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    set(s.release, Past.release())
     let p: Pool<M> = pool_new<M>(room, 0u64, limits)
-    let w = wire_new(NodeSpec { node: b.get(AT_NODE), epoch: b.get(AT_EPOCH), addr: b.get(AT_ADDR), seed_node: b.get(AT_SEED), seed_addr: b.get(AT_SEED_ADDR), quorum: b.get(AT_QUORUM) }, Room.now())
+    let w = wire_new(NodeSpec { node: read(s.node), epoch: read(s.epoch), addr: read(s.addr), seed_node: read(s.seed_node), seed_addr: read(s.seed_addr), quorum: read(s.quorum) }, Room.now())
     let up = try {
-        let addr = b.get(AT_ADDR)
+        let addr = read(s.addr)
         let udp = std.sys.Net.socket(.V4, .Datagram)?
         defer std.sys.Net.close_quiet(move udp)
         std.sys.Net.bind(udp, sock(addr))?
         let tcp = std.sys.Net.listen(sock(addr), std.sys.ListenOptions { backlog: 64 })?
         defer std.sys.Net.close_quiet(move tcp)
-        b.set(AT_STATE, 1u64)
+        set(s.state, SEAT_AT_WORK)
         scope {
-            let s = fork { let _ = try serve(p, w, udp, tcp) }
-            let j = fork { beside(p) }
+            let served = fork { let _ = try serve(p, w, udp, tcp) }
+            let j = fork { beside(p, read(s.seed_node) == 0u64) }
             let still = 0u64
             while still < 100u64 {
                 std.sys.Clock.sleep(std.time.millis(1))
                 let (fallen, halted) = pool_down(p)
                 let (lost, _) = wire_lost(w)
                 let (stuck, tried) = wire_stuck(w)
-                b.set(AT_STUCK, stuck); b.set(AT_TRIED, tried)
-                b.set(AT_GROUPS, wire_holds(w)); b.set(AT_ACTORS, pool_actors(p)); b.set(AT_CRASHES, pool_crashes(p)); b.set(AT_DOWN, fallen + halted)
-                b.set(AT_LOST, pool_dead(p) + lost); b.set(AT_OPEN, pool_pending(p)); b.set(AT_HANDLED, pool_handled(p))
-                if b.get(AT_ORDER) != ORDER_LEAVE { still = 0u64; continue }
-                if b.get(AT_STATE) == 1u64 { b.set(AT_STATE, 2u64); wire_away(w, true) }
+                set(s.stuck, stuck); set(s.tried, tried)
+                set(s.groups, wire_holds(w)); set(s.actors, pool_actors(p)); set(s.crashes, pool_crashes(p)); set(s.down, fallen + halted)
+                set(s.lost, pool_dead(p) + lost); set(s.open, pool_pending(p)); set(s.handled, pool_handled(p))
+                if read(s.leave) == 0u64 { still = 0u64; continue }
+                if read(s.state) == SEAT_AT_WORK { set(s.state, SEAT_LEAVING); wire_away(w, true) }
                 // Over a while, as an answer on its way is in none of these.
                 still = if wire_empty(w) && pool_pending(p) == 0u64 && pool_quiet(p) { still + 1u64 } else { 0u64 }
             }
@@ -128,12 +110,12 @@ pub fn system<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>
             std.sys.Clock.sleep(std.time.millis(200))
             wire_stop(p, w)
             std.tasks.Task.join_ok(move j)
-            std.tasks.Task.join_ok(move s)
+            std.tasks.Task.join_ok(move served)
         }
-        b.set(AT_STATE, 3u64)
+        set(s.state, SEAT_ENDED)
         true
     } catch { std.sys.IoError { .. } => false }
-    if !up { b.set(AT_STATE, 4u64) }
+    if !up { set(s.state, SEAT_NO_PORT) }
     pool_drop(move p)
     wire_drop(move w)
 }

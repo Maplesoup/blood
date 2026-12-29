@@ -59,7 +59,8 @@ prop "start: after a crash it has what it was started with" {
 
 /// The next handler of any vault crashes, as often as `ill` says.
 layer Room.Ill(ill: Vec<std.sync.Atomic<u64>>): Room needs { std.sys.Clock } {
-    fn table(_n: u64) {}
+    fn table(_n: u64) -> u64 { 0u64 }
+    fn done(_first: u64, _n: u64) {}
     fn enter(_id: u64) {}
     fn leave() {}
     fn detach(_xs: [u8]) {}

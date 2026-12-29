@@ -5,12 +5,11 @@
 # Takes about four minutes.
 set -eu; cd "$(dirname "$0")/../.."; R=$PWD; D=$(mktemp -d); P=""
 trap 'kill -9 $P 2>/dev/null; rm -r "$D"' EXIT
-blood build actorctl.main --release -o "$D/actors" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
+blood build actorctl.main --release --export-rt -o "$D/actors" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
 mkdir -p "$D/std" "$D/pkg" "$D/bank"; cp -r std/. "$D/std/"; cp -r pkg/actors "$D/pkg/"; find "$D/std" "$D/pkg" -name '*_tests.blood' -delete
-(echo '#define ACTORS_LIBRARY 1'; cat pkg/actors/hosts/region.c) > "$D/bank/region.c"
 cd "$D"; A="$D/actors"
 echo 'Workspace { members: ["std", "pkg/actors", "bank"] }' > workspace.blood
-echo 'Package { name: "bank", entry: "bank.main", deps: [Dep { name: "actors", allow_ffi: true }], ffi: Ffi { symbols: ["blood_library", "actors_*"], common: Link { c_sources: ["region.c"] } } }' > bank/package.blood
+echo 'Package { name: "bank", deps: [Dep { name: "actors", allow_ffi: true }], ffi: Ffi { symbols: ["blood_library", "actors_*"] } }' > bank/package.blood
 bad() { echo "FAILED: $1"; [ -f said ] && cat said; [ -f run.log ] && head -20 run.log; exit 1; }
 expect() { grep -q "$1" said || bad "expected: $1"; }
 refuse() { if "$@" > said 2>&1; then bad "$* should not work"; fi; }

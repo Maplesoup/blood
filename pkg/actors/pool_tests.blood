@@ -34,7 +34,7 @@ fn nap(ns: u64) needs { std.tasks.Tasks } { try { std.tasks.sleep(std.time.nanos
 
 test "a crashing pool of any type handles every message once" (seed: u64) {
     let limits = Limits { retry: 1_000_000u64, max: 1_000_000_000u64, batch: 3u64 }
-    let p: Pool<Count.Msg> = pool_new<Count.Msg>(64u64, 4u64, limits)
+    let p: Pool<Count.Msg> = provide { std.sys.Clock.Live, Room.Plain } { pool_new<Count.Msg>(64u64, 4u64, limits) }
     pool_open_all(p)
     provide { std.sys.Clock.Live, Room.Chaos(std.sync.Atomic.new((seed + 7u64) * 0xD1B5_4A33u64), 20u64), std.tasks.Tasks = std.tasks.PoolTasks } {
         scope {
@@ -50,7 +50,7 @@ test "a crashing pool of any type handles every message once" (seed: u64) {
     for i in 0u64..4u64 { a += count_in(p, 100u64 + i); b += count_in(p, 200u64 + i) }
     assert a == 400u64 && b == 400u64
     assert read(p.dead) == 0u64 && pool_handled(p) == 1200u64
-    pool_drop(move p)
+    provide { std.sys.Clock.Live, Room.Plain } { pool_drop(move p) }
 }
 
 /// Carries letters that found no open door to the pool that has the shard, as nodes do.
@@ -87,8 +87,8 @@ fn kept_count(kept: std.sync.Mutex<std.Map<u64, Kept>>, key: u64) -> u64 {
 
 test "shards move between two busy pools and nothing is lost, doubled or forgotten" (seed: u64) {
     let limits = Limits { retry: 1_000_000u64, max: 1_000_000_000u64, batch: 5u64 }
-    let a: Pool<Count.Msg> = pool_new<Count.Msg>(400u64, 2u64, limits)
-    let b: Pool<Count.Msg> = pool_new<Count.Msg>(400u64, 2u64, limits)
+    let a: Pool<Count.Msg> = provide { std.sys.Clock.Live, Room.Plain } { pool_new<Count.Msg>(400u64, 2u64, limits) }
+    let b: Pool<Count.Msg> = provide { std.sys.Clock.Live, Room.Plain } { pool_new<Count.Msg>(400u64, 2u64, limits) }
     pool_open_all(a)
     put(a.copying, 1u64)
     put(b.copying, 1u64)
@@ -148,7 +148,7 @@ test "shards move between two busy pools and nothing is lost, doubled or forgott
     for i in 0u64..10u64 { spun += count_in(a, 3000u64 + i) + count_in(b, 3000u64 + i) }
     assert one == 2666u64 && two == 2666u64 && spun == 334u64
     assert moves > 50u64 && read(a.dead) + read(b.dead) == 0u64
-    pool_drop(move a)
-    pool_drop(move b)
+    provide { std.sys.Clock.Live, Room.Plain } { pool_drop(move a) }
+    provide { std.sys.Clock.Live, Room.Plain } { pool_drop(move b) }
     let _ = std.sync.Mutex.into_inner(move kept)
 }

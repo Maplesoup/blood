@@ -54,9 +54,11 @@ pub fn Outbox.send<M: std.Storable>(mut o: Outbox<M>, key: u64, move msg: M) {
     if o.one is .None { o.one = .Some(move m) } else if o.two is .None { o.two = .Some(move m) } else { o.more.push(move m) }
 }
 
-/// Memory regions and time, from the host. `Off` frees nothing a crash leaves behind.
+/// Memory regions and time, from the host.
 pub shareable service Room {
-    fn table(n: u64)
+    /// Makes `n` regions and answers the number of the first. A pool does this when it is made, and [[done]] when it ends.
+    fn table(n: u64) -> u64
+    fn done(first: u64, n: u64)
     fn enter(id: u64)
     fn leave()
     fn detach(xs: [u8])
@@ -69,7 +71,8 @@ pub shareable service Room {
     fn fault(key: u64) -> bool
 }
 pub shareable extern service RegionSys {
-    fn table(n: u64) = "actors_region_table"
+    fn table(n: u64) -> u64 = "actors_region_table"
+    fn done(first: u64, n: u64) = "actors_region_done"
     /// How often this thread has given memory back.
     fn frees() -> u64 = "actors_region_frees"
     /// Ends the program unless that is `n` times at least.
@@ -83,7 +86,7 @@ pub shareable extern service RegionSys {
     fn wall() -> u64 = "actors_wall"
 }
 pub layer Room.Regions: Room needs { RegionSys } {
-    fn table(n: u64) {
+    fn table(n: u64) -> u64 {
         // A block that Blood keeps to use again would belong to two actors in turn.
         let _ = std.hot.give_back_freed()
         let before = RegionSys.frees()
@@ -91,6 +94,7 @@ pub layer Room.Regions: Room needs { RegionSys } {
         RegionSys.sure(before + 4u64)
         RegionSys.table(n)
     }
+    fn done(first: u64, n: u64) { RegionSys.done(first, n) }
     fn enter(id: u64) { RegionSys.enter(id) }
     fn leave() { RegionSys.leave() }
     fn detach(xs: [u8]) { RegionSys.detach(xs) }
@@ -102,7 +106,8 @@ pub layer Room.Regions: Room needs { RegionSys } {
 }
 /// Without a host: time from the clock, and what a crash leaves behind stays.
 pub layer Room.Plain: Room needs { std.sys.Clock } {
-    fn table(_n: u64) {}
+    fn table(_n: u64) -> u64 { 0u64 }
+    fn done(_first: u64, _n: u64) {}
     fn enter(_id: u64) {}
     fn leave() {}
     fn detach(_xs: [u8]) {}
@@ -114,7 +119,8 @@ pub layer Room.Plain: Room needs { std.sys.Clock } {
 }
 /// Crashes handlers of keys below `victims` about one time in four.
 pub layer Room.Chaos(move rng: std.sync.Atomic<u64>, victims: u64): Room needs { std.sys.Clock } {
-    fn table(_n: u64) {}
+    fn table(_n: u64) -> u64 { 0u64 }
+    fn done(_first: u64, _n: u64) {}
     fn enter(_id: u64) {}
     fn leave() {}
     fn detach(_xs: [u8]) {}
@@ -191,6 +197,8 @@ priv const LOOK_EVERY_NS: u64 = 1_000_000u64
 priv const STUCK_LOOKS: u64 = 2u64
 
 pub struct Pool<M> {
+    /// The number of its first memory region.
+    priv base: u64,
     slots: Vec<Slot<M>>
     free: std.sync.Mutex<Vec<u64>>
     doors: Vec<std.sync.Mutex<Door>>
@@ -276,7 +284,8 @@ priv fn atomics(n: u64) -> Vec<std.sync.Atomic<u64>> { let v: Vec<std.sync.Atomi
 
 /// Room for `room` actors at a time on `workers` workers, or one for each core for 0. Every door is closed until [[pool_open_all]] or
 /// a node opens it.
-pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(room: u64, workers: u64, limits: Limits) -> Pool<M> {
+pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(room: u64, workers: u64, limits: Limits) -> Pool<M> needs { Room } {
+    let base = Room.table(room)
     let workers = if workers > 0u64 { workers } else { std.tasks.cores() }
     let slots = Vec.with_capacity<Slot<M>>(room)
     for _ in 0u64..room {
@@ -303,7 +312,7 @@ pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
     let changed = Vec.new_linear<std.sync.Mutex<Vec<u64>>>()
     for _ in 0u64..workers + SPARES + 1u64 { changed.push_linear(std.sync.Mutex.new(Vec.new<u64>())) }
     Pool<M> {
-        slots: move slots, free: std.sync.Mutex.new([room - 1u64 - i for i in 0u64..room]), doors: move doors, busy: atomics(SHARDS)
+        base, slots: move slots, free: std.sync.Mutex.new([room - 1u64 - i for i in 0u64..room]), doors: move doors, busy: atomics(SHARDS)
         gates: atomics(SHARDS), known: atomics((workers + SPARES) * KNOWN * 3u64)
         away: std.sync.Channel.new(0u64), outs: move outs, left: atomics((workers + SPARES + 1u64 + GUESTS) * STEP), tokens: atomics(GUESTS), changed: move changed, copies: std.sync.Channel.new(0u64), copying: std.sync.Atomic.new(0u64)
         calls: std.sync.Channel.new(0u64), calls_away: std.sync.Channel.new(0u64), vows: std.sync.Channel.new(0u64), wards: std.sync.Mutex.new(Wards {})
@@ -319,7 +328,8 @@ pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
 }
 
 /// Ends a pool no worker runs any more.
-pub fn pool_drop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(move p: Pool<M>) {
+pub fn pool_drop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(move p: Pool<M>) needs { Room } {
+    Room.done(p.base, p.slots.len())
     let Pool { slots, free, doors, away, outs, changed, copies, calls, calls_away, vows, wards, open, groups, dues, desk, jobs, waits, halls, free_halls, outs_back, backs, lanes, wake, births, lobby, .. } = move p
     std.sync.Shared.release(move births)
     lobby_leave(move lobby)
@@ -896,7 +906,7 @@ priv fn begin_actor<M: Protocol + std.Portable + std.Storable + std.Clone + bind
         if Protocol.begins(msg) { let bytes: Vec<u8> = []; bind.Pack.pack(msg, mut bytes.items); p.slots[i].book.with { mut b => b.begun = bytes.clone() } }
         return
     }
-    Room.enter(i)
+    Room.enter(p.base + i)
     let again: Option<M> = try { let r = bind.reader(begun.view_of())?; .Some(bind.Pack.unpack(begun.view_of(), mut r)?) } catch { _ => .None }
     if move again is .Some(m) {
         if is_born(key) { state = Protocol.start<M>(Protocol.sort(m) << 48u64) }
@@ -1058,7 +1068,7 @@ priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
     let shard = peek(p.slots[i].shard)
     if peek(p.slots[i].order) != NONE { if !obey(p, me, i) { leave_be(p, me, i) }; return false }
     if peek(p.slots[i].what) == HALTED { discard(p, i); leave_be(p, me, i); return false }
-    Room.enter(i)
+    Room.enter(p.base + i)
     let seat = match Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, .None) {
         .Some(s) => s
         .None => Seat<M> { key, shard, state: Protocol.start<M>(key) }
@@ -1084,12 +1094,12 @@ priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
         let .Some(msg) = move got else { return false }
         if hold != NOBODY { enqueue(p, me, hold); hold = NOBODY }
         if p.limits.retry > 0u64 { let copy = msg.clone(); keep(p.slots[i].book, move copy) }
-        if Protocol.buffer(msg) is .Some(b) { if b.len > 0u64 { Room.adopt(i, b) } }
+        if Protocol.buffer(msg) is .Some(b) { if b.len > 0u64 { Room.adopt(p.base + i, b) } }
         let q = Protocol.asker(msg)
         if q.ticket != 0u64 { put(p.slots[i].asking, q.ticket); put(p.slots[i].asking_node, q.node) }
         // Here and not before, so that a crash in it counts as one on this message.
         if Protocol.is_blank(seat.state) { begin_actor(p, i, mut seat.state, key, msg) }
-        Room.enter(i)
+        Room.enter(p.base + i)
         Protocol.handle(mut seat.state, key, move msg, mut raw)
         Room.leave()
         if Room.fault(number_in(key)) { raw_clear(mut raw); return true }
@@ -1131,7 +1141,7 @@ priv fn book_crash<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
 /// Puts the crashed actor in place `i` back in service, starting afresh, or leaves it to its parent.
 priv fn recover<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, i: u64) needs { Room } {
     Room.leave()
-    Room.kill(i)
+    Room.kill(p.base + i)
     std.sync.Shared.with(p.births) { b => births_done(b, me) }
     bump(p.crashes, 1u64)
     let shard = peek(p.slots[i].shard)
@@ -1463,7 +1473,7 @@ priv fn empty_out<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
         out.push((key, pack_state(p, i, seat)))
         // Before its memory goes.
         let _ = move seat
-        Room.kill(i)
+        Room.kill(p.base + i)
         become(p, i, LIVE)
         put(p.slots[i].version, 0u64)
         put(p.slots[i].nudge, COPIED)

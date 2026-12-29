@@ -405,20 +405,26 @@ actors rollback                    # back to the one before
 actors status
 ```
 
-The program is a package like any other, with this at its end and `region.c` beside it (`#define ACTORS_LIBRARY 1`, then
-`pkg/actors/hosts/region.c`; `package.blood` lists it: `ffi: Ffi { symbols: ["blood_library", "actors_*"], common: Link { c_sources: ["region.c"] } }`):
+The program is a package like any other, with this at its end. Its `package.blood` has
+`ffi: Ffi { symbols: ["blood_library", "actors_*"] }`:
 
 ```blood
 @derive(actors.Kinds) pub enum All { Shop(Shop.Msg), Till(Till.Msg) }
 
+fn told() -> str needs { actors.Past } { actors.told<All>() }
+fn run(seat: actors.Running) needs { actors.Room, actors.Watch, actors.Past, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    // Beside the actors, until `actors.pool_over(p)`. `first`: nothing ran before, so whoever is to start is started here.
+    actors.system<All>(seat, 100_000u64, actors.Limits {}) { p, first => if first { actors.pool_send(p, Till.id(1), Till.msg_open()) } }
+}
 @export("blood_library") pub fn blood_library(at: std.ffi.MutPtr<u64>) {
     provide { actors.RegionSys, actors.Room.Regions, actors.Watch.Off, shop.history.Past, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
-        std.hot.enter(at, "blood-library 1:actors 1;") { seat => actors.system<All>(seat, 100_000u64, actors.Limits {}) { p => begin(p, seat.get(actors.AT_SEED) == 0u64) } }
+        std.hot.offer(at, actors.Release { told, run })
     }
 }
-/// Runs beside the actors and returns once `actors.pool_over(p)`. `first`: nothing ran before, so whoever is to start is started here.
-fn begin(p: actors.Pool<All>, first: bool) { if first { actors.pool_send(p, Till.id(1), Till.msg_open()) } }
 ```
+
+A release has to be made by the same build of Blood as `actors` itself, and is refused before it runs if it was not. To change
+Blood, start `actors` anew, or on another machine and have the actors move there.
 
 **When a state changes**, `actors migration` writes `history/change.blood`: for each type that changed, a function `.._up` that
 makes the old one into the new one and a function `.._down` back, also for types inside lists, options and maps. What is the
@@ -469,8 +475,8 @@ twice as many as meanwhile in the release before. An actor whose step crashes is
 - `node.blood`: the pool, the grid and real sockets together.
 - `system.blood`: a whole system as a library, for `actors run`. `record.blood`: what a program says it is made of, and
   `steps.blood`: what a migration is written with.
-- `hosts/region.c`: memory regions, linked into the host program or, with `ACTORS_LIBRARY`, into a library. Blood's own reuse
-  of freed blocks has to be off, which `Room.table` sees to. It ends a program where Blood had threads before that.
+- `hosts/region.c`: memory regions, linked into the program, for it and every library that it loads. Blood's own reuse of
+  freed blocks has to be off, which the first pool sees to. It ends a program where Blood had threads before that.
 
     sh pkg/actors/check.sh            # every test, compiled once
     sh pkg/actors/check.sh 100        # and with a hundred seeds

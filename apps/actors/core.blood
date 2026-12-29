@@ -7,10 +7,10 @@ const SEATS: u64 = 4u64
 /// Crashes that a release on trial may have before it is taken back, unless the one before it has as many.
 const CRASHES: u64 = 5u64
 
-/// A library that was opened. `text` is what it says it is made of.
-struct Loaded { lib: std.hot.Library, path: str, text: str }
-/// One that runs or ran. `what` is its place in `all`.
-struct Run { what: u64, board: std.hot.Board, node: u64, seed: u64, ended: bool = false }
+/// A library that was loaded. `text` is what it says it is made of.
+struct Loaded { release: actors.Release, path: str, text: str }
+/// One that runs or ran. `what` is its place in `all`, and `seat` where it sits.
+struct Run { what: u64, seat: u64, node: u64, ended: bool = false }
 /// `now` is in charge and `trial` tries to be: places in `runs`. `before` is what was in charge earlier, a place in `all`.
 struct Desk {
     base: u64, machine: u64, ip: u64, join: Option<(u64, u64)> = .None
@@ -21,52 +21,53 @@ struct Desk {
     said: str = "nothing has been changed yet"
 }
 
-struct Job { run: u64, lib: std.hot.Library, board: std.hot.Board }
+struct Job { run: u64, seat: u64, release: actors.Release }
 
+/// Runs one system to its end. Answers 0, or why it crashed.
+fn sit(r: actors.Release, seat: actors.Running) -> u8 { std.tasks.catch_trap({ => let run = r.run; run(seat) }) }
+fn ended(desk: std.sync.Shared<std.sync.Mutex<Desk>>, run: u64, crashed: bool) {
+    std.sync.Shared.with(desk) { m => m.with { mut d => d.runs[run].ended = true; if crashed { d.said = "a system crashed as a whole" } } }
+}
 /// Runs systems, each to its end.
-fn runner(jobs: std.sync.Channel<Job>, desk: std.sync.Shared<std.sync.Mutex<Desk>>) {
+fn runner(jobs: std.sync.Channel<Job>, desk: std.sync.Shared<std.sync.Mutex<Desk>>, seats: std.sync.Shared<Vec<actors.Running>>) {
     while true {
         let j = jobs.recv() ?? { return () }
-        let end = j.lib.run(j.board)
-        std.sync.Shared.with(desk) { m => m.with { mut d =>
-            d.runs[j.run].ended = true
-            if end != .Done { d.said = "a system crashed as a whole" }
-        } }
+        let code = std.sync.Shared.with(seats) { all => sit(j.release, all[j.seat]) }
+        ended(desk, j.run, code != 0u8)
     }
 }
+fn sight(d: Desk, seats: Vec<actors.Running>, run: u64) -> actors.Sight { actors.seat_sight(seats[d.runs[run].seat]) }
 
 fn address(d: Desk, node: u64) -> u64 { (d.ip << 16u64) | (d.base + node) }
 
 /// Has `what` begin beside whatever runs, and answers its place in `runs`.
-fn begin(mut d: Desk, what: u64, jobs: std.sync.Channel<Job>, ms: u64) -> Option<u64> {
+fn begin(mut d: Desk, seats: Vec<actors.Running>, what: u64, jobs: std.sync.Channel<Job>, ms: u64) -> Option<u64> {
     let node = 0u64
     for k in 1u64..SEATS + 1u64 { let n = (d.machine - 1u64) * SEATS + k; let used = false; for r in d.runs { if !r.ended && r.node == n { used = true } }; if !used && node == 0u64 { node = n } }
     if node == 0u64 { return .None }
-    let b = std.hot.Board.new()
-    b.set(actors.AT_NODE, node); b.set(actors.AT_EPOCH, ms); b.set(actors.AT_ADDR, address(d, node))
-    let (seed, at) = if d.now is .Some(i) { (d.runs[i].node, address(d, d.runs[i].node)) } else if d.join is .Some(j) { j } else { (0u64, 0u64) }
-    b.set(actors.AT_SEED, seed); b.set(actors.AT_SEED_ADDR, at)
-    d.runs.push(Run { what, board: b, node, seed })
-    let _ = jobs.try_send(Job { run: d.runs.len() - 1u64, lib: d.all[what].lib, board: b })
+    let seat = (node - 1u64) % SEATS
+    let (seed_node, seed_addr) = if d.now is .Some(i) { (d.runs[i].node, address(d, d.runs[i].node)) } else if d.join is .Some(j) { j } else { (0u64, 0u64) }
+    actors.seat_set(seats[seat], actors.NodeSpec { node, epoch: ms, addr: address(d, node), seed_node, seed_addr, quorum: 0u64 })
+    d.runs.push(Run { what, seat, node })
+    let _ = jobs.try_send(Job { run: d.runs.len() - 1u64, seat, release: d.all[what].release })
     .Some(d.runs.len() - 1u64)
 }
 
-/// Opens a library and has it say what it is made of, without running any actor.
-pub fn look_into(path: str) -> Result<(std.hot.Library, str), str> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
-    let lib = try { std.hot.Library.open(path, actors.SYSTEM_CONTRACT)? } catch { e => return .Err(match e {
-        .Unreadable => "`$path` cannot be read", .OtherContract => "`$path` is no system of actors, or one made for another version of `actors`"
-        .Refused => "`$path` was refused by the system: it is broken or made for another machine", .NoEntry => "`$path` has no `blood_library`", .Unsupported => "this system cannot load libraries"
+/// Loads a library and has it say what it is made of, without running any actor.
+pub fn look_into(path: str) -> Result<(actors.Release, str), str> needs { std.sys.Fs } {
+    let r = try { std.hot.load<actors.Release>(path)? } catch { e => return .Err(match e {
+        .Unreadable => "`$path` cannot be read"
+        .NoLibrary | .NoOffer => "`$path` is no system of actors"
+        .OtherTypes => "`$path` was made with another version of `actors` than this program: build it again"
+        .OtherBlood => "`$path` was made by another build of Blood than this program: build it again with the same one"
+        .Refused => "`$path` was refused by the system: it is damaged or made for another machine"
+        .NoHost => "this `actors` was built without `--export-rt`, so it can load nothing"
+        .Unsupported => "this system cannot load libraries"
     }) }
-    let b = std.hot.Board.new()
-    b.set(actors.AT_ORDER, actors.ORDER_TELL)
-    let over = std.hot.Board.new()
-    let text: Option<str> = .None
-    scope {
-        let t = fork { let _ = lib.run(b); over.set(0u64, 1u64) }
-        text = actors.text_from(b) { over.get(0u64) != 0u64 }
-        std.tasks.Task.join_ok(move t)
-    }
-    match text { .Some(t) => .Ok((lib, t)), .None => .Err("`$path` crashed when it was asked what it is made of") }
+    let told = r.told
+    let text = ""
+    if std.tasks.catch_trap({ => text = told() }) != 0u8 { return .Err("`$path` crashed when it was asked what it is made of") }
+    .Ok((r, text))
 }
 
 /// Why `next` cannot take over from `now`, or nothing.
@@ -87,64 +88,63 @@ pub fn unfit(now: str, next: str) -> str {
 
 const TRIAL_ON: str = "no: a change is under way, see `actors status`"
 
-fn order(mut d: Desk, verb: str, opened: Option<(std.hot.Library, str, str)>, jobs: std.sync.Channel<Job>, ms: u64) -> str {
+fn order(mut d: Desk, seats: Vec<actors.Running>, verb: str, opened: Option<(actors.Release, str, str)>, jobs: std.sync.Channel<Job>, ms: u64) -> str {
     if verb == "load" {
         let .Some(o) = opened else { return "no: nothing to load" }
         if d.trial is .Some(_) { return TRIAL_ON }
         if d.now is .Some(i) { let why = unfit(d.all[d.runs[i].what].text, o.1); if why != "" { return "no: $why" } }
-        d.all.push(Loaded { lib: o.0, path: o.2, text: o.1 })
-        return start(mut d, d.all.len() - 1u64, jobs, ms)
+        d.all.push(Loaded { release: o.0, path: o.2.clone(), text: o.1.clone() })
+        return start(mut d, seats, d.all.len() - 1u64, jobs, ms)
     }
     if verb == "rollback" {
-        if d.trial is .Some(t) { d.runs[t].board.set(actors.AT_ORDER, actors.ORDER_LEAVE); d.trial = .None; d.said = "taken back during its trial"; return "back" }
-        let (Option.Some(o), Option.Some(i)) = (opened.clone(), d.now) else { return "no: there is nothing to go back to" }
-        let why = unfit(d.all[d.runs[i].what].text, o.1)
+        if d.trial is .Some(t) { actors.seat_leave(seats[d.runs[t].seat]); d.trial = .None; d.said = "taken back during its trial"; return "back" }
+        let (Option.Some(w), Option.Some(i)) = (d.before, d.now) else { return "no: there is nothing to go back to" }
+        let why = unfit(d.all[d.runs[i].what].text, d.all[w].text)
         if why != "" { return "no: $why" }
-        d.all.push(Loaded { lib: o.0, path: o.2, text: o.1 })
-        return start(mut d, d.all.len() - 1u64, jobs, ms)
+        return start(mut d, seats, w, jobs, ms)
     }
     if verb == "finish" {
         let (Option.Some(t), Option.Some(i)) = (d.trial, d.now) else { return "no: nothing is on trial. ${d.said}" }
-        if d.runs[t].board.get(actors.AT_GROUPS) == 0u64 { return "no: it has not begun yet" }
-        d.runs[i].board.set(actors.AT_ORDER, actors.ORDER_LEAVE)
+        let new = sight(d, seats, t)
+        if new.groups == 0u64 { return "no: it has not begun yet" }
+        actors.seat_leave(seats[d.runs[i].seat])
         d.before = .Some(d.runs[i].what)
         d.now = .Some(t); d.trial = .None
-        d.said = "release ${d.runs[t].board.get(actors.AT_RELEASE)} took over"
+        d.said = "release ${new.release} took over"
         return "ok"
     }
     "no: `$verb` is not an order"
 }
-fn start(mut d: Desk, what: u64, jobs: std.sync.Channel<Job>, ms: u64) -> str {
-    let .Some(r) = begin(mut d, what, jobs, ms) else { return "no: too many systems still wait for their last timers" }
-    if d.now is .Some(i) { d.trial = .Some(r); d.crashed = d.runs[i].board.get(actors.AT_CRASHES) } else { d.now = .Some(r) }
+fn start(mut d: Desk, seats: Vec<actors.Running>, what: u64, jobs: std.sync.Channel<Job>, ms: u64) -> str {
+    let .Some(r) = begin(mut d, seats, what, jobs, ms) else { return "no: too many systems still wait for their last timers" }
+    if d.now is .Some(i) { d.trial = .Some(r); d.crashed = sight(d, seats, i).crashes } else { d.now = .Some(r) }
     "ok"
 }
 
 /// Looks after a trial: one that crashes, loses something or cannot begin is taken back, whether or not anybody watches.
-fn judge(mut d: Desk) {
+fn judge(mut d: Desk, seats: Vec<actors.Running>) {
     let (Option.Some(t), Option.Some(i)) = (d.trial, d.now) else { return }
-    let (b, old) = (d.runs[t].board, d.runs[i].board)
-    let crashes = b.get(actors.AT_CRASHES)
-    let why = if d.runs[t].ended || b.get(actors.AT_STATE) == 4u64 { "it could not run" }
-        else if b.get(actors.AT_STUCK) > 0u64 { "its steps from the release before, or back to it, fail for ${b.get(actors.AT_STUCK)} actors" }
-        else if crashes > CRASHES && crashes > 2u64 * (old.get(actors.AT_CRASHES) - d.crashed) { "$crashes actors crashed" }
-        else if b.get(actors.AT_DOWN) > old.get(actors.AT_DOWN) { "${b.get(actors.AT_DOWN)} actors crashed for good" }
-        else if b.get(actors.AT_LOST) > 0u64 && crashes == 0u64 { "${b.get(actors.AT_LOST)} messages or actors were lost" } else { "" }
+    let (b, old) = (sight(d, seats, t), sight(d, seats, i))
+    let why = if d.runs[t].ended || b.state == actors.SEAT_NO_PORT { "it could not run" }
+        else if b.stuck > 0u64 { "its steps from the release before, or back to it, fail for ${b.stuck} actors" }
+        else if b.crashes > CRASHES && b.crashes > 2u64 * (old.crashes - d.crashed) { "${b.crashes} actors crashed" }
+        else if b.down > old.down { "${b.down} actors crashed for good" }
+        else if b.lost > 0u64 && b.crashes == 0u64 { "${b.lost} messages or actors were lost" } else { "" }
     if why == "" { return }
-    b.set(actors.AT_ORDER, actors.ORDER_LEAVE)
+    actors.seat_leave(seats[d.runs[t].seat])
     d.trial = .None
-    d.said = "release ${b.get(actors.AT_RELEASE)} was taken back: $why"
+    d.said = "release ${b.release} was taken back: $why"
 }
 
 /// A line for each system that runs: what it is to the core, and its numbers.
-fn status(d: Desk) -> str {
+fn status(d: Desk, seats: Vec<actors.Running>) -> str {
     let out = "said ${d.said}\n"
     for i in 0u64..d.runs.len() {
         let r = d.runs[i]
         if r.ended { continue }
         let role = if d.now is .Some(n) && n == i { "now" } else if d.trial is .Some(n) && n == i { "trial" } else { "leaving" }
-        let b = r.board
-        out.push("$role ${b.get(actors.AT_RELEASE)} ${b.get(actors.AT_STATE)} ${b.get(actors.AT_GROUPS)} ${b.get(actors.AT_ACTORS)} ${b.get(actors.AT_CRASHES)} ${b.get(actors.AT_DOWN)} ${b.get(actors.AT_LOST)} ${b.get(actors.AT_OPEN)} ${b.get(actors.AT_HANDLED)} ${b.get(actors.AT_STUCK)} ${b.get(actors.AT_TRIED)}\n")
+        let b = sight(d, seats, i)
+        out.push("$role ${b.release} ${b.state} ${b.groups} ${b.actors} ${b.crashes} ${b.down} ${b.lost} ${b.open} ${b.handled} ${b.stuck} ${b.tried}\n")
     }
     out
 }
@@ -155,35 +155,29 @@ fn wall() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000i
 pub fn stay(path: str, port: u16, word: str, base: u64, machine: u64, ip: u64, join: Option<(u64, u64)>) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
     let l = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})? } catch { _ => return "port $port is taken: another `actors run` may be at work here" }
     defer std.sys.Net.close_quiet(move l)
-    let (lib, text) = match look_into(path) { .Ok(x) => x, .Err(why) => return why }
+    let (release, text) = match look_into(path) { .Ok(x) => x, .Err(why) => return why }
     let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0u64)
     let desk = std.sync.Shared.new(std.sync.Mutex.new(Desk { base, machine, ip, join }))
     let ms = wall()
-    let first = Option.Some((lib, text.clone(), path.clone()))
-    let _ = std.sync.Shared.with(desk) { m => m.with { mut d => order(mut d, "load", first, jobs, ms) } }
+    let first = Option.Some((release, text.clone(), path.clone()))
+    let seats = std.sync.Shared.new([actors.seat_new() for _ in 0u64..SEATS])
+    let _ = std.sync.Shared.with(seats) { all => std.sync.Shared.with(desk) { m => m.with { mut d => order(mut d, all, "load", first, jobs, ms) } } }
     scope {
         let ts: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
-        for _ in 0u64..SEATS { ts.push(fork { runner(jobs, desk) }) }
-        ts.push(fork { while !jobs.is_closed() { std.sync.Shared.with(desk) { m => m.with { mut d => judge(mut d) } }; std.sys.Clock.sleep(std.time.millis(5)) } })
-        hear(l, word, jobs, desk)
+        for _ in 0u64..SEATS { ts.push(fork { runner(jobs, desk, seats) }) }
+        ts.push(fork { while !jobs.is_closed() { std.sync.Shared.with(seats) { all => std.sync.Shared.with(desk) { m => m.with { mut d => judge(mut d, all) } } }; std.sys.Clock.sleep(std.time.millis(5)) } })
+        hear(l, word, jobs, desk, seats)
         jobs.close()
         for t in move ts { std.tasks.Task.join_ok(move t) }
     }
     std.sync.Channel.release<Job>(move jobs)
     std.sync.Shared.release_mutex(move desk)
+    std.sync.Shared.release(move seats)
     ""
 }
 
-/// What ran before, opened anew: a system never runs twice in the same memory.
-fn earlier(desk: std.sync.Shared<std.sync.Mutex<Desk>>) -> Option<(std.hot.Library, str, str)> needs { std.sys.Fs } {
-    let was: Option<(std.hot.Library, str, str)> = std.sync.Shared.with(desk) { m => m.with { mut d => if d.trial is .None && d.before is .Some(w) { .Some((d.all[w].lib, d.all[w].text.clone(), d.all[w].path.clone())) } else { .None } } }
-    let .Some(o) = was else { return .None }
-    let lib = std.hot.Library.again(o.0) ?? { return .None }
-    .Some((lib, o.1.clone(), o.2.clone()))
-}
-
 /// Orders are one line: the word, the order, and what goes with it.
-fn hear(l: std.os.Fd, word: str, jobs: std.sync.Channel<Job>, desk: std.sync.Shared<std.sync.Mutex<Desk>>) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+fn hear(l: std.os.Fd, word: str, jobs: std.sync.Channel<Job>, desk: std.sync.Shared<std.sync.Mutex<Desk>>, seats: std.sync.Shared<Vec<actors.Running>>) needs { std.sys.Fs, std.sys.Net, std.sys.Clock } {
     while true {
         let s = try { std.sys.Net.accept(l)? } catch { _ => return () }
         defer std.sys.Net.close_quiet(move s)
@@ -193,10 +187,12 @@ fn hear(l: std.os.Fd, word: str, jobs: std.sync.Channel<Job>, desk: std.sync.Sha
         let (verb, more) = cut(rest, " ")
         let ms = wall()
         let answer = if key != word { "no: this is not yours to change" }
-            else if verb == "status" { std.sync.Shared.with(desk) { m => m.with { mut d => status(d) } } }
-            else if verb == "load" { match look_into(more) { .Err(why) => "no: $why", .Ok(x) => { let o = Option.Some((x.0, x.1.clone(), more.clone())); std.sync.Shared.with(desk) { m => m.with { mut d => order(mut d, verb, o, jobs, ms) } } } } }
-            else if verb == "rollback" { let o = earlier(desk); std.sync.Shared.with(desk) { m => m.with { mut d => order(mut d, verb, o, jobs, ms) } } }
-            else { std.sync.Shared.with(desk) { m => m.with { mut d => order(mut d, verb, .None, jobs, ms) } } }
+            else {
+                let opened: Option<(actors.Release, str, str)> = .None
+                let why = ""
+                if verb == "load" { match look_into(more) { .Err(w) => why = "no: $w", .Ok(x) => opened = .Some((x.0, x.1.clone(), more.clone())) } }
+                if why != "" { why } else { std.sync.Shared.with(seats) { all => std.sync.Shared.with(desk) { m => m.with { mut d => if verb == "status" { status(d, all) } else { order(mut d, all, verb, opened, jobs, ms) } } } } }
+            }
         let _ = try std.sys.Net.send(s, std.bytes.of_str(answer).view_of())
     }
 }

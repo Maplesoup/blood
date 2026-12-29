@@ -120,7 +120,6 @@ layer Tell: actors.Watch needs { Host } {
 /// `n` families of four lose one of theirs each, and all four of each start afresh.
 @export("demo_tree") pub fn demo_tree(n: u64) {
     provide { Host, actors.RegionSys, actors.Room.Regions, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
-        actors.Room.table(n * 5u64 + 1u64)
         let p: actors.Pool<Bank.Msg> = actors.pool_new<Bank.Msg>(n * 5u64 + 1u64, 2u64, actors.Limits {})
         actors.pool_open_all(p)
         scope {
@@ -148,7 +147,6 @@ priv fn at_peace(p: actors.Pool<Bank.Msg>) needs { std.sys.Clock } {
 /// `n` accounts save themselves, each content to wait `wait` milliseconds; then one of each kind of trouble; then hops while every I/O worker is stuck.
 @export("demo_io") pub fn demo_io(n: u64, at_once: u64, wait: u64) {
     provide { Host, actors.RegionSys, actors.Room.Regions, std.sys.SystemFs, std.sys.Clock.Live, Disk.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
-        actors.Room.table(n)
         let p: actors.Pool<Bank.Msg> = actors.pool_new<Bank.Msg>(n, 2u64, actors.Limits {})
         actors.pool_open_all(p)
         scope {
@@ -189,7 +187,6 @@ priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(n * 1_000_000u64) }
 /// `flying` messages make `hops` hops among `accounts` accounts, around the ring or at random.
 @export("demo_bench") pub fn demo_bench(random: u64, accounts: u64, hops: u64, flying: u64, workers: u64, shared: u64) {
     provide { Host, actors.RegionSys, actors.Room.Regions, std.tasks.Tasks = std.tasks.PoolTasks } {
-        actors.Room.table(accounts)
         let p: actors.Pool<Bank.Msg> = actors.pool_new<Bank.Msg>(accounts, workers, actors.Limits {})
         actors.pool_open_all(p)
         for i in 0u64..flying {
@@ -211,7 +208,6 @@ priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(n * 1_000_000u64) }
 /// Crashes `accounts` accounts `rounds` times each, with a payment behind every crash.
 @export("demo_bust") pub fn demo_bust(accounts: u64, rounds: u64, size: u64) {
     provide { Host, actors.RegionSys, actors.Room.Regions, std.tasks.Tasks = std.tasks.PoolTasks } {
-        actors.Room.table(accounts)
         let p: actors.Pool<Bank.Msg> = actors.pool_new<Bank.Msg>(accounts, 2u64, actors.Limits { max: 1_000_000u64 })
         actors.pool_open_all(p)
         for r in 0u64..rounds { for i in 0u64..accounts { actors.pool_send(p, Bank.id(i), Bank.msg_bust(size + r % 2u64)); actors.pool_send(p, Bank.id(i), Bank.msg_pay(1u64)) } }
@@ -231,7 +227,6 @@ priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(n * 1_000_000u64) }
 /// Serves as a node. With `payments`, sends that many to `accounts` accounts once `wait` nodes are up.
 @export("demo_node") pub fn demo_node(node: u64, epoch: u64, addr: u64, seed_node: u64, seed_addr: u64, wait: u64, payments: u64, accounts: u64, asks: u64, families: u64, hops: u64) {
     provide { Host, actors.RegionSys, actors.Room.Regions, Tell, actors.Past.None, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemFs, std.sys.Clock.Live, Disk.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
-        actors.Room.table(50_000u64)
         let p: actors.Pool<Branch> = actors.pool_new<Branch>(50_000u64, 2u64, actors.Limits { spin: std.time.nanos(Host.knob(0u64)) })
         let w = actors.wire_new(actors.NodeSpec { node, epoch, addr, seed_node, seed_addr }, actors.Room.now())
         let up = try {
