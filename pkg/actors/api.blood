@@ -123,7 +123,7 @@ impl bind.Pack for Parcel {
 /// Where a function of an actor with state `S` stands: `me` is that actor, and what it sends and asks goes out from
 /// here once the function has finished.
 pub linear struct Context<S> { me: Id<S>, priv raw: Going = Going {}, priv kit: Kit = Kit {} }
-priv struct Going { data: Parcel = Parcel {}, one: Option<Sent> = .None, two: Option<Sent> = .None, more: Vec<Sent> = [], jobs: Vec<RawJob> = [] }
+priv struct Going { data: Parcel = Parcel {}, one: Option<Sent> = .None, two: Option<Sent> = .None, more: Vec<Sent> = [], jobs: Vec<RawJob> = [], job_at: u64 = 0u64 }
 /// The answer is apart, so that a message that asks nothing does not carry room for one along.
 pub linear struct RawOut { priv kit: Kit = Kit {}, priv going: Going = Going {}, priv answer: Option<Given> = .None }
 
@@ -306,6 +306,22 @@ pub fn buffers_of(p: Parcel) -> Option<([u8], [u8], [u8])> from { p } {
 }
 /// Room for what a function sends.
 @inline pub fn raw_out(move kit: Kit) -> RawOut { RawOut { kit: move kit } }
+pub fn raw_drop(move o: RawOut) { let RawOut { kit, .. } = move o; kit_drop(move kit) }
+/// Makes room for what the next function sends. A block that this one's actor owns must not stay: it goes when that actor crashes.
+pub fn raw_clear(mut o: RawOut) { o.answer = .None; going_clear(mut o.going) }
+priv fn going_clear(mut g: Going) {
+    g.one = .None
+    g.two = .None
+    if g.more.len() > 0u64 { g.more = [] }
+    if g.jobs.len() > 0u64 { g.jobs = []; g.job_at = 0u64 }
+    g.data.count = 0u64
+    g.data.taken = 0u64
+    g.data.at = 0u64
+    if g.data.far.len() > 0u64 { g.data.far = [] }
+    if g.data.bytes.len() > 0u64 { g.data.bytes = [] }
+    if g.data.text_at > 0u64 || g.data.text is .Some(_) { g.data.text = .None; g.data.texts = []; g.data.text_at = 0u64 }
+    if g.data.blob_at > 0u64 || g.data.blob is .Some(_) { g.data.blob = .None; g.data.blobs = []; g.data.blob_at = 0u64 }
+}
 @inline pub fn told_of<S>(move data: Parcel) -> Told<S> { Told<S> { data } }
 pub fn asked_of<S, R>(move data: Parcel) -> Asked<S, R> { Asked<S, R> { data } }
 pub fn start_of<S>(move data: Parcel) -> Start<S> { Start<S> { data } }
@@ -362,7 +378,7 @@ pub fn blob_buffer(b: Vec<u8>) -> [u8] { b.view_of() }
 /// The messages in what a function sent.
 @inline pub fn outbox_of<M: Protocol + std.Storable>(move o: RawOut, mut hand: Kit) -> Outbox<M> {
     let RawOut { kit, going, answer } = move o
-    let Going { data, one, two, more, jobs } = move going
+    let Going { data, one, two, more, jobs, .. } = move going
     std.mem.swap(mut kit, mut hand)
     kit_drop(move kit)
     let out: Outbox<M> = Outbox { jobs: move jobs, answer: move answer }

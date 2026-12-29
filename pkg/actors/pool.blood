@@ -152,6 +152,8 @@ priv const THREADS: u64 = 1024u64
 priv const NOBODY: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
 priv const CARRY: u64 = 0xFFFF_FFFF_FFFF_FFFEu64
 priv const CLOSED: u64 = 0xFFFF_FFFF_FFFF_FFFDu64
+/// How often an actor that has had two messages or more and sent nothing looks for another before it rests.
+priv const LOOKS: u64 = 12u64
 priv const HOLD_RUN: u64 = 64u64
 /// Messages for other nodes a busy worker gathers before it sees to them.
 priv const OUT_MAX: u64 = 256u64
@@ -528,13 +530,6 @@ priv fn freed_parcel(move d: Parcel) -> Parcel needs { Room } {
 }
 priv fn freed_answer(move a: Answer) -> Answer needs { Room } { match move a { .Got { parcel } => .Got { parcel: freed_parcel(move parcel) }, .Down => .Down } }
 
-/// Sends one letter on its way.
-priv fn post_out<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, move m: Mail<M>, mut hold: u64) needs { Room } {
-    let Mail { key, msg } = move m
-    let out = freed(move msg)
-    deliver(p, me, key, move out, mut hold, true)
-}
-
 // ---- Starting ----
 
 /// Starts a new actor from outside any actor, and answers who it is. Waits while this node holds no shard yet.
@@ -621,25 +616,6 @@ priv fn drop_message<M: Protocol + std.Portable + std.Storable + std.Clone + bin
     let q = Protocol.asker(m)
     let none = NOBODY
     give_back(p, outside(p), q, .Down, mut none, false)
-}
-
-/// Does what an actor asked for once it had finished.
-priv fn open_ask<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, key: u64, move a: Ask<M>, mut jobs: Vec<RawJob>, mut job_at: u64, mut hold: u64) needs { Room } {
-    let Ask { what, within, otherwise } = move a
-    let ticket = open_ticket(p, within, Ticket<M> { key, msg: .Some(freed(move otherwise)), hall: NOBODY })
-    match move what {
-        .Wait => ()
-        .Actor { key: to, question } => deliver(p, me, to, Protocol.asked_by(freed(move question), Asker { node: peek(p.node), ticket }), mut hold, true)
-        .Job => {
-            let RawJob { service, data } = std.mem.replace(mut jobs[job_at], RawJob { service: 0u64, data: new_parcel() })
-            job_at += 1u64
-            let _ = p.jobs.try_send(Errand { ticket, at: Room.now() + within, raw: RawJob { service, data: freed_parcel(move data) } })
-        }
-    }
-}
-
-priv fn take_step<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, key: u64, move s: Step<M>, mut jobs: Vec<RawJob>, mut job_at: u64, mut hold: u64) needs { Room } {
-    match move s { .Ask { ask: a } => open_ask(p, me, key, move a, mut jobs, mut job_at, mut hold), .Mail { mail: m } => post_out(p, me, move m, mut hold) }
 }
 
 /// Ends the tickets whose time is up, to the millisecond.
@@ -872,8 +848,33 @@ priv fn rest<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
     false
 }
 
+/// Sends what a function has left to be sent, in order.
+priv fn send_all<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, key: u64, mut g: Going, mut hold: u64) needs { Room } {
+    if g.one is .Some(s) { send_one(p, me, key, s, mut g, mut hold) }
+    if g.two is .Some(s) { send_one(p, me, key, s, mut g, mut hold) }
+    for i in 0u64..g.more.len() { let s = g.more[i]; send_one(p, me, key, s, mut g, mut hold) }
+}
+@inline priv fn send_one<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, key: u64, s: Sent, mut g: Going, mut hold: u64) needs { Room } {
+    match s {
+        .To { key: to } => { let msg: M = freed(Protocol.read(mut g.data)); deliver(p, me, to, move msg, mut hold, true) }
+        .Later { ns } => { let _ = open_ticket(p, ns, Ticket<M> { key, msg: .Some(freed(Protocol.read(mut g.data))), hall: NOBODY }) }
+        .Ask { key: to, ns } => {
+            let question: M = freed(Protocol.read(mut g.data))
+            let ticket = open_ticket(p, ns, Ticket<M> { key, msg: .Some(freed(Protocol.read(mut g.data))), hall: NOBODY })
+            deliver(p, me, to, Protocol.asked_by(move question, Asker { node: peek(p.node), ticket }), mut hold, true)
+        }
+        .Run { ns } => {
+            let ticket = open_ticket(p, ns, Ticket<M> { key, msg: .Some(freed(Protocol.read(mut g.data))), hall: NOBODY })
+            let at = g.job_at
+            g.job_at += 1u64
+            let RawJob { service, data } = std.mem.replace(mut g.jobs[at], RawJob { service: 0u64, data: new_parcel() })
+            let _ = p.jobs.try_send(Errand { ticket, at: Room.now() + ns, raw: RawJob { service, data: freed_parcel(move data) } })
+        }
+    }
+}
+
 /// One turn of the actor in place `i`; `true` when a test's fault stopped it as a trap would.
-priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, i: u64, mut hold: u64, mut kit: Kit) -> bool needs { Room } {
+priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, i: u64, mut hold: u64, mut raw: RawOut) -> bool needs { Room } {
     let key = peek(p.slots[i].key)
     let shard = peek(p.slots[i].shard)
     if peek(p.slots[i].order) != NONE { if !obey(p, me, i) { leave_be(p, me, i) }; return false }
@@ -887,6 +888,10 @@ priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
     let left = p.limits.batch
     loop {
         let got = Mailbox.take<M, Option<Seat<M>>>(p.slots[i].mail)
+        // Whoever sends from outside is hardly slower than this. To rest and be called again costs both more than to look again.
+        if got is .None && hold == NOBODY && left + 1u64 < p.limits.batch {
+            for _ in 0u64..LOOKS { std.sync.fence(std.sync.Ordering.SeqCst); got = Mailbox.take<M, Option<Seat<M>>>(p.slots[i].mail); if got is .Some(_) { break } }
+        }
         if left == 0u64 || got is .None || peek(p.slots[i].order) != NONE {
             let told = peek(p.slots[i].order) != NONE
             if move got is .Some(m) { Mailbox.put_back<M, Option<Seat<M>>>(p.slots[i].mail, move m) }
@@ -906,26 +911,17 @@ priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
         // Here and not before, so that a crash in it counts as one on this message.
         if Protocol.is_blank(seat.state) { begin_actor(p, i, mut seat.state, key, msg) }
         Room.enter(i)
-        let hand = Kit {}
-        std.mem.swap(mut hand, mut kit)
-        let raw = raw_out(move hand)
         Protocol.handle(mut seat.state, key, move msg, mut raw)
-        let out = outbox_of<M>(move raw, mut kit)
         Room.leave()
-        if Room.fault(number_in(key)) { return true }
+        if Room.fault(number_in(key)) { raw_clear(mut raw); return true }
         put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
         if q.ticket != 0u64 { put(p.slots[i].asking, 0u64) }
-        let Outbox { one, two, more, step, steps, jobs, answer } = move out
-        let job_at = 0u64
-        if move one is .Some(m) { post_out(p, me, move m, mut hold) }
-        if move two is .Some(m) { post_out(p, me, move m, mut hold) }
-        for m in move more { post_out(p, me, move m, mut hold) }
-        if move step is .Some(s) {
-            take_step(p, me, key, move s, mut jobs, mut job_at, mut hold)
-            for s in move steps { take_step(p, me, key, move s, mut jobs, mut job_at, mut hold) }
+        send_all(p, me, key, mut raw.going, mut hold)
+        if raw.answer is .Some(_) {
+            if move std.mem.replace(mut raw.answer, Option<Given>.None) is .Some(g) { let Given { to, answer: a } = move g; give_back(p, me, to, freed_answer(move a), mut hold, true) }
         }
-        if move answer is .Some(g) { let Given { to, answer: a } = move g; give_back(p, me, to, freed_answer(move a), mut hold, true) }
-        if kit.used { kit.used = false; std.sync.Shared.with(p.births) { b => births_done(b, me) } }
+        if raw.going.one is .Some(_) { going_clear(mut raw.going) }
+        if raw.kit.used { raw.kit.used = false; std.sync.Shared.with(p.births) { b => births_done(b, me) } }
         if p.limits.retry > 0u64 { settled(p.slots[i].book) }
         put(p.slots[i].owed, peek(p.slots[i].owed) + 1u64)
         put(p.tallies[me * STEP], peek(p.tallies[me * STEP]) + 1u64)
@@ -996,12 +992,12 @@ priv fn recover<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
 }
 
 priv fn worker<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, at: std.sync.Atomic<u64>, kept: std.sync.Atomic<u64>, over: std.sync.Atomic<u64>, spare: bool) needs { Room } {
-    let kit = kit_new(p.births, me)
-    work_with(p, me, at, kept, over, spare, mut kit)
-    kit_drop(move kit)
+    let raw = raw_out(kit_new(p.births, me))
+    work_with(p, me, at, kept, over, spare, mut raw)
+    raw_drop(move raw)
 }
 
-priv fn work_with<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, at: std.sync.Atomic<u64>, kept: std.sync.Atomic<u64>, over: std.sync.Atomic<u64>, spare: bool, mut kit: Kit) needs { Room } {
+priv fn work_with<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, at: std.sync.Atomic<u64>, kept: std.sync.Atomic<u64>, over: std.sync.Atomic<u64>, spare: bool, mut raw: RawOut) needs { Room } {
     Room.leave()
     let hold = swapped(kept, NOBODY)
     let run = 0u64
@@ -1033,7 +1029,7 @@ priv fn work_with<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
         at.store(i + 1u64, std.sync.Ordering.Release)
         beat += 2u64
         put(p.beats[me * STEP], beat + 1u64)
-        if turn(p, me, i, mut hold, mut kit) { recover(p, me, i) }
+        if turn(p, me, i, mut hold, mut raw) { recover(p, me, i) }
         put(p.beats[me * STEP], beat)
     }
 }
@@ -1088,12 +1084,12 @@ priv fn run_from<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pa
 }
 
 priv fn chain<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, at: std.sync.Atomic<u64>, first: u64) needs { Room } {
-    let kit = kit_new(p.births, me)
-    chain_with(p, me, at, first, mut kit)
-    kit_drop(move kit)
+    let raw = raw_out(kit_new(p.births, me))
+    chain_with(p, me, at, first, mut raw)
+    raw_drop(move raw)
 }
 
-priv fn chain_with<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, at: std.sync.Atomic<u64>, first: u64, mut kit: Kit) needs { Room } {
+priv fn chain_with<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, at: std.sync.Atomic<u64>, first: u64, mut raw: RawOut) needs { Room } {
     Room.leave()
     let hold = first
     let beat = peek(p.beats[me * STEP]) / 2u64 * 2u64
@@ -1103,7 +1099,7 @@ priv fn chain_with<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
         hold = NOBODY
         at.store(i + 1u64, std.sync.Ordering.Release)
         put(p.beats[me * STEP], beat + 1u64)
-        if turn(p, me, i, mut hold, mut kit) { recover(p, me, i) }
+        if turn(p, me, i, mut hold, mut raw) { recover(p, me, i) }
         beat += 2u64
         put(p.beats[me * STEP], beat)
     }

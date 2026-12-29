@@ -39,9 +39,9 @@ pub fn sim_step<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
         let .Some(i) = take(p, lanes[at]) else { return true }
         if bad_luck(mut t, trouble.crash) { set(dials[1u64], 1u64) }
         let hold = NOBODY
-        let kit = kit_new(p.births, me)
-        if turn(p, me, i, mut hold, mut kit) { recover(p, me, i) }
-        kit_drop(move kit)
+        let raw = raw_out(kit_new(p.births, me))
+        if turn(p, me, i, mut hold, mut raw) { recover(p, me, i) }
+        raw_drop(move raw)
         set(dials[1u64], 0u64)
         if hold != NOBODY { enqueue(p, me, hold) }
         if peek(p.left[me * STEP]) > 0u64 { hand_out(p, me) }
