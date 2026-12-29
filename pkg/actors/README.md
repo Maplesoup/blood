@@ -450,14 +450,14 @@ is: give a changed one a new name, and remove the old one a release later. `acto
 kind that is gone. One that only the new release knows waits until its actor has moved.
 
 **What is checked.** `up` and `down` are tried on a copy of every actor before the rest moves. The trial is taken back by
-itself, watched or not, when a step crashes, a message is lost, an actor stays down, or more than five crash and more than
+itself, watched or not, when a step crashes, what runs beside the actors crashes, a message is lost, an actor stays down, or more than five crash and more than
 twice as many as meanwhile in the release before. An actor whose step crashes is not touched: it goes back as it was.
 
 - A system goes one release at a time. On several machines, `actors upgrade` each in turn; `run --machine 2 --join 1@IP:7900`
   adds one.
 - What `down` leaves out is lost when you go back, and so are actors of a kind that only the new release has.
 - The old release stays until its last question and timer is done, however long that takes.
-- A release that crashes as a whole, not in an actor, ends the program with it.
+- What runs beside the actors is run again a second after it has crashed, with `first` false.
 - Each release stays in memory until the program ends: a few megabytes, and more with many actors.
 - Connections of a web server beside the actors do not move: let the old one finish them.
 - Linux only.

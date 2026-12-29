@@ -22,7 +22,7 @@ pub struct Running {
     priv state: std.sync.Atomic<u64>, priv release: std.sync.Atomic<u64>
     priv groups: std.sync.Atomic<u64>, priv actors: std.sync.Atomic<u64>, priv crashes: std.sync.Atomic<u64>, priv down: std.sync.Atomic<u64>
     priv lost: std.sync.Atomic<u64>, priv open: std.sync.Atomic<u64>, priv handled: std.sync.Atomic<u64>
-    priv stuck: std.sync.Atomic<u64>, priv tried: std.sync.Atomic<u64>
+    priv stuck: std.sync.Atomic<u64>, priv tried: std.sync.Atomic<u64>, priv broken: std.sync.Atomic<u64>
 }
 
 // How far a system is.
@@ -48,22 +48,24 @@ pub const SEAT_NO_PORT: u64 = 4u64
     stuck: u64
     /// Actors still elsewhere on whose copies those steps were tried.
     tried: u64
+    /// How often what runs beside the actors has crashed.
+    broken: u64
 }
 
 priv fn zero() -> std.sync.Atomic<u64> { std.sync.Atomic.new(0u64) }
 pub fn seat_new() -> Running {
-    Running { leave: zero(), node: zero(), epoch: zero(), addr: zero(), seed_node: zero(), seed_addr: zero(), quorum: zero(), state: zero(), release: zero(), groups: zero(), actors: zero(), crashes: zero(), down: zero(), lost: zero(), open: zero(), handled: zero(), stuck: zero(), tried: zero() }
+    Running { leave: zero(), node: zero(), epoch: zero(), addr: zero(), seed_node: zero(), seed_addr: zero(), quorum: zero(), state: zero(), release: zero(), groups: zero(), actors: zero(), crashes: zero(), down: zero(), lost: zero(), open: zero(), handled: zero(), stuck: zero(), tried: zero(), broken: zero() }
 }
 /// Makes a seat ready for the next system, which will be the node `spec`.
 pub fn seat_set(s: Running, spec: NodeSpec) {
     set(s.leave, 0u64); set(s.state, SEAT_NEW); set(s.release, 0u64); set(s.groups, 0u64); set(s.actors, 0u64); set(s.crashes, 0u64)
-    set(s.down, 0u64); set(s.lost, 0u64); set(s.open, 0u64); set(s.handled, 0u64); set(s.stuck, 0u64); set(s.tried, 0u64)
+    set(s.down, 0u64); set(s.lost, 0u64); set(s.open, 0u64); set(s.handled, 0u64); set(s.stuck, 0u64); set(s.tried, 0u64); set(s.broken, 0u64)
     set(s.node, spec.node); set(s.epoch, spec.epoch); set(s.addr, spec.addr); set(s.seed_node, spec.seed_node); set(s.seed_addr, spec.seed_addr); set(s.quorum, spec.quorum)
 }
 /// Has the system there hand over its actors and end.
 pub fn seat_leave(s: Running) { set(s.leave, 1u64) }
 pub fn seat_sight(s: Running) -> Sight {
-    Sight { state: read(s.state), release: read(s.release), groups: read(s.groups), actors: read(s.actors), crashes: read(s.crashes), down: read(s.down), lost: read(s.lost), open: read(s.open), handled: read(s.handled), stuck: read(s.stuck), tried: read(s.tried) }
+    Sight { state: read(s.state), release: read(s.release), groups: read(s.groups), actors: read(s.actors), crashes: read(s.crashes), down: read(s.down), lost: read(s.lost), open: read(s.open), handled: read(s.handled), stuck: read(s.stuck), tried: read(s.tried), broken: read(s.broken) }
 }
 
 /// What a system of `M` is made of, for `actors` to compare it with another release.
@@ -74,9 +76,23 @@ pub fn told<M: Protocol>() -> str needs { Past } {
     text
 }
 
+/// Runs `beside`, and once more a second after it has crashed: the actors go on meanwhile.
+priv fn by_the_side<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, s: Running, beside: |Pool<M>, bool| -> () from {}) needs { std.sys.Clock } {
+    let first = read(s.seed_node) == 0u64
+    // Before it is let in, nobody would answer it.
+    while read(s.groups) == 0u64 && !pool_over(p) { std.sys.Clock.sleep(std.time.millis(1)) }
+    while !pool_over(p) {
+        if std.tasks.catch_trap({ => beside(p, first) }) == 0u8 { return }
+        first = false
+        bump(s.broken, 1u64)
+        for _ in 0u64..100u64 { if !pool_over(p) { std.sys.Clock.sleep(std.time.millis(10)) } }
+    }
+}
+
 /// Runs the actors of `M` in seat `s`, with room for `room` of them, until told to leave and everything has moved. `beside`
 /// runs next to them, for jobs or a web server, and must return once `pool_over`, as `job_run` does. It is also told whether
-/// this is the very first system, with nobody to take actors over from: whoever is to start is started then.
+/// this is the very first system, with nobody to take actors over from: whoever is to start is started then. When it
+/// crashes it is run again after a second, and no longer told so.
 pub fn system<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(s: Running, room: u64, limits: Limits, beside: |Pool<M>, bool| -> () from {}) needs { Room, Watch, Past, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     set(s.release, Past.release())
     let p: Pool<M> = pool_new<M>(room, 0u64, limits)
@@ -91,7 +107,7 @@ pub fn system<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>
         set(s.state, SEAT_AT_WORK)
         scope {
             let served = fork { let _ = try serve(p, w, udp, tcp) }
-            let j = fork { beside(p, read(s.seed_node) == 0u64) }
+            let j = fork { by_the_side(p, s, beside) }
             let still = 0u64
             while still < 100u64 {
                 std.sys.Clock.sleep(std.time.millis(1))
@@ -99,7 +115,7 @@ pub fn system<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>
                 let (lost, _) = wire_lost(w)
                 let (stuck, tried) = wire_stuck(w)
                 set(s.stuck, stuck); set(s.tried, tried)
-                set(s.groups, wire_holds(w)); set(s.actors, pool_actors(p)); set(s.crashes, pool_crashes(p)); set(s.down, fallen + halted)
+                set(s.groups, wire_holds(w)); set(s.actors, pool_actors(p)); set(s.crashes, pool_crashes(p) + read(s.broken)); set(s.down, fallen + halted)
                 set(s.lost, pool_dead(p) + lost); set(s.open, pool_pending(p)); set(s.handled, pool_handled(p))
                 if read(s.leave) == 0u64 { still = 0u64; continue }
                 if read(s.state) == SEAT_AT_WORK { set(s.state, SEAT_LEAVING); wire_away(w, true) }

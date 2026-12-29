@@ -1,8 +1,8 @@
 #!/bin/sh
 # Everything `actors` does, on a bank that is busy all the time: 200 tills pay 5,000 accounts and ask them, 400,000 times.
-# A good release takes over and is rolled back; one that crashes, one whose `up` crashes and one whose `down` does are
+# A good release takes over and is rolled back; one that crashes, in an actor or beside them, one whose `up` crashes and one whose `down` does are
 # taken back; and the command is killed during a trial. The money must add up each time.   sh apps/actors/check.sh
-# Takes about four minutes.
+# Takes about eight minutes.
 set -eu; cd "$(dirname "$0")/../.."; R=$PWD; D=$(mktemp -d); P=""
 trap 'kill -9 $P 2>/dev/null; rm -r "$D"' EXIT
 blood build actorctl.main --release --export-rt -o "$D/actors" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
@@ -34,6 +34,7 @@ make() { # NAME, an edit of the program, an edit of the steps
   $A release bank > said 2>&1 || bad "$1"; mv releases/bank-2.so "releases/$1.so"; }
 make good '' ''
 make crash 's/fn balance(s: Acc) -> u64 { s.paid }/fn balance(s: Acc) -> u64 { let none: Vec<u64> = []; if s.paid % 50 == 49 { none[s.paid] } else { s.paid } }/' ''
+make whole 's/^    while !actors.pool_over(p) {/&\n        if ME == 2u64 \&\& !first { std.sys.Clock.sleep(std.time.millis(200)); let none: Vec<u64> = []; let _ = none[ME] }/' ''
 make up '' 's/^pub fn acc_up(.*{$/&\n    let none: Vec<u64> = []\n    let _ = if s.ref == "account number 77" { none[0] } else { 0 }/'
 make down '' 's/^pub fn acc_down(.*{$/&\n    let none: Vec<u64> = []\n    let _ = if s.ref == "account number 78" { none[0] } else { 0 }/'
 
@@ -44,6 +45,7 @@ WHOLE="paid 400000 answered 400000 silent 0 homes 5000"
 begin "a good release takes over"; $A upgrade releases/good.so --trial 1 > said || bad upgrade; expect "work for 5200 of 5200"; total 2 "$WHOLE"
 begin "there and back, twice"; for i in 1 2; do $A upgrade releases/good.so --trial 0 > said || bad upgrade; $A rollback > said || bad rollback; done; total 1 "$WHOLE"
 begin "one that crashes is taken back"; refuse $A upgrade releases/crash.so --trial 5; expect "taken back: .* actors crashed"; total 1 "homes 5000"
+begin "one that crashes beside its actors is taken back"; refuse $A upgrade releases/whole.so --trial 3; expect "taken back: what runs beside"; total 1 "$WHOLE"
 begin "one whose up crashes is taken back"; refuse $A upgrade releases/up.so --trial 1; expect "taken back: its steps"; total 1 "$WHOLE"
 begin "one whose down crashes is taken back"; refuse $A upgrade releases/down.so --trial 1; expect "taken back: its steps"; total 1 "$WHOLE"
 begin "nobody watches the trial any more"; $A upgrade releases/good.so --trial 60 > /dev/null 2>&1 & K=$!; sleep 1.5; kill -9 $K; sleep 1; $A status > said; expect "on trial"; $A rollback > said || bad rollback

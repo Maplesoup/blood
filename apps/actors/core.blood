@@ -126,6 +126,7 @@ fn judge(mut d: Desk, seats: Vec<actors.Running>) {
     let (Option.Some(t), Option.Some(i)) = (d.trial, d.now) else { return }
     let (b, old) = (sight(d, seats, t), sight(d, seats, i))
     let why = if d.runs[t].ended || b.state == actors.SEAT_NO_PORT { "it could not run" }
+        else if b.broken > 0u64 { "what runs beside its actors crashed" }
         else if b.stuck > 0u64 { "its steps from the release before, or back to it, fail for ${b.stuck} actors" }
         else if b.crashes > CRASHES && b.crashes > 2u64 * (old.crashes - d.crashed) { "${b.crashes} actors crashed" }
         else if b.down > old.down { "${b.down} actors crashed for good" }
