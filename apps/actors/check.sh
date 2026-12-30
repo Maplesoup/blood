@@ -2,7 +2,7 @@
 # Everything `actors` does, on a bank that is busy all the time: 200 tills pay 5,000 accounts and ask them, 400,000 times.
 # A good release takes over and is rolled back; one that crashes, in an actor or beside them, one whose `up` crashes and one whose `down` does are
 # taken back; and the command is killed during a trial. The money must add up each time.   sh apps/actors/check.sh
-# Takes about eight minutes.
+# Takes about ten minutes.
 set -eu; cd "$(dirname "$0")/../.."; R=$PWD; D=$(mktemp -d); P=""
 trap 'kill -9 $P 2>/dev/null; rm -r "$D"' EXIT
 blood build actorctl.main --release --export-rt -o "$D/actors" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
@@ -56,7 +56,7 @@ begin "one that crashes is taken back"; refuse $A upgrade releases/crash.so --tr
 begin "one that crashes beside its actors is taken back"; refuse $A upgrade releases/whole.so --trial 3; expect "taken back: what runs beside"; total 1 "$WHOLE"
 begin "one whose up crashes is taken back"; refuse $A upgrade releases/up.so --trial 1; expect "taken back: its steps"; total 1 "$WHOLE"
 begin "one whose down crashes is taken back"; refuse $A upgrade releases/down.so --trial 1; expect "taken back: its steps"; total 1 "$WHOLE"
-begin "a kind that is new, there and back"; rm -f bar; $A upgrade releases/bar.so --trial 1 > said || bad upgrade; [ "$(cat bar)" = 500 ] || bad "500 orders"
+begin "a kind that is new, there and back"; rm -f bar; $A upgrade releases/bar.so --trial 1 > said || bad upgrade; for i in 1 2 3 4 5 6 7 8 9; do [ -f bar ] || sleep 1; done; [ "$(cat bar)" = 500 ] || bad "500 orders"
 $A rollback > said || bad rollback; total 1 "$WHOLE"
 echo "code from two libraries at once, and a crash in what was left out"; rm -f releases/bank-2.so
 refuse $A run releases/bank-3.so --port 7950; expect "is not there: keep the two together"

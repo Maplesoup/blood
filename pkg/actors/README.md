@@ -403,6 +403,7 @@ actors run releases/shop-1.so      # stays
 actors upgrade releases/shop-2.so  # a trial of 10 seconds with part of the actors, then the rest
 actors rollback                    # back to the one before
 actors status
+actors changes shop                # which kinds of actor have new code since the last release
 ```
 
 The program is a package like any other, with this at its end. Its `package.blood` has
@@ -426,6 +427,12 @@ fn run(seat: actors.Running) needs { actors.Room, actors.Watch, actors.Past, std
 A release has to be made by the same build of Blood as `actors` itself, and is refused before it runs if it was not. To change
 Blood, start `actors` anew, or on another machine and have the actors move there.
 
+**A release has the kinds of actor whose code has changed, and the actor library.** You do nothing for that: `actors release`
+goes by everything that the code of a kind can reach, says `new code: Shop` and `as before, and left out: Till`, and the new
+release calls `Till` in the library that has it. So keep earlier libraries beside the new one in `releases/`: one that is
+missing or has been altered is asked for by name, and nothing runs without it. Another build of Blood, `std` or this
+library makes all kinds count as changed. All actors still move to the new release, whose code they run or not.
+
 **When a state changes**, `actors migration` writes `history/change.blood`: for each type that changed, a function `.._up` that
 makes the old one into the new one and a function `.._down` back, also for types inside lists, options and maps. What is the
 same is filled in. What you must decide says `fill_in(..)`, and does not compile until you have:
@@ -447,7 +454,7 @@ and then there is no `rollback`. Never change `history/past.blood`, `last.blood`
 
 **Messages keep their meaning.** Both releases send them during the change, so what a message takes and answers stays as it
 is: give a changed one a new name, and remove the old one a release later. `actors release` refuses anything else, and also a
-kind that is gone. One that only the new release knows waits until its actor has moved.
+kind that is gone. One that only the new release knows waits until its actor has moved. A new kind of actor just comes along.
 
 **What is checked.** `up` and `down` are tried on a copy of every actor before the rest moves. The trial is taken back by
 itself, watched or not, when a step crashes, what runs beside the actors crashes, a message is lost, an actor stays down, or more than five crash and more than
