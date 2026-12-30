@@ -53,7 +53,7 @@ prop "world: the steady do not crash, and without a crash nothing is lost" {
     if w.crashes() == 0u64 { w.check(all_cash(mut w) == 300u64, "the money is all there") }
     w.check(!w.story().contains("Tills 1 <- outside: put(100)  CRASHED"), "the steady do not crash")
 }
-prop "world: who crashes loses only the message, and whoever asked it hears so" {
+prop "world: who crashes loses its state, and whoever asked it hears so" {
     let w: World<Tills.Msg> = world()
     w.send(Tills.id(1u64), Tills.msg_put(100u64))
     w.send(Tills.id(2u64), Tills.msg_put(100u64))
@@ -61,7 +61,7 @@ prop "world: who crashes loses only the message, and whoever asked it hears so" 
     w.send(Tills.id(1u64), Tills.msg_hear(Tills.id(2u64)))
     w.run(Trouble { crash: 1u64, slow: 0u64, steady: [any(Tills.id(1u64))] })
     assert w.crashes() == 1u64 && w.look(Tills.id(1u64), Tills.msg_noted()) == 2u64
-    assert w.look(Tills.id(1u64), Tills.msg_cash()) == 100u64 && w.look(Tills.id(2u64), Tills.msg_cash()) == 100u64
+    assert w.look(Tills.id(1u64), Tills.msg_cash()) == 100u64 && w.look(Tills.id(2u64), Tills.msg_cash()) == 0u64
 }
 prop "world: one sender's messages stay in order" {
     let w: World<Tills.Msg> = world()

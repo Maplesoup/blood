@@ -77,19 +77,17 @@ priv fn births_take(b: Births, me: u64, home: u64) -> u64 {
 priv fn births_first(b: Births, shard: u64) -> u64 { born_key(read(b.node), shard, added(b.at[shard], LITTER)) }
 priv fn added(a: std.sync.Atomic<u64>, n: u64) -> u64 { a.fetch_add(n, std.sync.Ordering.SeqCst) }
 
-/// What a worker has at hand for whoever starts an actor; `used` when somebody did, from number `first` on, and `torn` if not one after the other. Without `births` it just counts on, for a test's `World`.
-pub linear struct Kit { births: Option<std.sync.Shared<Births>> = .None, me: u64 = 0u64, next: u64 = 0u64, used: bool = false, first: u64 = 0u64, torn: bool = false }
+/// What a worker has at hand for whoever starts an actor; `used` when somebody did. Without `births` it just counts on, for a test's `World`.
+pub linear struct Kit { births: Option<std.sync.Shared<Births>> = .None, me: u64 = 0u64, next: u64 = 0u64, used: bool = false }
 pub fn kit_new(b: std.sync.Shared<Births>, me: u64) -> Kit { Kit { births: .Some(std.sync.Shared.share(b)), me } }
 pub fn kit_drop(move k: Kit) { let Kit { births, .. } = move k; if move births is .Some(b) { std.sync.Shared.release(move b) } }
 priv fn kit_next(mut k: Kit, home: u64) -> u64 {
-    let (fresh, after) = (!k.used, k.next)
     k.used = true
     if k.births is .Some(b) {
         let (me, next) = (k.me, k.next)
         k.next = std.sync.Shared.with(b) { b => if next % LITTER != 0u64 && births_hold(b, me, born_shard(next), false) { next } else { births_take(b, me, home) } }
     }
     let n = k.next
-    if fresh { k.first = n; k.torn = false } else if n != after { k.torn = true }
     k.next = n + 1u64
     n
 }

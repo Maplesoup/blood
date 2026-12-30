@@ -137,7 +137,7 @@ priv fn for_all(move all: Vec<(u64, Kept)>, old: u64, mut stuck: u64) -> Vec<(u6
         let n = move k
         n.release = me
         if old < me && is_fresh(n) { n.before = .Some(Before { release: old, gone: true, state: [], begun: [] }) }
-        else if old < me && returns(n.state) {
+        else if old < me && returns(if n.safe.len() > 0u64 { n.safe } else { n.state }) {
             let was: Option<Before> = .None
             let _ = std.tasks.catch_trap({ => if turned_or_none(me, old, if n.safe.len() > 0u64 { n.safe } else { n.state }) is .Some(state) { if turned_or_none(me, old, n.begun) is .Some(begun) { was = .Some(Before { release: old, state, begun }) } } })
             if was is .None { stuck += 1u64 }
@@ -292,6 +292,8 @@ priv fn flush_here<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
             .Open { shard, actors } => {
                 let mine: Vec<(u64, Kept)> = Vec.with_capacity<(u64, Kept)>(actors.len())
                 let without = 0u64
+                // Before they come in, so that what they were is kept.
+                if oldest_release(c.net) < Past.release() { pool_trial(p, true) }
                 for (key, k) in actors { if left_out(k) { without += 1u64 } else if safely_mine(k) is .Some(n) { mine.push((key, n)) } }
                 if mine.len() + without == actors.len() { shard_open(p, shard, mine) } else { c.stuck += actors.len() - without - mine.len(); refused(mut c, shard, move actors) }
             }
@@ -400,7 +402,7 @@ priv fn tick_loop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
             grid_tick(mut c, Room.now() / 1_000_000u64)
             let old = oldest_release(c.net)
             set(w.oldest, old)
-            put(p.trial, if old < Past.release() { 1u64 } else { 0u64 })
+            pool_trial(p, old < Past.release())
             // Changes are only listed while there is somebody to keep copies, and before a new keeper gets all.
             put(p.copying, std.num.min(alive_in(c) - 1u64, 1u64))
             flush(w, mut c, udp, p)

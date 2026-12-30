@@ -34,7 +34,7 @@ priv const REST: u64 = 100u64
 /// An actor at rest. A higher version is later. `what` tells a live one from one that is down. `begun` is the message
 /// that started it, if it takes one.
 ///
-/// `safe` is there for one that was restarted while `release` was on trial: what it was before.
+/// `safe` is there for one that lost its state while `release` was on trial: what it was before.
 ///
 /// `state` and `begun` are as `release` of the program writes them. While an older one still runs somewhere they are here
 /// once more, as that one would have written them.

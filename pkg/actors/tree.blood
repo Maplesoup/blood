@@ -8,8 +8,8 @@
 ///     fn family(me: actors.Id<Work>) -> actors.Family { actors.Family { parent: .Some(actors.any(Team.id(me.number / 100))) } }
 ///     }
 ///
-/// An actor that crashes goes on by itself as what it was before the message, up to `Limits.max` times in a row. One with a parent has then fallen: it
-/// is held, with what waits for it, and its parent decides. Restarted, it begins afresh. The parent restarts it, all its kids or
+/// An actor that crashes starts afresh by itself, up to `Limits.max` times in a row. One with a parent has then fallen: it
+/// is held, with what waits for it, and its parent decides. The parent restarts it, all its kids or
 /// those from it on, each with its own kids. When kids fall too often the parent falls itself: its kids are halted
 /// and its own parent decides in turn. When one without a parent falls because its kids did, it stays halted, until [[pool_revive]].
 ///
@@ -139,7 +139,7 @@ priv fn obey<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
     let _ = move seat
     Room.kill(p.base + i)
     well_again(p, i)
-    p.slots[i].book.with { mut s => s.crashes = 0u64; s.since = 0u64; s.base.clear(); s.log.clear(); s.at = 0u64; if s.safe.len() == 0u64 && safe.len() > 0u64 { s.safe = safe.clone() } }
+    p.slots[i].book.with { mut s => s.crashes = 0u64; s.since = 0u64; if s.safe.len() == 0u64 { s.safe = safe.clone() }; s.fell = s.safe.len() > 0u64 }
     put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
     if peek(p.copying) != 0u64 { list_change(p, lane, i) }
     if order == RESTART { become(p, i, LIVE); return false }
