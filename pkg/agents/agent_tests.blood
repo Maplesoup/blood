@@ -120,3 +120,22 @@ prop "through crashes and machines that go away it is finished, and what must no
     assert !t.on && t.waiting.is_empty() && sound(t.lines) && t.ended("u9") is .Some(_)
     for (_, k) in r.talks.entries() { assert !k.on && sound(k.lines) }
 }
+prop "a piece that must not be done twice is begun once, whatever the board thinks, and none that is done" {
+    let w: actors.World<Team> = actors.world()
+    let what: What = .Shell { command: "x" }
+    for repeat in [false, true] {
+        let id = Works.id(if repeat { 1u64 } else { 2u64 })
+        assert !w.look(id, Works.msg_may(0))
+        assert w.look(id, Works.msg_begin(Order { agent: 1, call: "c", what: what.clone(), items: ["a", "b"], folder: "/f", repeat }, false))
+        assert w.look(id, Works.msg_may(0))
+        assert w.look(id, Works.msg_may(0)) == repeat
+        // Whoever had it is gone: one that may be repeated is, and the other never.
+        w.send(id, Works.msg_lost(0))
+        w.run_with(actors.no_trouble(), { _job => .None })
+        assert w.look(id, Works.msg_may(0)) == repeat
+        // And one that nobody has begun may still be.
+        w.send(id, Works.msg_lost(1))
+        w.run_with(actors.no_trouble(), { _job => .None })
+        assert w.look(id, Works.msg_may(1)) && !w.look(id, Works.msg_may(2))
+    }
+}

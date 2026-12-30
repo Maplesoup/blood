@@ -3,7 +3,7 @@
 Agents that think with a language model, as [actors](../actors). An agent reads and changes files, runs commands, spreads work over all
 machines, and starts helpers. It goes on where it was when its node dies, as everything is saved before it is acted on.
 
-A prototype. Try it without a key: `sh apps/agents/check.sh` runs three nodes with a pretended model and kills them one by one.
+A prototype, and a library of its own: `actors` knows nothing of it, and it uses no more of `actors` than any program can. Try it without a key: `sh apps/agents/check.sh` runs three nodes with a pretended model and kills them one by one.
 
 ## Run it
 
@@ -48,7 +48,7 @@ A piece of work is a command, or a tool that works on files. `spread` makes one 
   not bound by that. Whoever may write to `talks` may have commands run.
 - Long talks are not summed up: one ends when the model can take no more.
 - Answers come whole and not word by word. No pictures. One provider.
-- A new release ends the commands that are under way on a node as if it had gone away.
+- A new release changes agents while they work, and back. The commands that are under way then count as interrupted, as if their machine had gone away.
 - `talks` is never tidied.
 - The output of a command is held in memory until it ends.
 

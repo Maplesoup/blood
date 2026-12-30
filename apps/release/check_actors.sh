@@ -4,7 +4,7 @@
 # taken back; and the command is killed during a trial. The money must add up each time.   sh apps/release/check_actors.sh
 # Takes about ten minutes.
 set -eu; cd "$(dirname "$0")/../.."; R=$PWD; D=$(mktemp -d); P=""
-trap 'kill -9 $P 2>/dev/null; rm -r "$D"' EXIT
+trap 'kill -9 $P 2>/dev/null || true; rm -r "$D"' EXIT
 blood build releasectl.main --release --export-rt -o "$D/release" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
 mkdir -p "$D/std" "$D/pkg" "$D/bank"; cp -r std/. "$D/std/"; cp -r pkg/actors pkg/release "$D/pkg/"; find "$D/std" "$D/pkg" -name '*_tests.blood' -delete
 cd "$D"; A="$D/release"

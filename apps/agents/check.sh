@@ -10,11 +10,16 @@ if [ -n "$OLD" ]; then cp -r "$OLD/release" "$OLD/agents" "$OLD/releases" "$OLD/
   cd "$D"; mkdir -p src/pkg; cp -r "$R/std" src/; for p in agents actors release web http tls html diff schedule verify; do cp -r "$R/pkg/$p" src/pkg/; done; mkdir src/apps; cp -r "$R/apps/agents" src/apps/
   cd src; echo 'Workspace { members: ["std", "pkg/*", "pkg/tls/io", "apps/*"] }' > workspace.blood
   "$D/release" key > ../said; "$D/release" group > ../said; "$D/release" build apps/agents > ../said 2>&1 || { cat ../said; exit 1; }
+  # Another release: an agent that remembers one thing more, and a tool that says something else.
+  sed -i 's/^    asked: u64 = 0, tries/    mood: u64 = 0\n&/' pkg/agents/agent.blood; sed -i 's/about: "Reads a file, or/about: "Reads one file, or/' pkg/agents/tools.blood
+  if "$D/release" build apps/agents > ../said 2>&1; then echo "a step has to be written"; exit 1; fi
+  sed -i 's/fill_in()/0/' apps/agents/history/change.blood; "$D/release" build apps/agents > ../said 2>&1 || { cat ../said; exit 1; }
   cp -r releases release.pub .release ../; cd ..; fi
 A="$D/release"
 bad() { echo "FAILED: $1"; for i in 1 2 3; do echo "node $i:"; tail -5 "$D/n$i/run.log"; done; (cd "$D/n1"; "$D/agents" show 7) || true; exit 1; }
 for i in 1 2 3; do mkdir -p n$i/.release; cp release.pub n$i/; cp .release/group n$i/.release/; done
 node() { i=$1; shift; cd "$D/n$i"; "$A" run "$@" --at 127.0.0.1 > run.log 2>&1 & P=$!; cd "$D"; sleep 1.5; }
+at() { n=$1; shift; (cd "$D/n$n" && timeout 200 "$A" "$@" > "$D/said" 2>&1) || { cat "$D/said"; bad "$*"; }; }
 begin() { echo "$1"; W="$D/w$2"; mkdir -p "$W/app" "$W/talks"; kill -9 $P1 $P2 $P3 $PM 2>/dev/null || true; sleep 0.3
   python3 -I "$R/apps/agents/pretend.py" 8290 "$W/model.log" 2> "$W/model.err" & PM=$!
   for i in 1 2 3; do rm -f n$i/.release/nodes n$i/.release/last; printf a-key > n$i/key
@@ -39,6 +44,8 @@ begin "node 1 dies while tests run" 1; until_lines ran.txt 6; kill -9 $P1; finis
 begin "node 2 dies while tests run" 2; until_lines ran.txt 14; kill -9 $P2; finished 4
 begin "node 3 dies while things are published" 3; until_lines published.txt 13; kill -9 $P3; finished 4
 begin "two nodes die, one after the other" 4; until_lines ran.txt 6; kill -9 $P1; until_lines published.txt 9; kill -9 $P3; finished 4
+begin "a new release while tests run, and back while things are published" 6; until_lines ran.txt 6; at 1 upgrade "$D/releases/agentsapp-2.so" --trial 1; until_lines published.txt 4; at 2 rollback; finished 24
+grep -q "Reads one file, or" "$W/model.log" || bad "the new release was at work"
 begin "all stop, and are started again" 5; until_lines ran.txt 6; kill -9 $P1 $P2 $P3; sleep 2; for i in 1 2 3; do rm -f n$i/.release/nodes n$i/.release/last; done
 node 1 "$L" --port 8100; P1=$P; node 2 --port 8200 --join 127.0.0.1:8100; P2=$P; node 3 --port 8300 --join 127.0.0.1:8200; P3=$P; finished 36
 echo "agents, on nodes: ok"
