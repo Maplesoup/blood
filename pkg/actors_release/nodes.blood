@@ -39,9 +39,8 @@ pub layer Nodes(move g: std.sync.Mutex<Group>): release.Reach needs { std.sys.Fs
         if at == "" && to != "" { return .Err("to join others, say where this one listens: `--at IP`") }
         if at == "" { return .Ok(release.Start { path: path.clone() }) }
         let secret = (std.sys.Fs.read_text(SECRET) ?? "").trim().clone()
-        if secret == "" { return .Err("nodes of a group know each other by `$SECRET`, and it is not here: make it with `release key`, once, and copy it to every node with `release.pub`") }
+        if secret == "" { return .Err("nodes of a group know each other by `$SECRET`, and it is not here: make it with `release group`, once, and copy it to every node") }
         let me = Node { number: 1u64, ip: ip_of(at), port }
-        // Four threads listen there later, which would not notice.
         match move (try std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: me.ip.to_u32() }, port.to_u16()), std.sys.ListenOptions {})) { .Ok(l) => std.sys.Net.close_quiet(move l), .Err(_) => return .Err("$at:$port is taken, or no address of this machine") }
         let had = std.sys.Fs.read_text(NODES) ?? ""
         let ask_of: Vec<Node> = []
@@ -75,25 +74,19 @@ pub layer Nodes(move g: std.sync.Mutex<Group>): release.Reach needs { std.sys.Fs
     }
     fn fits(text: str) -> str { if view(g).me != 0u64 && !release.uses_in(text).contains("actors") { "only a program with actors runs on several nodes: start this one without `--at`" } else { "" } }
 
-    fn attend(here: |str| -> release.Reply, over: || -> bool) {
-        let v = view(g)
-        if v.me == 0u64 { return }
-        let (ip, port) = g.with { mut x => (x.ip, x.port) }
-        let l = try { std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: ip.to_u32() }, port.to_u16()), std.sys.ListenOptions { reuse_port: true })? } catch { _ => return }
-        defer std.sys.Net.close_quiet(move l)
-        while !over() {
-            hear_next(g, l, v.secret, here)
-        }
-    }
+    fn door() -> Option<std.sys.SocketAddr> { let (me, ip, port) = g.with { mut x => (x.me, x.ip, x.port) }; if me == 0u64 { .None } else { .Some(std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: ip.to_u32() }, port.to_u16())) } }
+    fn attend(c: std.os.Fd, here: |str| -> release.Reply) { hear_one(c, view(g).secret) { line, body => obey(g, here, line, body) } }
 
     fn carry_out(w: release.Wish, here: |str| -> release.Reply, say: |str| -> (), off: || -> bool) -> str {
         g.with { mut x => x.busy = true }
+        if view(g).me != 0u64 { compare(g) }
         let why = for_all(g, w, here, say, off)
         g.with { mut x => x.busy = false }
         why
     }
 
     fn status(own: str) -> str {
+        if view(g).me != 0u64 { compare(g) }
         let v = view(g)
         if v.nodes.len() < 2u64 { return own.clone() }
         let out = ""
@@ -115,12 +108,6 @@ pub layer Nodes(move g: std.sync.Mutex<Group>): release.Reach needs { std.sys.Fs
         drop_node(g, gone)
         keep(g)
         .Some(release.Reply { text: "ok" })
-    }
-}
-fn hear_next(g: std.sync.Mutex<Group>, l: std.os.Fd, secret: str, here: |str| -> release.Reply) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random } {
-    match move (try std.sys.Net.accept(l)) {
-        .Ok(c) => { let _ = std.tasks.catch_trap({ => hear_one(c, secret) { line, body => obey(g, here, line, body) } }); std.sys.Net.close_quiet(move c) }
-        .Err(_) => std.sys.Clock.sleep(std.time.millis(5))
     }
 }
 fn drop_node(g: std.sync.Mutex<Group>, gone: u64) { g.with { mut x => let left: Vec<Node> = []; for n in x.nodes { if n.number != gone || n.number == x.me { left.push(n) } }; x.nodes = move left } }
@@ -149,6 +136,7 @@ fn obey(g: std.sync.Mutex<Group>, here: |str| -> release.Reply, line: str, body:
     let (verb, rest) = cut(line, " ")
     let w = rest.split(" ")
     if verb == "ping" { return release.Reply {} }
+    if verb == "nodes" { let out = ""; for n in view(g).nodes { out.push(node_line(n)) }; return release.Reply { text: out } }
     if verb == "hello" && w.len() == 2u64 { return welcome(g, here, num(w[0]), num(w[1])) }
     if verb == "meet" { for n in nodes_in(rest) { g.with { mut x => meet(mut x, n) } }; keep(g); return release.Reply {} }
     if verb == "gone" { drop_node(g, num(rest)); keep(g); return release.Reply {} }
@@ -212,6 +200,19 @@ fn welcome(g: std.sync.Mutex<Group>, here: |str| -> release.Reply, ip: u64, port
     text.push("over ${v.me} ${release.number_in(who, "slot")}\n")
     text.push(here("files").text)
     release.Reply { text }
+}
+
+/// Asks all whom they know, so that nobody is left out who has joined by way of another.
+fn compare(g: std.sync.Mutex<Group>) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let v = view(g)
+    let asked: Vec<u64> = [v.me]
+    let todo = v.nodes.clone()
+    while (try todo.pop()) is .Ok(n) {
+        if asked.contains(n.number) { continue }
+        asked.push(n.number)
+        for m in nodes_in(call(n.ip, n.port, v.secret, "nodes", [], 5u64).text) { if !asked.contains(m.number) { g.with { mut x => meet(mut x, m) }; todo.push(m) } }
+    }
+    keep(g)
 }
 
 // ---- What the one who carries out a change does ----

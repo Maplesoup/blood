@@ -100,6 +100,9 @@ impl release.Extra for Actors {
         [me, p.ms, (ip << 16u64) | (p.port + p.slot), seed, seed_at, if p.look { 1u64 } else { 0u64 }]
     }
 
+    /// `release group` makes what the nodes of a group know each other by.
+    fn verb(verb: str, random: [u8]) -> Vec<(str, str, bool)> { if verb == "group" { [(SECRET, "${std.enc.hex_str(random)}\n", true)] } else { [] } }
+
     // See `N_` in `pkg/actors/system.blood`.
     fn ready(s: release.Sight) -> bool { s.n[4] > 0u64 }
     /// Its steps have been tried on every actor, here or on a copy.

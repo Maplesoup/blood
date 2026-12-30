@@ -276,6 +276,7 @@ pub fn stay<X: Extra>(path: str, l: std.os.Fd, word: str, port: u64, options: Ve
     let first = match move look_into<X>(path, shelf, trust) { .Ok(x) => x, .Err(why) => { let _ = std.sync.Mutex.into_inner(move shelf); return why } }
     let why = Reach.fits(first.text)
     if why != "" { let _ = std.sync.Mutex.into_inner(move shelf); return why }
+    let door: Option<std.os.Fd> = if Reach.door() is .Some(at) { try { .Some(std.sys.Net.listen(at, std.sys.ListenOptions {})?) } catch { _ => { let _ = std.sync.Mutex.into_inner(move shelf); return "the address for others is taken" } } } else { .None }
     let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0u64)
     let seats = Vec.new_linear<Seat>()
     for _ in 0u64..SLOTS { seats.push_linear(seat_new()) }
@@ -288,7 +289,8 @@ pub fn stay<X: Extra>(path: str, l: std.os.Fd, word: str, port: u64, options: Ve
         for _ in 0u64..SLOTS + PORTS { ts.push(fork { runner(jobs, all) }) }
         ts.push(fork { while !jobs.is_closed() { let ms = wall_ms(); std.sync.Shared.with(all) { a => a.desk.with { mut d => judge<X>(mut d, a.seats, jobs, ms) }; sweep(a) }; std.sys.Clock.sleep(std.time.millis(5)) } })
         ts.push(fork { std.sync.Shared.with(all) { a => drive<X>(a, jobs, trust) } })
-        for _ in 0u64..4u64 { ts.push(fork { std.sync.Shared.with(all) { a => Reach.attend({ line => here<X>(a, jobs, trust, line) }, { => jobs.is_closed() }) } }) }
+        // One that asks others on somebody's behalf must not keep the rest waiting.
+        for _ in 0u64..6u64 { ts.push(fork { if door is .Some(d) { std.sync.Shared.with(all) { a => attend_door<X>(a, d, jobs, trust) } } }) }
         hear<X>(l, word, all)
         jobs.close()
         for t in move ts { std.tasks.Task.join_ok(move t) }
@@ -300,7 +302,16 @@ pub fn stay<X: Extra>(path: str, l: std.os.Fd, word: str, port: u64, options: Ve
         let _ = std.sync.Mutex.into_inner(move shelf)
         Vec.drain_with(move seats) { move s => seat_drop(move s) }
     }
+    if move door is .Some(d) { std.sys.Net.close_quiet(move d) }
     ""
+}
+priv fn attend_door<X: Extra>(a: Staying, d: std.os.Fd, jobs: std.sync.Channel<Job>, trust: str) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, Reach } {
+    while !jobs.is_closed() {
+        match move (try std.sys.Net.accept(d)) {
+            .Ok(c) => { let _ = std.tasks.catch_trap({ => Reach.attend(c) { line => here<X>(a, jobs, trust, line) } }); std.sys.Net.close_quiet(move c) }
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(5))
+        }
+    }
 }
 /// Carries out what a person has asked for, one thing after the other.
 priv fn drive<X: Extra>(a: Staying, jobs: std.sync.Channel<Job>, trust: str) needs { std.sys.Fs, std.sys.Clock, Reach } {

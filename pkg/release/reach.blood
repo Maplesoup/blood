@@ -15,8 +15,9 @@ pub shareable service release.Reach {
     fn join(options: Vec<(str, str)>, port: u64, path: str) -> Result<Start, str>
     /// Whether the release that says `text` of itself can run as it was asked to: "" or why not.
     fn fits(text: str) -> str
-    /// Beside all else, on four threads, until `over`.
-    fn attend(here: |str| -> Reply, over: || -> bool)
+    /// Where others may call while the program runs, if anywhere, and what is done with one who does.
+    fn door() -> Option<std.sys.SocketAddr>
+    fn attend(c: std.os.Fd, here: |str| -> Reply)
     /// Answers "", or why it did not come to pass.
     fn carry_out(w: Wish, here: |str| -> Reply, say: |str| -> (), off: || -> bool) -> str
     /// How all do, from how this one does.
@@ -26,10 +27,11 @@ pub shareable service release.Reach {
 }
 
 /// One system.
-pub layer release.Alone: release.Reach needs { std.sys.Clock } {
+pub layer release.Alone: release.Reach needs { std.sys.Clock, std.sys.Net } {
     fn join(options: Vec<(str, str)>, port: u64, path: str) -> Result<Start, str> { let _ = (options.len(), port); .Ok(Start { path: path.clone() }) }
     fn fits(text: str) -> str { let _ = text; "" }
-    fn attend(here: |str| -> Reply, over: || -> bool) { let _ = over(); if false { let _ = here("who") } }
+    fn door() -> Option<std.sys.SocketAddr> { .None }
+    fn attend(c: std.os.Fd, here: |str| -> Reply) { let _ = std.sys.Net.shutdown_write(c) catch { _ => () }; if false { let _ = here("who") } }
     fn carry_out(w: Wish, here: |str| -> Reply, say: |str| -> (), off: || -> bool) -> str {
         if w.verb == "rollback" { return turn(here, say, off, "", "back", 0u64, true, 20u64) }
         let no = here("can ${w.path}").no
