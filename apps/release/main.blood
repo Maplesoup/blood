@@ -1,0 +1,4 @@
+/// `release` with all that is added to it here. See `pkg/release/README.md`.
+namespace releasectl
+
+pub fn main() -> u8 needs { std.sys.Host } { provide { std.os.Argv, std.tasks.Tasks = std.tasks.PoolTasks } { release.tool<release.Plain>([b.to_str() ?? "" for b in std.os.args_bytes()]) } }

@@ -1,0 +1,38 @@
+#!/bin/sh
+# Everything `release` does for a program that has nothing to do with actors: a small web server that is called all the time while
+# it is changed for others. Nobody may be turned away.   sh apps/release/check.sh
+set -eu; cd "$(dirname "$0")/../.."; R=$PWD; D=$(mktemp -d); P=""
+trap 'touch "$D/stop"; kill -9 $P 2>/dev/null; rm -r "$D"' EXIT
+blood build releasectl.main --release --export-rt -o "$D/release" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
+mkdir -p "$D/std" "$D/pkg" "$D/shop"; cp -r std/. "$D/std/"; cp -r pkg/release "$D/pkg/"; find "$D/std" "$D/pkg" -name '*_tests.blood' -delete
+cd "$D"; A="$D/release"
+echo 'Workspace { members: ["std", "pkg/*", "shop"] }' > workspace.blood
+echo 'Package { name: "shop", deps: [Dep { name: "release" }] }' > shop/package.blood
+bad() { echo "FAILED: $1"; [ -f said ] && cat said; [ -f run.log ] && head -20 run.log; exit 1; }
+expect() { grep -q "$1" said || bad "expected: $1"; }
+refuse() { if timeout 100 "$@" > said 2>&1; then bad "$* should not work"; fi; }
+make() { # an edit of the first shop, as release $1
+  sed -e "$2" "$R/apps/release/live/shop.txt" > shop/main.blood; $A build shop > said 2>&1 || bad "release $1"; }
+make 1 ''; cp -r shop/history h1
+again() { rm -r shop/history; cp -r h1 shop/history; make "$1" "$2"; mv releases/shop-2.so "releases/$1.so"; }
+# Release 2 has new prices, and the words of release 1.
+again good 's/item \* 3u64/item * 4u64/; s/one: /two: /'; expect "new code: Prices$"; expect "left out: Words$"
+again crash 's/{ item \* 3u64 }/{ let none: Vec<u64> = []; none[item] }/'
+again whole 's/^    release.serve/    let none: Vec<u64> = []; let _ = none[2]\n&/'
+again ends 's/^    release.serve.*/    if !release.leaving(seat) { return () }/'
+
+$A run releases/shop-1.so --port 7960 > run.log 2>&1 & P=$!; sleep 1
+calls() { rm -f stop; python3 "$R/apps/release/live/callers.py" > calls 2>&1 & C=$!; sleep 1; }
+hung_up() { touch stop; wait $C; cat calls; awk '/failed|nothing/{n+=$1} END{print n+0}' calls; }
+calls
+echo "a good release takes over, and back"; $A upgrade releases/good.so --trial 1 > said || bad upgrade; expect "release 2 has taken over"; sleep 1; $A status > said; expect "release 2 in charge"
+$A rollback > said || bad rollback; sleep 1; $A status > said; expect "release 1 in charge"
+for i in 1 2 3; do $A upgrade releases/good.so --trial 0 > said || bad upgrade; $A rollback > said || bad rollback; done
+hung_up > said; grep -q "one: that is 21 pounds" said && grep -q "two: that is 28 pounds" said || bad "both should have answered"
+[ "$(tail -1 said)" = 0 ] || bad "somebody was turned away"; cat calls; calls
+echo "one that crashes is taken back"; refuse $A upgrade releases/crash.so --trial 5; expect "taken back: it crashed"
+echo "one that crashes as a whole is taken back"; refuse $A upgrade releases/whole.so --trial 5; expect "taken back: it crashed as a whole"
+echo "one that ends is taken back"; refuse $A upgrade releases/ends.so --trial 5; expect "taken back: it came to its end"
+# Only those whom the bad ones crashed on have heard nothing: at most as many as it answers at a time, for each of the two.
+sleep 1; hung_up > said; [ "$(tail -1 said)" -le 32 ] || bad "somebody was turned away"; cat calls
+echo "release: ok"

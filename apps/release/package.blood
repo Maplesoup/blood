@@ -1,0 +1,9 @@
+/// `release`: builds releases of a program, runs one, and changes it for another while it runs.
+Package {
+    name: "releasectl"
+    version: "0.1.0"
+    src: "."
+    entry: "releasectl.main"
+    deps: [Dep { name: "release" }]
+    ffi: Ffi { symbols: [] }
+}
