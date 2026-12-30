@@ -416,6 +416,21 @@ release rollback
 Each kind of actor is a part: one whose code has not changed is left out, and called in the library that has it. A kind that the list does
 not have is asked for by name when a release is built. All actors move to the new release, whether it has their code or not.
 
+**On several nodes** the same orders are for all of them, given to any one:
+
+```sh
+release key; release group         # once: copy release.pub and .release/group to every node, and .release/key to none
+release run releases/shop-1.so --at 10.0.0.1                        # the first node
+release run --at 10.0.0.2 --join 10.0.0.1:7900                      # any other: it gets its number and the library
+release upgrade releases/shop-2.so
+release forget 3                   # a node that will not come back
+```
+
+Every node first gets the release and says whether it can take it: the same Blood, a good signature, memory for both, well, and able to reach the
+others. If one says no or nothing, nothing changes. Then a changed state is tried on a copy of every actor of all nodes. Then one node after the
+other has its trial, and if one does badly, or does badly later, all go back. A node that was away gets the release that the others run when it
+starts again. If the node that carries it out dies, a trial under way is taken back; give the order again to any other.
+
 **When a state changes**, `release build` writes `history/change.blood` and stops: for each type that changed, a function `.._up` that
 makes the old one into the new one and a function `.._down` back, also for types inside lists, options and maps. What is the
 same is filled in. What you must decide says `fill_in(..)`, and does not compile until you have:
@@ -443,8 +458,7 @@ kind that is gone. One that only the new release knows waits until its actor has
 itself, watched or not, when a step crashes, what runs beside the actors crashes, a message is lost, an actor stays down, or more than five crash and more than
 twice as many as meanwhile in the release before. An actor whose step crashes is not touched: it goes back as it was.
 
-- A system goes one release at a time. On several machines, `release upgrade` each in turn; `run --machine 2 --join 1@IP:7900`
-  adds one.
+- A system goes one release at a time.
 - What `down` leaves out is lost when you go back, and so are actors of a kind that only the new release has.
 - An actor moves between two messages, never during one, and the 64 groups move whole. One message that computes for a second
   holds up its group for that second. Split long work over several messages.
@@ -452,6 +466,8 @@ twice as many as meanwhile in the release before. An actor whose step crashes is
 - What runs beside the actors is run again a second after it has crashed, with `first` false.
 - Each release stays in memory until the program ends: a few megabytes, and more with many actors.
 - Connections of a web server beside the actors do not move: let the old one finish them.
+- What actors on different nodes tell each other is not encrypted, and not proved to come from a node: keep these ports, 7900 to 7904 and up, to a
+  network of your own. Orders for releases are proved, with `.release/group`, though not encrypted either.
 - Linux only.
 
 ## Parts

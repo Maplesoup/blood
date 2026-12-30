@@ -418,7 +418,7 @@ priv fn told_by_a_person<X: Extra>(a: Staying, verb: str, more: str) -> str need
         let (first, rest) = cut(more, " ")
         let w = if verb == "upgrade" { Wish { verb: verb.clone(), path: rest.clone(), trial: num(first) } } else { Wish { verb: verb.clone(), path: more.clone() } }
         return a.desk.with { mut d =>
-            if d.busy { if verb == "rollback" { d.stop = true; return "ok ${d.log.len()}" }; return TRIAL_ON }
+            if d.busy { if verb == "rollback" { d.stop = true; return "off ${d.log.len()}" }; return TRIAL_ON }
             d.busy = true; d.stop = false; d.end = ""; d.wish = .Some(Wish { verb: w.verb.clone(), path: w.path.clone(), trial: w.trial })
             "ok ${d.log.len()}"
         }

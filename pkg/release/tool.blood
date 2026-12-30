@@ -124,14 +124,17 @@ priv fn tell(text: str) -> str needs { std.sys.Stdio } {
 /// Has a change made, and says what becomes of it. It is made whether or not anybody looks on.
 priv fn change(what: str) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
     let r = ask(what)
-    if !r.starts_with("ok") { return without_no(r) }
-    let seen = num(r[3u64..r.len()])
+    // Calling off what was under way.
+    let off = r.starts_with("off ")
+    if !off && !r.starts_with("ok ") { return without_no(r) }
+    let (_, from) = cut(r, " ")
+    let seen = num(from)
     while true {
         let s = ask("log $seen")
         if s.starts_with("no: ") { return without_no(s) }
         let lines = s.lines()
         for i in 1u64..lines.len() {
-            if lines[i].starts_with("end ") { let e = s.find("\nend ") ?? 0u64; return s[e + 5u64..s.len()].trim().clone() }
+            if lines[i].starts_with("end ") { let e = s.find("\nend ") ?? 0u64; let end = s[e + 5u64..s.len()].trim().clone(); if off { say(end); return "" }; return end }
             say(lines[i])
             seen += 1u64
         }

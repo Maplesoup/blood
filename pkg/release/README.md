@@ -19,8 +19,9 @@ pub fn run(seat: release.Seat) needs { release.Host, Prices } {
 release build shop                 # releases/shop-1.so, then shop-2.so and so on, or why it could not follow the last one
 release run releases/shop-1.so     # stays
 release upgrade releases/shop-2.so # a trial of 10 seconds beside the old one, then all of it
-release rollback                   # back to the one before
+release rollback                   # back to the one before; during an upgrade, call it off
 release status
+release check releases/shop-3.so   # whether it could take over, without changing anything
 release changes shop               # which parts have new code since the last release
 ```
 
@@ -51,6 +52,9 @@ A change to Blood itself, `std` or this package makes every part count as change
 - On trial one caller in four goes to the new release. It is taken back by itself, watched or not, when it crashes as a whole, comes to its
   end, cannot have its port, or crashes more than five times and more than twice as often as the old one meanwhile.
 
+An upgrade goes on when whoever gave the order has gone. Before it begins, `release` also looks whether there is memory for both releases, and
+whether the one that runs is well.
+
 ## Signed releases
 
 `release key` makes `.release/key`, for whoever makes releases, and `release.pub`, which goes with the program. From then on `release
@@ -63,6 +67,9 @@ An extra is a type with `impl release.Extra`, and says only what it has to say: 
 no network; it gets a `Plan` or a `Sight` and hands it on. All checks of all extras are heard, so their order does not matter. The ones that
 `release` has are in `apps/release/main.blood`: actors (`pkg/actors_release`) and signatures (`pkg/release_signed`). A release says which it
 uses, and a program without one of them refuses it.
+
+This package knows one system. Who carries out a change is a service, `release.Reach`, whose layer here is `release.Alone`; with actors it is
+`actors_release.Nodes`, and the same orders are for every node.
 
 ## Limits
 

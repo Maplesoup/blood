@@ -52,8 +52,8 @@ begin "a good release takes over"; $A upgrade releases/good.so --trial 1 > said 
 begin "there and back, twice"; for i in 1 2; do $A upgrade releases/good.so --trial 0 > said || bad upgrade; $A rollback > said || bad rollback; done; total 1 "$WHOLE"
 begin "one that crashes is taken back"; refuse $A upgrade releases/crash.so --trial 5; expect "taken back: it crashed"; total 1 "homes 5000"
 begin "one that crashes beside its actors is taken back"; refuse $A upgrade releases/whole.so --trial 3; expect "taken back: what runs beside"; total 1 "$WHOLE"
-begin "one whose up crashes is taken back"; refuse $A upgrade releases/up.so --trial 1; expect "taken back: its steps"; total 1 "$WHOLE"
-begin "one whose down crashes is taken back"; refuse $A upgrade releases/down.so --trial 1; expect "taken back: its steps"; total 1 "$WHOLE"
+begin "one whose up crashes changes nothing"; refuse $A upgrade releases/up.so --trial 1; expect "nothing has been changed: its steps"; total 1 "$WHOLE"
+begin "one whose down crashes changes nothing"; refuse $A upgrade releases/down.so --trial 1; expect "nothing has been changed: its steps"; total 1 "$WHOLE"
 begin "a kind that is new, there and back"; rm -f bar; $A upgrade releases/bar.so --trial 1 > said || bad upgrade; for i in 1 2 3 4 5 6 7 8 9; do [ -f bar ] || sleep 1; done; [ "$(cat bar)" = 500 ] || bad "500 orders"
 $A rollback > said || bad rollback; total 1 "$WHOLE"
 echo "code from two libraries at once, and a crash in what was left out"; rm -f releases/bank-2.so
