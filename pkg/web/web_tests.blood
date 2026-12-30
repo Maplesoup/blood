@@ -92,7 +92,8 @@ pub service Stalls {
 
 /// Crashes number 88 whenever it does anything.
 priv layer actors.Room.Not88: actors.Room needs { std.sys.Clock } {
-    fn table(_n: u64) {}
+    fn table(_n: u64) -> u64 { 0u64 }
+    fn done(_first: u64, _n: u64) {}
     fn enter(_id: u64) {}
     fn leave() {}
     fn detach(_xs: [u8]) {}

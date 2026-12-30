@@ -1,0 +1,11 @@
+/// `agents`: agents that think with a language model, on top of `actors`.
+Package {
+    name: "agents"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Env]
+    deps: [
+        Dep { name: "actors", allow_ffi: true }
+        Dep { name: "diff" }
+        Dep { name: "web", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+    ]
+}

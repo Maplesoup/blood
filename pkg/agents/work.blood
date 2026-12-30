@@ -1,0 +1,192 @@
+/// Work that is spread over machines: a piece goes to any machine that offers what it needs, and what a machine had that went away goes
+/// to another, or is said to have been interrupted where doing it twice might do harm.
+///
+/// `Works` is one order with all its pieces, `Board` where machines find what is to be done. A machine asks the board for work many times
+/// a second and says what it is at: so whoever has gone quiet is found out, and no node has to know where which machine is.
+namespace agents
+
+/// What a machine does for a piece: a command for the shell, or a tool that works on files.
+@derive(bind.Pack, std.Eq, std.Show) pub enum What { Shell { command: str }, File { tool: str, input: str } }
+/// `items`: one piece for each, and `{item}` in the command stands for it. `repeat`: whether it does no harm to do a piece twice.
+/// `single`: the answer is what the one piece said, and not a report.
+@derive(bind.Pack, std.Eq, std.Show) pub struct Order { agent: u64, call: str, what: What, items: Vec<str>, folder: str, needs: Vec<str> = [], limit: u64 = 120_000, repeat: bool = false, single: bool = true }
+@derive(bind.Pack, std.Eq, std.Show) pub struct Piece { work: u64, item: u64, name: str, what: What, folder: str, needs: Vec<str>, limit: u64, repeat: bool }
+
+@derive(bind.Pack, std.Eq, std.Show) pub enum Way { Waits, Out, Done { ok: bool, text: str } }
+@derive(bind.Pack, std.Eq, std.Show) pub struct Item { name: str, way: Way = .Waits, tries: u64 = 0 }
+@derive(bind.Pack) pub struct Work { order: Option<Order> = .None, items: Vec<Item> = [], told: bool = false, telling: bool = false
+    /// What was done is being read, and what has been done meanwhile.
+    opening: bool = false, early: Vec<(u64, bool, str)> = [] }
+
+const TRIES: u64 = 3
+
+@derive(actors.Actor)
+pub service Works {
+    fn start(_me: actors.Id<Work>) -> Work { Work {} }
+
+    /// Sees to it that this is done, however often it is asked. `again`: it may have been begun before, by one who forgot.
+    fn begin(mut s: Work, o: Order, again: bool, mut ctx: actors.Context<Work>) -> bool {
+        if s.order is .None {
+            if again { if !s.opening { s.opening = true; ctx.run(Outside.job_kept(ctx.me.number), std.time.seconds(10), Works.then_opened(o)) }; return true }
+            s.order = .Some(o.clone())
+            s.items = [Item { name: i.clone() } for i in o.items]
+        }
+        post(s, mut ctx)
+        s.telling = false
+        tell_if_done(mut s, mut ctx)
+        true
+    }
+    /// What was done before is known again. If not, its agent soon asks once more.
+    fn opened(mut s: Work, reply: actors.Reply<Option<Vec<(u64, bool, str)>>>, o: Order, mut ctx: actors.Context<Work>) {
+        s.opening = false
+        let .Got(.Some(was)) = reply else { return }
+        if s.order is .Some(_) { return }
+        s.order = .Some(o.clone())
+        s.items = [Item { name: i.clone(), way: if o.repeat { .Waits } else { .Done { ok: false, text: "interrupted: it may have been carried out, or in part" } } } for i in o.items]
+        for v in [was.clone(), s.early.clone()] { for (item, ok, text) in v { if item < s.items.len() { s.items[item].way = .Done { ok, text: text.clone() } } } }
+        s.early = []
+        post(s, mut ctx)
+        tell_if_done(mut s, mut ctx)
+    }
+    /// Whether a machine that was given piece `item` may begin. Only this makes sure that what must not be done twice is not, whatever the board knows.
+    fn may(mut s: Work, item: u64) -> bool {
+        if item >= s.items.len() { return false }
+        let repeat = if s.order is .Some(o) { o.repeat } else { false }
+        if s.items[item].way == .Waits || (repeat && s.items[item].way == .Out) { s.items[item].way = .Out; return true }
+        false
+    }
+    /// Answers `true` once it is saved.
+    fn done(_s: Work, item: u64, ok: bool, text: str, mut ctx: actors.Context<Work>) -> actors.Later<bool> { ctx.run(Outside.job_keep(ctx.me.number, item, ok, text.clone()), std.time.seconds(10), Works.then_kept(item, ok, text.clone())) }
+    fn kept(mut s: Work, reply: actors.Reply<bool>, item: u64, ok: bool, text: str, mut ctx: actors.Context<Work>) -> bool {
+        if !(reply is .Got(true)) { return false }
+        if s.order is .None { s.early.push((item, ok, text.clone())); return true }
+        if item >= s.items.len() || s.items[item].way is .Done { .. } { return true }
+        s.items[item].way = .Done { ok, text: text.clone() }
+        tell_if_done(mut s, mut ctx)
+        true
+    }
+    /// Whoever had it is gone.
+    fn lost(mut s: Work, item: u64, mut ctx: actors.Context<Work>) {
+        if item >= s.items.len() || s.items[item].way is .Done { .. } { return }
+        let repeat = if s.order is .Some(o) { o.repeat } else { false }
+        // Nobody has begun.
+        if s.items[item].way == .Waits { post(s, mut ctx); return }
+        s.items[item].tries += 1
+        if !repeat { s.items[item].way = .Done { ok: false, text: "interrupted: the machine went away. It may have been carried out, or in part" } }
+        else if s.items[item].tries >= TRIES { s.items[item].way = .Done { ok: false, text: "$TRIES machines went away while they were at it" } }
+        else { s.items[item].way = .Waits; post(s, mut ctx) }
+        tell_if_done(mut s, mut ctx)
+    }
+    fn nobody(mut s: Work, item: u64, why: str, mut ctx: actors.Context<Work>) {
+        if item >= s.items.len() || s.items[item].way is .Done { .. } { return }
+        s.items[item].way = .Done { ok: false, text: why.clone() }
+        tell_if_done(mut s, mut ctx)
+    }
+    /// The agent says `true` once it has saved the answer.
+    fn heard(mut s: Work, reply: actors.Reply<bool>, mut ctx: actors.Context<Work>) {
+        if reply is .Got(true) { s.told = true; for i in 0..s.items.len() { s.items[i].way = .Done { ok: true, text: "" } }; return }
+        ctx.after(std.time.millis(250), Works.msg_tell())
+    }
+    fn tell(mut s: Work, mut ctx: actors.Context<Work>) { s.telling = false; tell_if_done(mut s, mut ctx) }
+}
+
+fn post(s: Work, mut ctx: actors.Context<Work>) {
+    let .Some(o) = s.order else { return }
+    let all: Vec<(Piece, bool)> = []
+    for i in 0..s.items.len() {
+        if s.items[i].way is .Done { .. } { continue }
+        all.push((Piece { work: ctx.me.number, item: i, name: s.items[i].name.clone(), what: o.what.clone(), folder: o.folder.clone(), needs: o.needs.clone(), limit: o.limit, repeat: o.repeat }, s.items[i].way == .Out))
+    }
+    if !all.is_empty() { ctx.send(Board.id(1), Board.msg_post(all)) }
+}
+fn tell_if_done(mut s: Work, mut ctx: actors.Context<Work>) {
+    let .Some(o) = s.order else { return }
+    if s.told || s.telling { return }
+    for i in s.items { if !(i.way is .Done { .. }) { return } }
+    let (text, failed) = report(o, s.items)
+    s.telling = true
+    ctx.ask(Agents.id(o.agent), Agents.msg_ended(o.call.clone(), text, failed), std.time.seconds(10), Works.then_heard())
+}
+/// What the model hears: of many pieces only what went wrong, and how.
+pub fn report(o: Order, items: Vec<Item>) -> (str, bool) {
+    if o.single && items.len() == 1 { if items[0].way is .Done { ok, text } { return (text.clone(), !ok) } }
+    let good: u64 = 0
+    let bad = ""
+    for i in items { if i.way is .Done { ok, text } { if ok { good += 1 } else if bad.len() < 20_000 { bad.push("\n\n### ${i.name}\n${tail(text, 2_000)}") } } }
+    let out = "$good of ${items.len()} succeeded."
+    if bad != "" { out.push(" These did not:$bad") }
+    (out, false)
+}
+fn tail(t: str, n: u64) -> str { if t.len() <= n { return t.clone() }; let at = t.len() - n; while at < t.len() && (t.byte(at) & 0xC0u8) == 0x80u8 { at += 1 }; "..${t[at..t.len()]}" }
+
+/// `had`: when a machine last asked, and what it offers.
+@derive(bind.Pack) pub struct Known { name: str, offers: Vec<str>, seen: u64 }
+@derive(bind.Pack) pub struct Gone { work: u64, item: u64, machine: str }
+@derive(bind.Pack) pub struct Wanted { piece: Piece, since: u64 = 0 }
+@derive(bind.Pack) pub struct Jobs { waits: Vec<Wanted> = [], out: Vec<Gone> = [], machines: Vec<Known> = [], born: u64 = 0, now: u64 = 0, unsure: Vec<Gone> = [] }
+
+/// Milliseconds: until a machine that says nothing counts as gone, that a board which has forgotten all listens before it gives anything
+/// out, and that a piece waits for a machine that could do it.
+const QUIET: u64 = 5_000
+const LISTEN: u64 = 1_500
+const PATIENCE: u64 = 30_000
+
+@derive(actors.Actor)
+pub service Board {
+    fn start(_me: actors.Id<Jobs>) -> Jobs { Jobs {} }
+
+    /// Pieces that are to be done. With `true` one was out already, as far as its order knows.
+    fn post(mut s: Jobs, all: Vec<(Piece, bool)>) {
+        for (p, out) in all {
+            if s.waits.any({ w => w.piece.work == p.work && w.piece.item == p.item }) || is_out(s, p.work, p.item) { continue }
+            if out && !p.repeat { if !s.unsure.any({ u => u.work == p.work && u.item == p.item }) { s.unsure.push(Gone { work: p.work, item: p.item, machine: "" }) }; continue }
+            s.waits.push(Wanted { piece: p.clone() })
+        }
+    }
+    /// A machine asks for up to `free` pieces, at `now` milliseconds, and says which it is still at.
+    fn take(mut s: Jobs, machine: str, offers: Vec<str>, free: u64, at: Vec<(u64, u64)>, now: u64, mut ctx: actors.Context<Jobs>) -> Vec<Piece> {
+        s.now = std.num.max(s.now, now)
+        if s.born == 0 { s.born = s.now }
+        s.machines.retain { m => m.name != machine }
+        s.machines.push(Known { name: machine.clone(), offers: offers.clone(), seen: s.now })
+        for (work, item) in at { if !is_out(s, work, item) { s.out.push(Gone { work, item, machine: machine.clone() }) }; s.waits.retain { w => !(w.piece.work == work && w.piece.item == item) }; s.unsure.retain { u => !(u.work == work && u.item == item) } }
+        // What it had and is no longer at is done, and its order knows, or it never got there.
+        let alive: Vec<str> = [m.name.clone() for m in s.machines if s.now - m.seen <= QUIET]
+        for g in s.out { if (g.machine == machine && !at.contains((g.work, g.item))) || !alive.contains(g.machine) { ctx.send(Works.id(g.work), Works.msg_lost(g.item)) } }
+        s.out.retain { g => (g.machine != machine || at.contains((g.work, g.item))) && alive.contains(g.machine) }
+        s.machines.retain { m => alive.contains(m.name) }
+        if s.now < s.born + LISTEN { return [] }
+        for u in s.unsure { ctx.send(Works.id(u.work), Works.msg_lost(u.item)) }
+        s.unsure = []
+        for i in 0..s.waits.len() { if s.waits[i].since == 0 { s.waits[i].since = s.now } }
+        let give: Vec<Piece> = []
+        while give.len() < free {
+            // Whoever has the fewest under way comes first, so that nobody takes all machines.
+            let (best, least): (Option<u64>, u64) = (.None, 0)
+            for i in 0..s.waits.len() {
+                let p = s.waits[i].piece
+                if !has_all(offers, p.needs) { continue }
+                let n: u64 = 0
+                for g in s.out { if g.work == p.work { n += 1 } }
+                if best is .None || n < least { best = .Some(i); least = n }
+            }
+            let .Some(i) = best else { break }
+            let w = s.waits.remove(i) catch { _ => break }
+            s.out.push(Gone { work: w.piece.work, item: w.piece.item, machine: machine.clone() })
+            give.push(w.piece.clone())
+        }
+        for w in s.waits {
+            if s.now - w.since < PATIENCE || s.machines.any({ m => has_all(m.offers, w.piece.needs) }) { continue }
+            ctx.send(Works.id(w.piece.work), Works.msg_nobody(w.piece.item, "no machine offers all of: ${listed(w.piece.needs)}"))
+        }
+        let all = s.machines.clone()
+        let (t, limit) = (s.now, PATIENCE)
+        s.waits.retain { w => t - w.since < limit || all.any { m => has_all(m.offers, w.piece.needs) } }
+        give
+    }
+    /// The machines that are there, and how many pieces wait and are out.
+    fn look(s: Jobs) -> (Vec<str>, u64, u64) { ([m.name.clone() for m in s.machines], s.waits.len(), s.out.len()) }
+}
+fn is_out(s: Jobs, work: u64, item: u64) -> bool { for g in s.out { if g.work == work && g.item == item { return true } }; false }
+fn has_all(offers: Vec<str>, needs: Vec<str>) -> bool { for n in needs { if !offers.contains(n) { return false } }; true }
+fn listed(v: Vec<str>) -> str { let out = ""; for x in v { if out != "" { out.push(", ") }; out.push(x) }; out }

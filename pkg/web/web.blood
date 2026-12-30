@@ -31,7 +31,15 @@ pub fn Page.text(p: Page) -> str { std.text.from_utf8_lossy(p.body.view_of()) }
 @derive(actors.Jobs)
 pub shareable service Web { fn fetch(req: Request) -> Fetched }
 
+/// An address that begins with `name` goes to `to` instead, with these headers as well. So a key can be in what the program is started with, and in no actor.
+@derive(std.Eq) pub struct Alias { pub name: str, pub to: str, pub headers: Vec<Header> = [] }
+priv fn aliased(all: Vec<Alias>, move req: Request) -> Request {
+    for a in all { if req.url.starts_with(a.name) { req.url = "${a.to}${req.url[a.name.len()..req.url.len()]}"; for h in a.headers { req.headers.push(h.clone()) }; return req } }
+    req
+}
+
 pub struct Options {
+    pub aliases: Vec<Alias> = []
     /// Also `http://`, where everybody on the way can read along.
     pub plain: bool = false
     /// Also addresses of this computer and the network it is in. Leave it off where users say what is fetched.
@@ -156,7 +164,7 @@ priv fn fetches<M: actors.Protocol + std.Portable + std.Storable + std.Clone + b
                     for _ in 0u64..LOOKUPS {
                         ts.push(fork {
                             while actors.next_apart(p) is .Some(a) {
-                                let _ = ready.try_send(look_up(config, roots, a))
+                                let _ = ready.try_send(look_up(config, options.aliases, roots, a))
                                 std.sys.Waker.wake(bell)
                             }
                             let _ = left.fetch_sub(1u64, std.sync.Ordering.SeqCst)
@@ -172,9 +180,10 @@ priv fn fetches<M: actors.Protocol + std.Portable + std.Storable + std.Clone + b
 }
 
 /// Everything about a job that may take its time without the network having anything to say: the name, the certificates.
-priv fn look_up(config: http.ClientReactorConfig, roots: std.sync.Mutex<Option<std.sync.Shared<tls.TrustStore>>>, a: actors.Apart) -> Ready needs { http.HostLookup, std.sys.TlsRoots, std.sys.Clock } {
+priv fn look_up(config: http.ClientReactorConfig, aliases: Vec<Alias>, roots: std.sync.Mutex<Option<std.sync.Shared<tls.TrustStore>>>, a: actors.Apart) -> Ready needs { http.HostLookup, std.sys.TlsRoots, std.sys.Clock } {
     let end = std.sys.Clock.now() + a.left
-    let req = opened(a.job) ?? return Ready { ticket: a.ticket, end, req: Request { url: "" }, why: "not a web request" }
+    let asked = opened(a.job) ?? return Ready { ticket: a.ticket, end, req: Request { url: "" }, why: "not a web request" }
+    let req = aliased(aliases, move asked)
     let no = Ready { ticket: a.ticket, end, req, addrs: [], why: "" }
     let u = try { http.parse_url(no.req.url)? } catch { _ => return Ready { why: "not an address of a page: ${no.req.url}", ..no } }
     if u.scheme is .Https { try { load(roots)? } catch { _ => return Ready { why: "no certificates to check others by", ..no } } }

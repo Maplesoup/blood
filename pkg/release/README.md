@@ -58,7 +58,8 @@ the same file in the next release, only what has changed is built, and a program
 `releases/shop-2.txt` lists the files of release 2: to run it elsewhere, copy those, and `shop-2.so.sig` if there is one. Such a service is `shareable`, has its bodies where it is declared, and its functions neither need nor fail. A service without
 the mark is simply in every release.
 
-A change to Blood itself, `std` or this package makes every part count as changed.
+A change to Blood itself, `std` or this package makes every part count as changed, and so does one to a library that knows nothing of what the parts are,
+such as a web client when they are actors.
 
 ## What is checked
 

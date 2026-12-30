@@ -1,0 +1,150 @@
+/// What an agent has done for it outside of actors: keeping what it has been through. Asking the model is a web request, see `model.blood`.
+namespace agents
+
+@derive(bind.Pack, std.Eq, std.Show) pub struct Saved { log: Vec<Vec<Event>> = [], inputs: Vec<Input> = [] }
+/// `Other`: there is another entry with that number, from an earlier life of the same agent.
+@derive(bind.Pack, std.Eq, std.Show, Copy) pub enum Wrote { Ok, Other, No }
+@derive(actors.Jobs)
+pub shareable service Outside {
+    fn put(agent: u64, i: Input) -> bool
+    fn append(agent: u64, seq: u64, events: Vec<Event>) -> Wrote
+    fn read(agent: u64) -> Option<Saved>
+    /// These have been dealt with. Once all have, nobody needs to wake it any more.
+    fn settle(agent: u64, keys: Vec<str>) -> bool
+    /// How piece `item` of `work` ended, and all that is known of `work`: so that nothing that is done is done again.
+    fn keep(work: u64, item: u64, ok: bool, text: str) -> bool
+    fn kept(work: u64) -> Option<Vec<(u64, bool, str)>>
+    /// A number for this program on this machine, another one each time it is started. What was asked for under another will never be answered.
+    fn here() -> u64
+}
+
+/// Where talks are kept. Each entry is made once and never changed.
+pub shareable service Store {
+    fn put(agent: u64, i: Input) -> bool
+    fn append(agent: u64, seq: u64, events: Vec<Event>) -> Wrote
+    fn read(agent: u64) -> Option<Saved>
+    fn settle(agent: u64, keys: Vec<str>) -> bool
+    /// How piece `item` of `work` ended, and all that is known of `work`: so that nothing that is done is done again.
+    fn keep(work: u64, item: u64, ok: bool, text: str) -> bool
+    fn kept(work: u64) -> Option<Vec<(u64, bool, str)>>
+    /// The agents that still have something to do, and the names, see [[key_name]], of what they have been told and not dealt with.
+    fn busy() -> Vec<(u64, Vec<str>)>
+}
+pub layer Outside.Live(place: u64): Outside needs { Store } {
+    fn put(agent: u64, i: Input) -> bool { Store.put(agent, i) }
+    fn append(agent: u64, seq: u64, events: Vec<Event>) -> Wrote { Store.append(agent, seq, events) }
+    fn read(agent: u64) -> Option<Saved> { Store.read(agent) }
+    fn settle(agent: u64, keys: Vec<str>) -> bool { Store.settle(agent, keys) }
+    fn keep(work: u64, item: u64, ok: bool, text: str) -> bool { Store.keep(work, item, ok, text) }
+    fn kept(work: u64) -> Option<Vec<(u64, bool, str)>> { Store.kept(work) }
+    fn here() -> u64 { place }
+}
+
+/// Files below `root`: `7/log/00000003` is entry 3 of agent 7, `7/in/..` what has been said to it, and `busy/7-..` that this has not
+/// been dealt with. An entry is written aside and then put in its place in one step, which fails if there is one: so none is ever
+/// half there, and of two who write the same entry one hears of it. All nodes have to see the same folder.
+pub layer Store.Files(root: str): Store needs { std.sys.Fs, std.sys.Random } {
+    fn put(agent: u64, i: Input) -> bool {
+        let name = key_name(i.key)
+        // The mark comes first: without the other it does no harm.
+        try { std.sys.Fs.make_dir_all("$root/busy")?; std.sys.Fs.make_dir_all("$root/$agent/in")? } catch { _ => return false }
+        if std.sys.Fs.exists("$root/$agent/in/$name") ?? false { return true }
+        try { std.sys.Fs.write("$root/busy/$agent-$name", [])? } catch { _ => return false }
+        let bytes: Vec<u8> = []
+        let order = (std.sys.Fs.list("$root/$agent/in") ?? { return false }).len()
+        bind.Pack.pack((order, i.clone()), mut bytes.items)
+        place("$root/$agent/in/$name", bytes) != .No
+    }
+    fn append(agent: u64, seq: u64, events: Vec<Event>) -> Wrote {
+        try { std.sys.Fs.make_dir_all("$root/$agent/log")? } catch { _ => return .No }
+        let bytes: Vec<u8> = []
+        bind.Pack.pack(events, mut bytes.items)
+        place("$root/$agent/log/${padded(seq)}", bytes)
+    }
+    fn read(agent: u64) -> Option<Saved> {
+        let s = Saved {}
+        for e in std.sys.Fs.list("$root/$agent/log") ?? [] {
+            if e.name.starts_with(".") { continue }
+            let b = std.sys.Fs.read("$root/$agent/log/${e.name}/x") ?? { return .None }
+            // One that is missing would make nonsense of the rest.
+            if e.name != padded(s.log.len()) { return .None }
+            s.log.push(try { let r = bind.reader(b.view_of())?; bind.Pack.unpack(b.view_of(), mut r)? } catch { _ => return .None })
+        }
+        let all: Vec<(u64, Input)> = []
+        for e in std.sys.Fs.list("$root/$agent/in") ?? [] {
+            if e.name.starts_with(".") { continue }
+            let b = std.sys.Fs.read("$root/$agent/in/${e.name}/x") ?? { return .None }
+            all.push(try { let r = bind.reader(b.view_of())?; bind.Pack.unpack(b.view_of(), mut r)? } catch { _ => return .None })
+        }
+        all.sort_by { a, b => a.0.cmp(b.0) }
+        for (_, i) in all { s.inputs.push(i.clone()) }
+        .Some(s)
+    }
+    fn settle(agent: u64, keys: Vec<str>) -> bool { for k in keys { let _ = try std.sys.Fs.remove("$root/busy/$agent-${key_name(k)}") }; true }
+    fn keep(work: u64, item: u64, ok: bool, text: str) -> bool {
+        try { std.sys.Fs.make_dir_all("$root/work/$work")? } catch { _ => return false }
+        let bytes: Vec<u8> = []
+        bind.Pack.pack((item, ok, text.clone()), mut bytes.items)
+        // Whichever was first counts.
+        place("$root/work/$work/$item", bytes) != .No
+    }
+    fn kept(work: u64) -> Option<Vec<(u64, bool, str)>> {
+        let out: Vec<(u64, bool, str)> = []
+        for e in std.sys.Fs.list("$root/work/$work") ?? [] {
+            if e.name.starts_with(".") { continue }
+            let b = std.sys.Fs.read("$root/work/$work/${e.name}/x") ?? { return .None }
+            out.push(try { let r = bind.reader(b.view_of())?; bind.Pack.unpack(b.view_of(), mut r)? } catch { _ => return .None })
+        }
+        .Some(out)
+    }
+    fn busy() -> Vec<(u64, Vec<str>)> {
+        let all: Map<u64, Vec<str>> = Map.new()
+        for e in std.sys.Fs.list("$root/busy") ?? [] { if e.name.starts_with(".") { continue }; let i = e.name.find("-") ?? { continue }; let n = std.num.parse_u64(e.name[0..i].clone()) ?? { continue }; let v = all.lookup(n) ?? []; v.push(e.name[i + 1..e.name.len()].clone()); all.insert(n, v) }
+        [(n, v.clone()) for (n, v) in all.entries()]
+    }
+}
+fn padded(n: u64) -> str { let s = "$n"; while s.len() < 8 { s = "0$s" }; s }
+fn key_name(k: str) -> str { std.enc.hex_str(std.hash.blake3(std.bytes.of_str(k)))[0u64..24u64].clone() }
+
+/// Puts an entry there if there is none, whole or not at all. An entry is a folder with a file in it, as one folder can not take the place of another
+/// that has something in it: so there is no moment at which two can both think that theirs is the one.
+fn place(path: str, bytes: Vec<u8>) -> Wrote needs { std.sys.Fs, std.sys.Random } {
+    let mark = ""
+    for b in std.sys.Random.bytes(8) ?? { return .No } { mark.push("${b.to_u64() + 100}") }
+    let i = path.rfind("/") ?? { return .No }
+    let aside = "${path[0..i]}/.$mark"
+    try { std.sys.Fs.make_dir_all(aside)?; std.sys.Fs.write("$aside/x", bytes)? } catch { _ => return .No }
+    if try { std.sys.Fs.rename(aside, path)?; true } catch { _ => false } { return .Ok }
+    let _ = try std.sys.Fs.remove("$aside/x")
+    let _ = try std.sys.Fs.remove(aside)
+    let there = std.sys.Fs.read("$path/x") ?? { return .No }
+    if there.view_of().to_vec() == bytes { .Ok } else { .Other }
+}
+
+/// In memory, for tests.
+pub struct Shelf { work: Map<u64, Vec<(u64, bool, str)>>, log: Map<u64, Vec<Vec<Event>>>, inputs: Map<u64, Vec<Input>>, busy: Vec<(u64, str)> }
+pub fn shelf() -> std.sync.Shared<std.sync.Mutex<Shelf>> { std.sync.Shared.new(std.sync.Mutex.new(Shelf { work: Map.new(), log: Map.new(), inputs: Map.new(), busy: [] })) }
+pub layer Store.Memory(move all: std.sync.Shared<std.sync.Mutex<Shelf>>): Store {
+    fn put(agent: u64, i: Input) -> bool {
+        std.sync.Shared.with(all) { a => a.with { mut x =>
+            let v = x.inputs.lookup(agent) ?? []
+            for o in v { if o.key == i.key { return true } }
+            v.push(i.clone()); x.inputs.insert(agent, v); x.busy.push((agent, i.key.clone()))
+            true
+        } }
+    }
+    fn append(agent: u64, seq: u64, events: Vec<Event>) -> Wrote {
+        std.sync.Shared.with(all) { a => a.with { mut x =>
+            let v = x.log.lookup(agent) ?? []
+            if seq < v.len() { return if v[seq] == events { .Ok } else { .Other } }
+            if seq > v.len() { return .No }
+            v.push(events.clone()); x.log.insert(agent, v)
+            .Ok
+        } }
+    }
+    fn read(agent: u64) -> Option<Saved> { std.sync.Shared.with(all) { a => a.with { mut x => .Some(Saved { log: x.log.lookup(agent) ?? [], inputs: x.inputs.lookup(agent) ?? [] }) } } }
+    fn settle(agent: u64, keys: Vec<str>) -> bool { std.sync.Shared.with(all) { a => a.with { mut x => x.busy.retain { b => !(b.0 == agent && keys.contains(b.1)) } } }; true }
+    fn keep(work: u64, item: u64, ok: bool, text: str) -> bool { std.sync.Shared.with(all) { a => a.with { mut x => let v = x.work.lookup(work) ?? []; if !v.any({ k => k.0 == item }) { v.push((item, ok, text.clone())); x.work.insert(work, v) }; true } } }
+    fn kept(work: u64) -> Option<Vec<(u64, bool, str)>> { std.sync.Shared.with(all) { a => a.with { mut x => .Some(x.work.lookup(work) ?? []) } } }
+    fn busy() -> Vec<(u64, Vec<str>)> { std.sync.Shared.with(all) { a => a.with { mut x => let m: Map<u64, Vec<str>> = Map.new(); for b in x.busy { let v = m.lookup(b.0) ?? []; v.push(key_name(b.1)); m.insert(b.0, v) }; [(n, v.clone()) for (n, v) in m.entries()] } } }
+}

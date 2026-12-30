@@ -1,0 +1,54 @@
+namespace agentsapp
+
+@derive(actors.Kinds) pub enum All { Agents(agents.Agents.Msg), Works(agents.Works.Msg), Board(agents.Board.Msg) }
+
+/// `agents.json`, in the folder that a node or `main` is started in. `talks` is a folder that all share. `key`: a file with nothing but the key.
+@derive(std.Json) pub struct Setup { name: str, talks: str, folders: Vec<str>, also: Option<Vec<str>>, key: Option<str>, url: Option<str>, model: Option<str>, system: Option<str> }
+fn setup() -> Result<Setup, str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("agents.json") ?? { return .Err("there is no `agents.json` here") }
+    try { .Ok(std.json.decode<Setup>(text)?) } catch { e => .Err("agents.json: ${e.format()}") }
+}
+
+pub fn run(seat: release.Seat) needs { actors.Host } {
+    actors.system<All>(seat, 100_000u64, actors.Limits {}) { p, _first =>
+        match setup() {
+            .Err(why) => { std.sys.Stdio.eprintln(why); std.sys.Clock.sleep(std.time.seconds(5)) }
+            .Ok(s) => {
+                let key = if s.key is .Some(f) { std.sys.Fs.read_text(f) ?? "" } else { "" }
+                let models = agents.web_for_anthropic(key.trim())
+                // A model somewhere near, or one that is pretended.
+                if s.url is .Some(u) { models = web.Options { aliases: [agents.anthropic_at(u, key.trim())], plain: true, private: true } }
+                agents.beside(p, agents.Machine { name: s.name.clone(), folders: s.folders.clone(), also: s.also ?? [] }, s.talks, models)
+            }
+        }
+    }
+}
+
+const USAGE: str = "agents say NUMBER TEXT     tells an agent something, which starts it if there is none\nagents show NUMBER         what it has been through\nagents wait NUMBER         until it has done all that it was told\n"
+
+/// Talks to agents by way of the folder that they share: any machine that sees it will do.
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args: Vec<str> = [b.to_str() ?? "" for b in std.os.args_bytes()]
+    let s = match setup() { .Ok(s) => s, .Err(why) => { std.sys.Stdio.eprintln(why); return 1 } }
+    let n = if args.len() > 1 { std.num.parse_u64(args[1].clone()) ?? 0 } else { 0u64 }
+    if n == 0 { out(USAGE); return 1 }
+    provide { agents.Store.Files(s.talks) } {
+        match args[0] {
+            "say" => {
+                if args.len() < 3 { out(USAGE); return 1 }
+                let key = "said at ${std.sys.Clock.wall().ns}"
+                let settings = agents.Settings { folder: s.folders[0].clone() }
+                if s.model is .Some(m) { settings.model = m.clone() }
+                if s.system is .Some(x) { settings.system = x.clone() }
+                if agents.Store.put(n, agents.Input { key, text: args[2].clone(), steer: true, settings: .Some(settings) }) { 0 } else { std.sys.Stdio.eprintln("it could not be saved"); 1 }
+            }
+            "show" => { out(agents.shown(n)); 0 }
+            "wait" => {
+                while agents.Store.busy().any({ b => b.0 == n }) { std.sys.Clock.sleep(std.time.millis(200)) }
+                0
+            }
+            _ => { out(USAGE); 1 }
+        }
+    }
+}
+fn out(t: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(t) }

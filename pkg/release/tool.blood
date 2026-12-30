@@ -251,13 +251,13 @@ priv fn look<X: Extra>(dir: str, mut p: Plan) -> Known2 needs { std.sys.Fs, std.
     if some.len() == 0u64 { p.no.push("`${p.pack}` or something it depends on is not in `workspace.blood`: call `release` from the folder that has it"); return out }
     // What is wrong with the program is said before anything is built.
     if !is_sound(dir) { p.no.push(blood_errors(dir)); return out }
-    let web = match move web_of(some, Extra.packages<X>(), "${p.pack}.run") { .Some(w) => w, .None => { p.no.push(blood_errors(dir)); return out } }
+    let web = match move web_of(some, wholes(some, Extra.packages<X>()), "${p.pack}.run") { .Some(w) => w, .None => { p.no.push(blood_errors(dir)); return out } }
     p.names = web.names.clone()
     p.layers = []; p.under = []; p.packages = []; p.symbols = []; p.made = []; p.made_needs = []
     Extra.set_up<X>(mut p)
     out.all = members_for(dir, p.packages)
     if out.all.len() == 0u64 { p.no.push("a package that this kind of program needs is not in `workspace.blood`: ${words_of(p.packages)}"); return out }
-    out.system = system_hash(out.all, p.packages)
+    out.system = system_hash(out.all, wholes(out.all, p.packages))
     for n in web.names {
         let (head, last) = split_last(n)
         let own = if last == "Here" && web.names.contains("$head.part") { head } else { "" }
@@ -326,7 +326,7 @@ priv fn root_of(mut p: Plan, k: Known2, kept: Vec<Where>) -> (str, str) {
     (root, root_package(p))
 }
 priv fn root_package(p: Plan) -> str {
-    let deps = "Dep { name: \"release\" }, Dep { name: \"${p.pack}\", allow_ffi: true }"
+    let deps = "Dep { name: \"release\" }, Dep { name: \"${p.pack}\", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }"
     for d in p.packages { deps.push(", Dep { name: \"$d\", allow_ffi: true }") }
     let symbols = "\"blood_library\""
     for s in p.symbols { symbols.push(", \"$s\"") }

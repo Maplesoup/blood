@@ -1,0 +1,44 @@
+#!/bin/sh
+# Agents on three nodes, which here are three folders on one machine, with a pretended model. A node is killed in the middle of the work, each time another
+# and at another moment. The agent has to finish all the same: what may be repeated is all done, and what must not be is done once at most. It leaves
+# its folder in /tmp, to look into. With a folder as its argument it uses what has been built there.   sh apps/agents/check.sh [FOLDER]
+set -eu; OLD=${1:-}; cd "$(dirname "$0")/../.."; R=$PWD; D=$(mktemp -d /tmp/agents.XXXXXX); echo "in $D"; P1=""; P2=""; P3=""; PM=""
+trap 'kill -9 $P1 $P2 $P3 $PM 2>/dev/null || true' EXIT
+if [ -n "$OLD" ]; then cp -r "$OLD/release" "$OLD/agents" "$OLD/releases" "$OLD/release.pub" "$OLD/.release" "$D/"; cd "$D"; else
+  blood build releasectl.main --release --export-rt -o "$D/release" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
+  blood build agentsapp.main --release -o "$D/agents" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
+  cd "$D"; mkdir -p src/pkg; cp -r "$R/std" src/; for p in agents actors release web http tls html diff schedule verify; do cp -r "$R/pkg/$p" src/pkg/; done; mkdir src/apps; cp -r "$R/apps/agents" src/apps/
+  cd src; echo 'Workspace { members: ["std", "pkg/*", "pkg/tls/io", "apps/*"] }' > workspace.blood
+  "$D/release" key > ../said; "$D/release" group > ../said; "$D/release" build apps/agents > ../said 2>&1 || { cat ../said; exit 1; }
+  cp -r releases release.pub .release ../; cd ..; fi
+A="$D/release"
+bad() { echo "FAILED: $1"; for i in 1 2 3; do echo "node $i:"; tail -5 "$D/n$i/run.log"; done; (cd "$D/n1"; "$D/agents" show 7) || true; exit 1; }
+for i in 1 2 3; do mkdir -p n$i/.release; cp release.pub n$i/; cp .release/group n$i/.release/; done
+node() { i=$1; shift; cd "$D/n$i"; "$A" run "$@" --at 127.0.0.1 > run.log 2>&1 & P=$!; cd "$D"; sleep 1.5; }
+begin() { echo "$1"; W="$D/w$2"; mkdir -p "$W/app" "$W/talks"; kill -9 $P1 $P2 $P3 $PM 2>/dev/null || true; sleep 0.3
+  python3 -I "$R/apps/agents/pretend.py" 8290 "$W/model.log" 2> "$W/model.err" & PM=$!
+  for i in 1 2 3; do rm -f n$i/.release/nodes n$i/.release/last; printf a-key > n$i/key
+    echo "{\"name\":\"m$i\",\"talks\":\"$W/talks\",\"folders\":[\"$W/app\"],\"key\":\"key\",\"url\":\"http://127.0.0.1:8290\"}" > n$i/agents.json; done
+  L="$D/releases/agentsapp-1.so"
+  node 1 "$L" --port 8100; P1=$P; node 2 --port 8200 --join 127.0.0.1:8100; P2=$P; node 3 --port 8300 --join 127.0.0.1:8200; P3=$P; sleep 3
+  (cd n1; "$D/agents" say 7 "make a release") || bad say; }
+lines() { cat "$W/app/$1" 2>/dev/null | wc -l; }
+until_lines() { t=0; while [ "$(lines "$1")" -lt "$2" ]; do sleep 0.1; t=$((t+1)); [ $t -lt 600 ] || bad "$1 should have $2 lines"; done; }
+finished() { t=0; while ! (cd n1; "$D/agents" show 7) | grep -q "^(at rest)" || ! (cd n1; "$D/agents" show 7) | grep -q "all is done"; do sleep 0.5; t=$((t+1)); [ $t -lt 240 ] || bad "it should have finished"; done
+  s=$((t / 2)); (cd n1; timeout 60 "$D/agents" wait 7) || bad "it should be at rest"; (cd n1; "$D/agents" show 7) > "$W/shown"
+  [ "$(sort -u "$W/app/ran.txt" | wc -l)" = 36 ] || bad "all tests ran"; [ "$(lines ran.txt)" -le $((36 + $1)) ] || bad "$(lines ran.txt) runs of 36 tests"
+  [ -z "$(sort "$W/app/published.txt" | uniq -d)" ] || bad "nothing is published twice"
+  grep -q "of 36 succeeded" "$W/shown" || bad "a report"; grep -q "### t7" "$W/shown" || bad "t7 has failed"
+  k=$(python3 -I -c 'import json,sys; print(max(l.count("interrupted: ") for l in open(sys.argv[1])))' "$W/model.log")
+  [ $((24 - $(lines published.txt))) -le "$k" ] || bad "what is missing is said to have been interrupted"
+  [ "$(cat "$W/app/notes/a.txt")" = "one
+2" ] || bad "notes"; h=$(lines helped.txt); [ "$h" -le 2 ] || bad "$h helpers"
+  echo "   ok: $s seconds more, $(lines ran.txt) runs of 36 tests, $(lines published.txt) of 24 published, $k interrupted, $(wc -l < "$W/model.log") requests"; }
+begin "nobody dies" 0; finished 0; [ "$(lines published.txt)" = 24 ] || bad "all are published"; [ "$(lines helped.txt)" = 2 ] || bad "two helpers"
+begin "node 1 dies while tests run" 1; until_lines ran.txt 6; kill -9 $P1; finished 4
+begin "node 2 dies while tests run" 2; until_lines ran.txt 14; kill -9 $P2; finished 4
+begin "node 3 dies while things are published" 3; until_lines published.txt 13; kill -9 $P3; finished 4
+begin "two nodes die, one after the other" 4; until_lines ran.txt 6; kill -9 $P1; until_lines published.txt 9; kill -9 $P3; finished 4
+begin "all stop, and are started again" 5; until_lines ran.txt 6; kill -9 $P1 $P2 $P3; sleep 2; for i in 1 2 3; do rm -f n$i/.release/nodes n$i/.release/last; done
+node 1 "$L" --port 8100; P1=$P; node 2 --port 8200 --join 127.0.0.1:8100; P2=$P; node 3 --port 8300 --join 127.0.0.1:8200; P3=$P; finished 36
+echo "agents, on nodes: ok"

@@ -156,6 +156,8 @@ pub fn job<R>(move j: Job<R>) -> Question<R> { let Job { raw } = move j; Questio
 
 /// A job that answers `R`, made by `job_x`.
 pub struct Job<R> { priv raw: RawJob }
+/// Whether `job` is one of the service that `like` is of: for a program that does the jobs of several.
+pub fn RawJob.is_like<R>(job: RawJob, move like: Job<R>) -> bool { let Job { raw } = move like; job.service == raw.service }
 pub struct RawJob { service: u64, data: Parcel }
 
 /// Sends `m` to `to`, once the function that says so has finished.

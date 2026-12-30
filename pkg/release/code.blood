@@ -86,6 +86,17 @@ priv fn files_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
 }
 pub fn bytes_of(path: str) -> Vec<u8> needs { std.sys.Fs } { (std.sys.Fs.read(path) ?? { return [] }).view_of().to_vec() }
 
+/// `with`, and the packages that have nothing to do with any of these: no part of the program can be in one, and to ask what each of the thousands of
+/// functions of a web client is used by takes many minutes. If one of them changes, all parts count as changed.
+pub fn wholes(all: Vec<Member>, with: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out = with.clone()
+    if with.is_empty() { return out }
+    for m in all {
+        let (deps, _) = cut(read_or("${m.dir}/package.blood", ""), "test_deps:")
+        if m.name != "std" && !out.contains(m.name) && !deps.contains("name: \"release\"") && !with.any({ w => deps.contains("name: \"$w\"") }) { out.push(m.name.clone()) }
+    }
+    out
+}
 priv fn is_system(name: str, with: Vec<str>) -> bool { name == "std" || name == "release" || with.contains(name) }
 /// What every part depends on: if it changes, all count as changed. `with`: packages that belong to it.
 pub fn system_hash(all: Vec<Member>, with: Vec<str>) -> str needs { std.sys.Fs } {
