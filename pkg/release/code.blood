@@ -93,7 +93,7 @@ priv fn files_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
     out.sort()
     out
 }
-priv fn bytes_of(path: str) -> Vec<u8> needs { std.sys.Fs } { (std.sys.Fs.read(path) ?? { return [] }).view_of().to_vec() }
+pub fn bytes_of(path: str) -> Vec<u8> needs { std.sys.Fs } { (std.sys.Fs.read(path) ?? { return [] }).view_of().to_vec() }
 
 priv fn is_system(name: str, with: Vec<str>) -> bool { name == "std" || name == "release" || with.contains(name) }
 /// What every part depends on: if it changes, all count as changed. `with`: packages that belong to it.

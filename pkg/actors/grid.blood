@@ -135,6 +135,8 @@ pub fn refused(mut g: Grid, s: u64, move actors: Vec<(u64, Kept)>) {
     g.dirty = true
 }
 
+/// Has this node only look: it gets a copy of every actor, and holds none.
+pub fn grid_look(mut g: Grid) { g.away = true; cluster_looks(mut g.net); g.dirty = true }
 pub fn grid_new(move net: Cluster, quorum: u64, now: u64) -> Grid {
     let c = move net
     c.me.away = true
@@ -158,14 +160,17 @@ priv fn rank_of(node: u64, shard: u64) -> u64 { blend(node * 0x9E37_79B9_7F4A_7C
 pub fn homes(g: Grid, shard: u64) -> (u64, u64) {
     let best = (g.net.me.node, 0u64)
     let score = (rank_of(g.net.me.node, shard), 0u64)
+    let look = 0u64
     if g.net.me.away { best = (0u64, 0u64); score = (0u64, 0u64) }
     for m in g.net.members {
+        // One that only looks gets the copies while it is there.
+        if m.is.health == .Alive && m.is.looks { look = m.is.node }
         if m.is.health == .Dead || m.is.away { continue }
         let r = rank_of(m.is.node, shard)
         if r > score.0 { best = (m.is.node, best.0); score = (r, score.0) }
         else if r > score.1 { best = (best.0, m.is.node); score = (score.0, r) }
     }
-    best
+    if look != 0u64 && best.0 != 0u64 { (best.0, look) } else { best }
 }
 
 /// Whether this node sees enough of the cluster to act for it.

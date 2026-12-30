@@ -183,6 +183,8 @@ priv fn letter_read<M: bind.Pack>(body: [u8]) -> Option<M> needs { Past } {
     } catch { _ => .None }
 }
 
+/// Has this node only look at the actors of all others: see [[wire_stuck]] for what it finds.
+pub fn wire_look(w: Wire) { w.core.with { mut c => grid_look(mut c) } }
 /// Has this node give away all it holds, or take its share again.
 pub fn wire_away(w: Wire, away: bool) { w.core.with { mut c => grid_away(mut c, away) } }
 /// Whether this node still has work: groups it holds or has yet to pass on, and messages that wait for others.

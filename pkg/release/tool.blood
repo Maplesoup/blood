@@ -5,43 +5,49 @@
 ///     release build [PACKAGE]         build the next release of a program, from its `pub fn run(seat: release.Seat)`
 ///     release changes [PACKAGE]       which parts have new code since the last one
 ///     release run LIBRARY             run one, and stay
+///     release check LIBRARY           whether it could take over, without changing anything
 ///     release upgrade LIBRARY         put the next in its place: a trial beside the old one, then all of it
-///     release rollback                go back to the one before
+///     release rollback                go back to the one before; during an upgrade, call it off
 ///     release status                  what runs, and how the last change ended
 ///
 /// `run` leaves its port and a password in `.release/`, readable by you alone. The others look there, so call them from the
 /// same folder.
 namespace release
 
-priv const USAGE: str = "release build [PACKAGE]\nrelease changes [PACKAGE]\nrelease run LIBRARY [--port 7900]\nrelease upgrade LIBRARY [--trial SECONDS]\nrelease rollback\nrelease status"
+priv const USAGE: str = "release build [PACKAGE]\nrelease changes [PACKAGE]\nrelease key\nrelease run LIBRARY [--port 7900]\nrelease check LIBRARY\nrelease upgrade LIBRARY [--trial SECONDS]\nrelease rollback\nrelease status"
 priv const NEW: str = "releases/.new.so"
 
 priv fn say(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$s\n") }
 priv fn value_of(all: Vec<(str, str)>, name: str, or: str) -> str { for (n, v) in all { if n == name { return v.clone() } }; or.clone() }
 
 /// Does what `raw`, the words after the program's name, ask for.
-pub fn tool<X: Extra>(raw: Vec<str>) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
+pub fn tool<X: Extra>(raw: Vec<str>) -> u8 needs { std.sys.Host, std.tasks.Tasks, Reach } {
     let (plain, named): (Vec<str>, Vec<(str, str)>) = ([], [])
     let i = 0u64
     while i < raw.len() { if raw[i].starts_with("--") { named.push((raw[i][2u64..raw[i].len()].clone(), if i + 1u64 < raw.len() { raw[i + 1u64].clone() } else { "" })); i += 2u64 } else { plain.push(raw[i].clone()); i += 1u64 } }
     let verb = if plain.len() > 0u64 { plain[0].clone() } else { "" }
     let what = if plain.len() > 1u64 { plain[1].clone() } else { "" }
-    let why = if verb == "run" && what != "" { run<X>(what, named) }
-        else if verb == "upgrade" && what != "" { change("load ${full(what)}", num(value_of(named, "trial", "10")) * 1000u64) }
-        else if verb == "rollback" { back() }
+    let why = if verb == "run" { run<X>(what, named) }
+        else if verb == "upgrade" && what != "" { change("upgrade ${num(value_of(named, "trial", "10")) * 1000u64} ${full(what)}") }
+        else if verb == "rollback" { change("rollback") }
+        else if verb == "check" && what != "" { let r = change("check ${full(what)}"); if r == "" { say("it can go ahead") }; r }
         else if verb == "status" { tell(ask("status")) }
         else if verb == "changes" { changes<X>(if what == "" { "." } else { what }, named) }
         else if verb == "build" { build<X>(if what == "" { "." } else { what }, named) }
-        else { other<X>(verb) }
+        else { other<X>(verb, what) }
     if why == "" { return 0u8 }
     std.sys.Stdio.eprintln(why)
     1u8
 }
 /// A command that an extra has.
-priv fn other<X: Extra>(verb: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+priv fn other<X: Extra>(verb: str, what: str) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Stdio } {
     let random = std.sys.Random.bytes(32u64) ?? { return "no random numbers here" }
     let all = Extra.verb<X>(verb, random.view_of())
-    if all.len() == 0u64 { return USAGE }
+    if all.len() == 0u64 {
+        // One that whoever carries out changes knows, if a release runs.
+        let r = if verb == "" { "no: " } else { ask("$verb $what") }
+        return if r.contains("is not an order") || verb == "" { USAGE } else if r == "ok" { "" } else { without_no(r) }
+    }
     for (path, _, _) in all { if std.sys.Fs.exists(path) ?? true { return "`$path` is there already, and is not replaced" } }
     for (path, text, secret) in all {
         let (dir, _) = cut_last(path, "/")
@@ -56,26 +62,25 @@ priv fn full(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?
 
 // ---- Running ----
 
-priv fn answers(at: u64) -> bool needs { std.sys.Net } {
-    try { let c = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: (at >> 16u64).to_u32() }, (at & 65_535u64).to_u16()), .Some(std.os.Timespec { sec: 1i64, nsec: 0i64 }))?; std.sys.Net.close_quiet(move c); true } catch { _ => false }
-}
-
-priv fn run<X: Extra>(path: str, options: Vec<(str, str)>) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+priv fn run<X: Extra>(given: str, options: Vec<(str, str)>) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, Reach } {
     let port = num(value_of(options, "port", "7900"))
     if port == 0u64 || port > 65_000u64 { return USAGE }
-    let others = Extra.seek<X>(options)
-    let found: Option<(u64, u64)> = .None
-    for o in others { if found is .None && answers(o.1) { found = .Some(o) } }
-    if others.len() > 0u64 && found is .None { return "nobody answers there" }
+    if !ask("status").starts_with("no: `release run`") { return "`release run` is at work in this folder already" }
+    let _ = try std.sys.Fs.create_dir_mode(".release", 0o700u32)
+    let trust = if Extra.trust<X>() == "" { "" } else { read_or(Extra.trust<X>(), "") }
+    let start = match move Reach.join(options, port, given) { .Ok(s) => s, .Err(why) => return why }
+    if start.path == "" { return USAGE }
     let word = ""
     for b in std.sys.Random.bytes(16u64) ?? { return "no random numbers here" } { word.push("${b.to_u64() + 100u64}") }
-    let wrote = try { let _ = try std.sys.Fs.create_dir_mode(".release", 0o700u32); std.sys.Fs.write(".release/orders", std.bytes.of_str("$port $word"))?; true } catch { _ => false }
-    if !wrote { return "`.release/orders` cannot be written here" }
-    let trust = if Extra.trust<X>() == "" { "" } else { read_or(Extra.trust<X>(), "") }
-    std.sys.Stdio.eprintln("running `$path`")
-    stay<X>(full(path), port, word, options, found, trust)
+    let l = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})? } catch { _ => return "this machine lets no program listen" }
+    defer std.sys.Net.close_quiet(move l)
+    let here = std.sys.Net.local_port(l) ?? 0u16
+    if !put(".release/orders", "$here $word") { return "`.release/orders` cannot be written here" }
+    std.sys.Stdio.eprintln("running `${start.path}`")
+    stay<X>(full(start.path), l, word, port, options, start.words, trust)
 }
 
+priv const SILENT: str = "no: `release run` does not answer"
 priv fn ask(what: str) -> str needs { std.sys.Fs, std.sys.Net } {
     let text = std.sys.Fs.read_text(".release/orders") ?? { return "no: `release run` has not been started in this folder" }
     let (port, word) = cut(text, " ")
@@ -86,73 +91,53 @@ priv fn ask(what: str) -> str needs { std.sys.Fs, std.sys.Net } {
         let got = std.bytes.Bytes.new()
         while std.sys.Net.recv(c, mut got)? > 0u64 { () }
         got.to_str() ?? ""
-    } catch { _ => "no: `release run` does not answer" }
+    } catch { _ => SILENT.clone() }
 }
 
 /// A line of `status`, see core.blood.
-priv struct Line { role: str, number: u64, ready: bool, settled: bool, shown: u64, empty: bool, how: str }
-priv fn lines_of(text: str) -> Vec<Line> {
+pub struct Line { role: str, number: u64, ready: bool, settled: bool, shown: u64, holds: u64, empty: bool, how: str }
+pub fn lines_of(text: str) -> Vec<Line> {
     let out: Vec<Line> = []
     for l in text.lines() {
         let (role, rest) = cut(l, " ")
-        if role == "said" { continue }
-        let (a, r1) = cut(rest, " "); let (b, r2) = cut(r1, " "); let (c, r3) = cut(r2, " "); let (d, r4) = cut(r3, " "); let (e, how) = cut(r4, " ")
-        out.push(Line { role, number: num(a), ready: b == "1", settled: c == "1", shown: num(d), empty: e == "1", how })
+        if role != "now" && role != "trial" && role != "leaving" { continue }
+        let (a, r1) = cut(rest, " "); let (b, r2) = cut(r1, " "); let (c, r3) = cut(r2, " "); let (d, r4) = cut(r3, " "); let (h, r5) = cut(r4, " "); let (e, how) = cut(r5, " ")
+        out.push(Line { role, number: num(a), ready: b == "1", settled: c == "1", shown: num(d), holds: num(h), empty: e == "1", how })
     }
     out
 }
-priv fn said_in(text: str) -> str { for l in text.lines() { let (role, rest) = cut(l, " "); if role == "said" { return rest } }; "" }
-priv fn line_of(text: str, role: str) -> Option<Line> { let out: Option<Line> = .None; for l in move lines_of(text) { if l.role == role { out = .Some(move l) } }; out }
+pub fn said_in(text: str) -> str { for l in text.lines() { let (role, rest) = cut(l, " "); if role == "said" { return rest } }; "" }
+pub fn line_of(text: str, role: str) -> Option<Line> { let out: Option<Line> = .None; for l in move lines_of(text) { if l.role == role { out = .Some(move l) } }; out }
 priv fn without_no(r: str) -> str { if r.starts_with("no: ") { r[4u64..r.len()].clone() } else { r.clone() } }
 
 priv fn tell(text: str) -> str needs { std.sys.Stdio } {
     if text.starts_with("no") { return without_no(text) }
-    for l in lines_of(text) { say("release ${l.number} ${if l.role == "now" { "in charge" } else if l.role == "trial" { "on trial" } else { "leaving" }}: ${l.how}") }
-    say(said_in(text))
+    for l in text.lines() {
+        let (role, rest) = cut(l, " ")
+        if role == "at" { let (n, at) = cut(rest, " "); say("node $n at $at:"); continue }
+        if role == "said" { say(rest); continue }
+        for x in lines_of(l) { say("release ${x.number} ${if x.role == "now" { "in charge" } else if x.role == "trial" { "on trial" } else { "leaving" }}: ${x.how}") }
+    }
     ""
 }
 
-/// Has a release begin, looks on for `trial` milliseconds, and lets it have the rest. The other side takes it back by
-/// itself if it does badly, and leaves it on trial if nobody says to finish.
-priv fn change(first: str, trial: u64) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
-    let r = ask(first)
-    if r != "ok" { return without_no(r) }
-    let (waited, left, most, same) = (0u64, trial, 0u64, 0u64)
-    let shown = false
+/// Has a change made, and says what becomes of it. It is made whether or not anybody looks on.
+priv fn change(what: str) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let r = ask(what)
+    if !r.starts_with("ok") { return without_no(r) }
+    let seen = num(r[3u64..r.len()])
     while true {
-        let s = ask("status")
-        if s.starts_with("no") { return without_no(s) }
-        let .Some(t) = line_of(s, "trial") else { return said_in(s) }
-        if !t.ready { waited += 20u64; if waited > 30_000u64 { let _ = ask("rollback"); return "it did not begin within 30 seconds, and was taken back" } }
-        else {
-            if !shown { shown = true; say("release ${t.number} is on trial: ${t.how}") }
-            left -= std.num.min(left, 20u64)
-            // Until it has shown all it can, or nothing more comes of waiting.
-            if t.shown > most { most = t.shown; same = 0u64 } else { same += 20u64 }
-            if left == 0u64 && (first == "rollback" || t.settled || same >= 3_000u64) { break }
+        let s = ask("log $seen")
+        if s.starts_with("no: ") { return without_no(s) }
+        let lines = s.lines()
+        for i in 1u64..lines.len() {
+            if lines[i].starts_with("end ") { let e = s.find("\nend ") ?? 0u64; return s[e + 5u64..s.len()].trim().clone() }
+            say(lines[i])
+            seen += 1u64
         }
         std.sys.Clock.sleep(std.time.millis(20))
     }
-    let r = ask("finish")
-    if r != "ok" { return without_no(r) }
-    for _ in 0u64..1500u64 {
-        let s = ask("status")
-        let gone = true
-        for l in lines_of(s) { if l.role == "leaving" && !l.empty { gone = false } }
-        if line_of(s, "now") is .Some(n) { if n.ready && gone {
-            say("release ${n.number} has taken over")
-            if line_of(s, "leaving") is .Some(o) { say("release ${o.number} stays until it has finished: ${o.how}") }
-            return ""
-        } }
-        std.sys.Clock.sleep(std.time.millis(20))
-    }
-    "it is in charge, but does not have everything yet: see `release status`"
-}
-priv fn back() -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Stdio } {
-    let s = ask("status")
-    if s.starts_with("no") { return without_no(s) }
-    if line_of(s, "trial") is .Some(t) { let r = ask("rollback"); if r == "back" { say("the trial of release ${t.number} is over"); return "" }; return without_no(r) }
-    change("rollback", 0u64)
+    ""
 }
 
 // ---- Making a release ----

@@ -39,8 +39,9 @@ pub fn write(mut p: Plan, name: str, text: str) {
     if !p.touched.contains(name) { p.touched.push(name.clone()) }
 }
 
-/// Where a release is about to run: one of `SLOTS` places, from 1, and `over` the place of the one in charge, or 0.
-pub struct Place { slot: u64, over: u64 = 0, ms: u64, port: u64, options: Vec<(str, str)> = [], found: Option<(u64, u64)> = .None }
+/// Where a release is about to run: one of `SLOTS` places, from 1, and `over` the place of the one in charge, or 0. `words` are those of
+/// `Reach.join`. With `look` it is to change nothing and only see whether it could take over.
+pub struct Place { slot: u64, over: u64 = 0, ms: u64, port: u64, options: Vec<(str, str)> = [], words: Vec<u64> = [], look: bool = false }
 pub const SLOTS: u64 = 4u64
 
 pub trait Extra {
@@ -79,8 +80,8 @@ pub trait Extra {
 
     /// Why `next` cannot take over from `now`, both what they say they are made of, or "".
     fn fit(now: str, next: str) -> str { let _ = now; let _ = next; "" }
-    /// Others to look for on the network when a program starts, by number and address. The first that answers is `found` in [[Place]].
-    fn seek(options: Vec<(str, str)>) -> Vec<(u64, u64)> { let _ = options; [] }
+    /// Whether a release that says this of itself is to `look` before anything changes: its `shown` then grows to what there is, see `holds`.
+    fn looks(text: str) -> bool { let _ = text; false }
     /// Words for the seat of a release, up to 12.
     fn given(p: Place) -> Vec<u64> { let _ = p; [] }
     /// Whether it has begun, whether its trial has shown all it can, how much it has shown, and whether one that leaves holds
@@ -89,6 +90,8 @@ pub trait Extra {
     fn settled(new: Sight, old: Sight) -> bool { let _ = new; let _ = old; true }
     fn shown(s: Sight) -> u64 { let _ = s; 0u64 }
     fn empty(s: Sight) -> bool { let _ = s; true }
+    /// How much there is on this system for a release to look at.
+    fn holds(s: Sight) -> u64 { let _ = s; 0u64 }
     /// Why the one on trial has to go, or "". `before`: the old one when the trial began.
     fn judge(new: Sight, old: Sight, before: Sight) -> str { let _ = new; let _ = old; let _ = before; "" }
     /// How it is, for people.
@@ -127,11 +130,12 @@ impl<X: Extra, Y: Extra> Extra for With<X, Y> {
     fn admit(path: str, bytes: [u8], beside: str, trust: str) -> str { or_else(Extra.admit<X>(path, bytes, beside, trust), Extra.admit<Y>(path, bytes, beside, trust)) }
     fn verb(verb: str, random: [u8]) -> Vec<(str, str, bool)> { let a = Extra.verb<X>(verb, random); a.append_move(Extra.verb<Y>(verb, random)); a }
     fn fit(now: str, next: str) -> str { let a = if is_on(uses_in(now), Extra.name<X>()) && is_on(uses_in(next), Extra.name<X>()) { Extra.fit<X>(now, next) } else { "" }; or_else(a, Extra.fit<Y>(now, next)) }
-    fn seek(options: Vec<(str, str)>) -> Vec<(u64, u64)> { let a = Extra.seek<X>(options); a.append_move(Extra.seek<Y>(options)); a }
+    fn looks(text: str) -> bool { (is_on(uses_in(text), Extra.name<X>()) && Extra.looks<X>(text)) || Extra.looks<Y>(text) }
     fn given(p: Place) -> Vec<u64> { let a = Extra.given<X>(p); if a.len() > 0u64 { a } else { Extra.given<Y>(p) } }
     fn ready(s: Sight) -> bool { (!is_on(s.uses, Extra.name<X>()) || Extra.ready<X>(s)) && Extra.ready<Y>(s) }
     fn settled(new: Sight, old: Sight) -> bool { (!is_on(new.uses, Extra.name<X>()) || Extra.settled<X>(new, old)) && Extra.settled<Y>(new, old) }
     fn shown(s: Sight) -> u64 { (if is_on(s.uses, Extra.name<X>()) { Extra.shown<X>(s) } else { 0u64 }) + Extra.shown<Y>(s) }
+    fn holds(s: Sight) -> u64 { (if is_on(s.uses, Extra.name<X>()) { Extra.holds<X>(s) } else { 0u64 }) + Extra.holds<Y>(s) }
     fn empty(s: Sight) -> bool { (!is_on(s.uses, Extra.name<X>()) || Extra.empty<X>(s)) && Extra.empty<Y>(s) }
     fn judge(new: Sight, old: Sight, before: Sight) -> str { or_else(if is_on(new.uses, Extra.name<X>()) { Extra.judge<X>(new, old, before) } else { "" }, Extra.judge<Y>(new, old, before)) }
     fn tell(s: Sight) -> str { both(if is_on(s.uses, Extra.name<X>()) { Extra.tell<X>(s) } else { "" }, Extra.tell<Y>(s)) }

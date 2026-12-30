@@ -4,7 +4,6 @@
 ///
 ///     --for-good KIND        its actors cannot go back once they have changed: there is no rollback
 ///     --without KIND         it may go, or one message of it, KIND.message
-///     --machine 2 --join 1@IP:7900 --at IP     run on several machines, `at` the address of this one
 namespace actors_release
 
 pub struct Actors {}
@@ -25,10 +24,8 @@ fn for_good(p: release.Plan, r: Record) -> Vec<str> {
     if past.contains("fn release() -> u64 { ${p.number}u64 }") { for k in r.kinds { if past.contains("(${k.number}u64, false)") { out.push(short(k.name)) } } }
     out
 }
-fn word(p: Vec<(str, str)>, name: str, or: str) -> str { for (n, v) in p { if n == name { return v.clone() } }; or.clone() }
-fn ip_word(s: str) -> u64 { let n = 0u64; for p in s.split(".") { n = (n << 8u64) | (num(p) & 255u64) }; n }
-/// Each machine has as many nodes as there are places for releases.
-fn node_of(machine: u64, slot: u64) -> u64 { (machine - 1u64) * release.SLOTS + slot }
+/// Each node of the group has a node of actors for each place that it has for releases.
+fn node_of(number: u64, slot: u64) -> u64 { (number - 1u64) * release.SLOTS + slot }
 
 impl release.Extra for Actors {
     fn name() -> str { "actors" }
@@ -93,22 +90,14 @@ impl release.Extra for Actors {
         ""
     }
 
-    fn seek(options: Vec<(str, str)>) -> Vec<(u64, u64)> {
-        let out: Vec<(u64, u64)> = []
-        let (m, at) = cut(word(options, "join", ""), "@")
-        if at == "" { return out }
-        let (ip, port) = cut(at, ":")
-        // It has a node for each place and moves with each release: whichever answers is in use.
-        for k in 1u64..release.SLOTS + 1u64 { let node = node_of(num(m), k); out.push((node, (ip_word(ip) << 16u64) | (num(port) + node))) }
-        out
-    }
+    /// Any step is tried on every actor first.
+    fn looks(text: str) -> bool { read_record(text).steps.len() > 0u64 }
     fn given(p: release.Place) -> Vec<u64> {
-        let machine = std.num.max(num(word(p.options, "machine", "1")), 1u64)
-        let ip = ip_word(word(p.options, "at", "127.0.0.1"))
-        let first = (ip << 16u64) | p.port
-        let me = node_of(machine, p.slot)
-        let (seed, seed_at) = if p.over != 0u64 { (node_of(machine, p.over), first + node_of(machine, p.over)) } else if p.found is .Some(f) { f } else { (0u64, 0u64) }
-        [me, p.ms, first + me, seed, seed_at]
+        // From `Nodes.join`: its number and address, and a node that ran before it: number, address, port, and the place of its release.
+        let w: Vec<u64> = if p.words.len() == 6u64 { p.words.clone() } else { [1u64, 0x7F00_0001u64, 1u64, 0x7F00_0001u64, p.port, 0u64] }
+        let (ip, me) = (w[1], node_of(w[0], p.slot))
+        let (seed, seed_at) = if p.over != 0u64 { (node_of(w[0], p.over), (ip << 16u64) | (p.port + p.over)) } else if w[5] != 0u64 { (node_of(w[2], w[5]), (w[3] << 16u64) | (w[4] + w[5])) } else { (0u64, 0u64) }
+        [me, p.ms, (ip << 16u64) | (p.port + p.slot), seed, seed_at, if p.look { 1u64 } else { 0u64 }]
     }
 
     // See `N_` in `pkg/actors/system.blood`.
@@ -116,6 +105,7 @@ impl release.Extra for Actors {
     /// Its steps have been tried on every actor, here or on a copy.
     fn settled(new: release.Sight, old: release.Sight) -> bool { new.n[5] + new.n[10] >= old.n[5] + new.n[5] }
     fn shown(s: release.Sight) -> u64 { s.n[5] + s.n[10] }
+    fn holds(s: release.Sight) -> u64 { s.n[5] }
     fn empty(s: release.Sight) -> bool { s.n[4] == 0u64 }
     fn judge(new: release.Sight, old: release.Sight, before: release.Sight) -> str {
         if new.n[11] > 0u64 { "what runs beside its actors crashed" }

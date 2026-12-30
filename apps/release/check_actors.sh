@@ -15,8 +15,7 @@ expect() { grep -q "$1" said || bad "expected: $1"; }
 refuse() { if timeout 600 "$@" > said 2>&1; then bad "$* should not work"; fi; }
 
 # Release 1 is the bank before it had currencies and postcodes.
-sed -e 's/, post: str }/ }/' -e 's/currency: str, //' -e 's/payments: u64 = 0, //' -e 's/currency: "GBP", //' -e 's/, post: "LS1"//' -e 's/, post: "YO1"//' -e 's/; s.payments += 1//' \
-  -e '/fn rename/d' -e 's/ ${s.homes\[0\].post}; ${s.ref}; ${s.currency}/; ${s.ref}/' -e 's/Leeds unknown; account number $i; GBP/Leeds; account number $i/' -e 's/ME: u64 = 2u64/ME: u64 = 1u64/' "$R/apps/release/live/bank.txt" > bank/main.blood
+sed -f "$R/apps/release/live/first.sed" "$R/apps/release/live/bank.txt" > bank/main.blood
 $A build bank > said 2>&1 || bad "release 1"; cp -r bank/history h1
 
 # Without a migration, or with holes in it, there is no release 2.
