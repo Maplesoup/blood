@@ -5,7 +5,7 @@
 /// one more of them its state.
 ///
 /// What a handler sends leaves when it has finished, so a crash sends nothing by halves. A handler that
-/// traps loses its actor's state, whose memory goes back in one piece, and never its mailbox.
+/// traps loses its message, and its actor is again what it was before that: see `Book`.
 ///
 /// Every key belongs to a shard. `Door`s let a whole shard be closed, emptied and carried to another node
 /// while the rest goes on: `busy` counts what a shard has yet to finish, and at zero its actors rest.
@@ -138,8 +138,8 @@ pub layer Room.Chaos(move rng: std.sync.Atomic<u64>, victims: u64): Room needs {
     }
 }
 
-/// `retry` more tries for a message that crashes its actor; more than `max` crashes within `window`
-/// and the actor has fallen (see `tree.blood`); `batch` messages at most in one turn; `cap` waiting ones, `0` for any. A node's
+/// `retry` more tries for a message that crashes its actor; more than `max` crashes in a row within `window`
+/// and the actor is ailing, or if it has a parent it has fallen (see `tree.blood`); `batch` messages at most in one turn; `cap` waiting ones, `0` for any. A node's
 /// `workers` run actors, as many as there are cores for 0. A node's
 /// guests look out for `spin` for another message before they sleep, which costs that much of a core.
 @derive(Copy) pub struct Limits { room: u64 = 10_000u64, workers: u64 = 0u64, retry: u64 = 0u64, max: u64 = 5u64, window: std.time.Duration = std.time.seconds(1), batch: u64 = 64u64, jobs: u64 = 64u64, cap: u64 = 0u64, spin: std.time.Duration = std.time.nanos(0u64) }
@@ -148,7 +148,16 @@ pub layer Room.Chaos(move rng: std.sync.Atomic<u64>, victims: u64): Room needs {
 pub struct Seat<M> { key: u64, shard: u64, state: M }
 
 /// `begun` is the packed message that started the actor, for when it has to start again.
-priv struct Book<M> { begun: Vec<u8> = [], keep: Option<M> = .None, attempts: u64 = 0u64, crashes: u64 = 0u64, since: u64 = 0u64 }
+///
+/// The memory of an actor goes in one piece when it crashes, so what brings it back lies here: `base`, its state packed some
+/// messages ago, and in `log` those messages. A function of an actor depends on nothing but its state and its message, so
+/// handling them again gives the same state. The log starts over with a new base when it has outgrown the last, which keeps the
+/// cost of a message the same however large the state is. The last message starts `at`, and counts once it is handled.
+/// `crashes` counts those in a row.
+/// `safe` is what an actor was that its parent restarted while a release is on trial, for when that is taken back.
+priv struct Book<M> { begun: Vec<u8> = [], keep: Option<M> = .None, attempts: u64 = 0u64, crashes: u64 = 0u64, since: u64 = 0u64, base: Vec<u8> = [], log: Vec<u8> = [], at: u64 = 0u64, safe: Vec<u8> = [] }
+/// A log this short stays.
+priv const LOG_MIN: u64 = 512u64
 
 /// A place for one actor. `owed` counts messages finished but not yet taken off the shard's `busy`.
 pub struct Slot<M> {
@@ -165,6 +174,8 @@ pub struct Slot<M> {
     order: std.sync.Atomic<u64>
     /// Whose question is being handled, for when that crashes.
     asking: std.sync.Atomic<u64>
+    /// Whether it crashed on its last message.
+    ill: std.sync.Atomic<u64>
     asking_node: std.sync.Atomic<u64>
 }
 
@@ -267,7 +278,11 @@ pub struct Pool<M> {
     /// Of the kinds that were left out of this library.
     code: release.Code
     dead: std.sync.Atomic<u64>
+    /// 1 while an older release still runs somewhere.
+    trial: std.sync.Atomic<u64>
     crashes: std.sync.Atomic<u64>
+    /// Actors that crash on every message.
+    ailing: std.sync.Atomic<u64>
     stops: std.sync.Atomic<u64>
     births: std.sync.Shared<Births>
     lobby: std.sync.Shared<Lobby>
@@ -277,6 +292,8 @@ pub struct Pool<M> {
 @inline priv fn put(a: std.sync.Atomic<u64>, v: u64) { a.store(v, std.sync.Ordering.Relaxed) }
 @inline priv fn bump(a: std.sync.Atomic<u64>, n: u64) { let _ = a.fetch_add(n, std.sync.Ordering.SeqCst) }
 @inline priv fn lower(a: std.sync.Atomic<u64>, n: u64) { let _ = a.fetch_sub(n, std.sync.Ordering.SeqCst) }
+/// With a parent it never counted.
+priv fn drop_one(a: std.sync.Atomic<u64>) { loop { let n = read(a); if n == 0u64 || turned(a, n, n - 1u64) { return } } }
 @inline priv fn set(a: std.sync.Atomic<u64>, v: u64) { a.store(v, std.sync.Ordering.SeqCst) }
 @inline priv fn swapped(a: std.sync.Atomic<u64>, v: u64) -> u64 { a.swap(v, std.sync.Ordering.SeqCst) }
 @inline priv fn turned(a: std.sync.Atomic<u64>, from: u64, to: u64) -> bool { let (_, won) = a.compare_exchange(from, to, std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst); won }
@@ -294,7 +311,7 @@ pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
         slots.push_linear(Slot<M> {
             mail: Mailbox.new<M, Option<Seat<M>>>(.None), book: std.sync.Mutex.new(Book<M> {})
             key: std.sync.Atomic.new(0u64), shard: std.sync.Atomic.new(0u64), owed: std.sync.Atomic.new(0u64), nudge: std.sync.Atomic.new(0u64)
-            version: std.sync.Atomic.new(0u64), what: std.sync.Atomic.new(LIVE), order: std.sync.Atomic.new(NONE), asking: std.sync.Atomic.new(0u64), asking_node: std.sync.Atomic.new(0u64)
+            version: std.sync.Atomic.new(0u64), what: std.sync.Atomic.new(LIVE), order: std.sync.Atomic.new(NONE), asking: std.sync.Atomic.new(0u64), ill: std.sync.Atomic.new(0u64), asking_node: std.sync.Atomic.new(0u64)
         })
     }
     let doors = Vec.new_linear<std.sync.Mutex<Door>>()
@@ -324,7 +341,7 @@ pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
         lanes: move lanes, idle: std.sync.Atomic.new(0u64), wake: std.sync.Channel.new(0u64)
         beats: atomics((workers + SPARES + 1u64 + GUESTS) * STEP), tallies: atomics((workers + SPARES + 1u64 + GUESTS) * STEP)
         stuck: std.sync.Atomic.new(0u64), used: std.sync.Atomic.new(workers), halted: std.sync.Atomic.new(0u64)
-        workers, limits, code, dead: std.sync.Atomic.new(0u64), crashes: std.sync.Atomic.new(0u64), stops: std.sync.Atomic.new(0u64)
+        workers, limits, code, dead: std.sync.Atomic.new(0u64), trial: std.sync.Atomic.new(0u64), crashes: std.sync.Atomic.new(0u64), ailing: std.sync.Atomic.new(0u64), stops: std.sync.Atomic.new(0u64)
         births: std.sync.Shared.new(births_new(workers + SPARES + 1u64 + GUESTS)), lobby: std.sync.Shared.new(Lobby { ends: std.sync.Channel.new(0u64), bell: std.sync.Mutex.new(Option<Bell>.None) })
     }
 }
@@ -401,6 +418,9 @@ pub fn pool_over<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pa
 /// Handlers that crashed here so far, and messages and actors that could not be delivered or kept.
 pub fn pool_crashes<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> u64 { read(p.crashes) }
 pub fn pool_dead<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> u64 { read(p.dead) }
+
+/// Actors that have crashed on every message for a while.
+pub fn pool_ailing<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> u64 { read(p.ailing) }
 
 /// Actors living here.
 pub fn pool_actors<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> u64 { let n = 0u64; for s in 0u64..SHARDS { n += p.doors[s].with { mut d => d.map.len() } }; n }
@@ -927,7 +947,8 @@ priv fn pack_state<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
     let state: Vec<u8> = []
     let what = read(p.slots[i].what)
     if seat is .Some(at) { bind.Pack.pack(at.state, mut state.items) } else if what == LIVE { what = BLANK }
-    Kept { version: peek(p.slots[i].version), what, state: move state, begun: begun_of(p, i) }
+    let (begun, safe) = p.slots[i].book.with { mut b => (b.begun.clone(), b.safe.clone()) }
+    Kept { version: peek(p.slots[i].version), what, state: move state, begun, safe }
 }
 
 // What a place's `nudge` says: its last change is copied; it is on a list of changed ones; or the copier has
@@ -976,7 +997,12 @@ pub fn pool_changes<M: Protocol + std.Portable + std.Storable + std.Clone + bind
 priv fn fetch<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, i: u64, mut late: Vec<u64>, mut out: Vec<(u64, Kept)>) {
     if read(p.slots[i].what) == FALLEN {
         let got: Option<(u64, Kept)> = p.wards.with { mut _w =>
-            if read(p.slots[i].what) != FALLEN { .None } else { set(p.slots[i].nudge, COPIED); .Some((peek(p.slots[i].key), Kept { version: peek(p.slots[i].version), what: FALLEN, state: [], begun: begun_of(p, i) })) }
+            if read(p.slots[i].what) != FALLEN { .None } else { set(p.slots[i].nudge, COPIED)
+                let seat = Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, .None)
+                let k = pack_state(p, i, seat)
+                let _ = Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, move seat)
+                .Some((peek(p.slots[i].key), k))
+            }
         }
         if move got is .Some(k) { out.push(move k) } else { late.push(i) }
         return
@@ -1096,6 +1122,8 @@ priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
         let .Some(msg) = move got else { return false }
         if hold != NOBODY { enqueue(p, me, hold); hold = NOBODY }
         if p.limits.retry > 0u64 { let copy = msg.clone(); keep(p.slots[i].book, move copy) }
+        let blob = if Protocol.buffer(msg) is .Some(b) { b.len } else { 0u64 }
+        let noted = note_down(p, i, mut seat.state, msg, blob)
         if Protocol.buffer(msg) is .Some(b) { if b.len > 0u64 { Room.adopt(p.base + i, b) } }
         let q = Protocol.asker(msg)
         if q.ticket != 0u64 { put(p.slots[i].asking, q.ticket); put(p.slots[i].asking_node, q.node) }
@@ -1104,14 +1132,16 @@ priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
         Room.enter(p.base + i)
         Protocol.handle(mut seat.state, key, move msg, mut raw, p.code)
         Room.leave()
-        if Room.fault(number_in(key)) { raw_clear(mut raw); return true }
+        if Room.fault(number_in(key)) { raw_clear(mut raw); raw.kit.used = false; return true }
         put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
+        if peek(p.slots[i].ill) != 0u64 { well_again(p, i) }
         if q.ticket != 0u64 { put(p.slots[i].asking, 0u64) }
         send_all(p, me, key, q, mut raw.going, mut hold)
         if raw.answer is .Some(_) {
             if move std.mem.replace(mut raw.answer, Option<Given>.None) is .Some(g) { let Given { to, answer: a } = move g; give_back(p, me, to, freed_answer(move a), mut hold, true) }
         }
         if raw.going.one is .Some(_) { going_clear(mut raw.going) }
+        if raw.kit.used || !noted { note_births(p.slots[i].book, noted && !raw.kit.torn, raw.kit.first) }
         if raw.kit.used { raw.kit.used = false; std.sync.Shared.with(p.births) { b => births_done(b, me) } }
         if p.limits.retry > 0u64 { settled(p.slots[i].book) }
         put(p.slots[i].owed, peek(p.slots[i].owed) + 1u64)
@@ -1122,25 +1152,96 @@ priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
 
 priv fn keep<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(b: std.sync.Mutex<Book<M>>, move copy: M) {
     // Swapped in, since a block may not consume what it is given.
-    let new = Book<M> { keep: .Some(move copy) }
-    b.with { mut s => new.attempts = s.attempts; new.crashes = s.crashes; new.since = s.since; new.begun = std.mem.take(mut s.begun); std.mem.swap(mut s, mut new) }
+    let new: Option<M> = .Some(move copy)
+    b.with { mut s => std.mem.swap(mut s.keep, mut new) }
+}
+
+/// Before the actor in place `i` handles `msg`: writes down what brings it back if it crashes on that. `false` when there is nothing
+/// to go on from after it: it was not started before, or `blob` bytes in the message are more than its state is worth.
+priv fn note_down<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, i: u64, mut state: M, msg: M, blob: u64) -> bool needs { Room } {
+    if Protocol.is_blank(state) { return false }
+    let (mine, fits) = p.slots[i].book.with { mut s =>
+        s.at = s.log.len()
+        let most = std.num.max(s.base.len(), LOG_MIN)
+        if s.base.len() == 0u64 || s.at > most { return (false, false) }
+        if blob > most { return (true, false) }
+        s.log.push_u64_le(0u64)
+        bind.Pack.pack(msg, mut s.log.items)
+        (true, true)
+    }
+    if mine { return fits }
+    let bytes: Vec<u8> = p.slots[i].book.with { mut s => s.log.clear(); s.at = 0u64; std.mem.take(mut s.base) }
+    bytes.clear()
+    bind.Pack.pack(state, mut bytes.items)
+    // It goes on as what those bytes say, so that whoever starts from them does all as it did: a `Map` that was packed has another order.
+    Room.enter(p.base + i)
+    let again = state_from<M>(bytes)
+    if move again is .Some(st) { state = move st }
+    Room.leave()
+    let big = blob > std.num.max(bytes.len(), LOG_MIN)
+    p.slots[i].book.with { mut s =>
+        std.mem.swap(mut s.base, mut bytes)
+        if !big { s.log.push_u64_le(0u64); bind.Pack.pack(msg, mut s.log.items) }
+    }
+    !big
+}
+priv fn state_from<M: bind.Pack>(bytes: Vec<u8>) -> Option<M> { try { let r = bind.reader(bytes.view_of())?; .Some(bind.Pack.unpack(bytes.view_of(), mut r)?) } catch { _ => .None } }
+
+/// After a message that is not down as it was: with `goes_on` it is once it says that the first actor started in it got number `first`. Otherwise the next
+/// message begins with a new base.
+priv fn note_births<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(b: std.sync.Mutex<Book<M>>, goes_on: bool, first: u64) {
+    b.with { mut s => if goes_on { s.log.put_u64_le(s.at, first) } else { s.base.clear(); s.log.clear(); s.at = 0u64 } }
+}
+
+/// What the crashed actor in place `i` was before the message it crashed on, or `.None` when that was nothing yet.
+priv fn brought_back<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, i: u64) -> Option<Seat<M>> needs { Room } {
+    let (key, shard) = (peek(p.slots[i].key), peek(p.slots[i].shard))
+    let (base, log) = p.slots[i].book.with { mut s => s.log.truncate(s.at); (s.base.clone(), s.log.clone()) }
+    if base.len() == 0u64 { return .None }
+    let out: Option<Seat<M>> = .None
+    let trap = std.tasks.catch_trap({ =>
+        Room.enter(p.base + i)
+        if state_from<M>(base) is .Some(st) {
+            let seat = Seat<M> { key, shard, state: st }
+            if handled_again(mut seat.state, key, log, p.code) { out = .Some(move seat) }
+        }
+        Room.leave()
+    })
+    if trap != 0u8 { Room.leave() }
+    // It did all this before, so only a fault of this library can come between.
+    if out is .None { bump(p.dead, 1u64) }
+    out
+}
+priv fn handled_again<M: Protocol + bind.Pack>(mut state: M, key: u64, log: Vec<u8>, code: release.Code) -> bool {
+    let b = log.view_of()
+    let at = 0u64
+    while at + 8u64 <= b.len {
+        let first = std.bytes.load_u64_le(b, at)
+        let rest = b[at + 8u64..b.len]
+        let msg: Option<M> = .None
+        try { let r = bind.reader(rest)?; msg = .Some(bind.Pack.unpack(rest, mut r)?); at += 8u64 + r.at } catch { _ => return false }
+        let raw = raw_out(Kit { next: first })
+        if move msg is .Some(m) { Protocol.handle(mut state, key, move m, mut raw, code) }
+        raw_drop(move raw)
+    }
+    true
 }
 
 priv fn settled<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(b: std.sync.Mutex<Book<M>>) { b.with { mut s => s.keep = .None; s.attempts = 0u64 } }
 
-/// Books a crash: the message to try again if any, and whether the actor must stop.
-priv fn book_crash<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(b: std.sync.Mutex<Book<M>>, limits: Limits, now: u64) -> (Option<M>, bool) {
+/// Books a crash: the message to try again if any, and how many there have been in a row.
+priv fn book_crash<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(b: std.sync.Mutex<Book<M>>, limits: Limits, now: u64) -> (Option<M>, u64) {
     b.with { mut s =>
-        if s.crashes == 0u64 || now - s.since > ns_of(limits.window) { s.crashes = 0u64; s.since = now }
+        if s.crashes == 0u64 || (now - s.since > ns_of(limits.window) && s.crashes <= limits.max) { s.crashes = 0u64; s.since = now }
         s.crashes += 1u64
         s.attempts += 1u64
         let keep = std.mem.replace(mut s.keep, Option<M>.None)
         if s.attempts > limits.retry { s.attempts = 0u64; keep = .None }
-        (move keep, s.crashes > limits.max)
+        (move keep, s.crashes)
     }
 }
 
-/// Puts the crashed actor in place `i` back in service, starting afresh, or leaves it to its parent.
+/// Puts the crashed actor in place `i` back in service, as it was before the message, or leaves it to its parent.
 priv fn recover<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, i: u64) needs { Room } {
     Room.leave()
     Room.kill(p.base + i)
@@ -1153,7 +1254,9 @@ priv fn recover<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
     if family.parent is .Some(sup) && Protocol.family<M>(any_key(sup), p.code).how != .One { limits.max = 0u64 }
     put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
     if peek(p.copying) != 0u64 { list_change(p, me, i) }
-    let (again, stop) = book_crash(p.slots[i].book, limits, Room.now())
+    let _ = Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, brought_back(p, i))
+    let (again, row) = book_crash(p.slots[i].book, limits, Room.now())
+    put(p.slots[i].ill, 1u64)
     let lost = 0u64
     match move again {
         .Some(m) => Mailbox.put_back<M, Option<Seat<M>>>(p.slots[i].mail, move m)
@@ -1165,7 +1268,7 @@ priv fn recover<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
     bump(p.dead, lost)
     put(p.slots[i].owed, peek(p.slots[i].owed) + lost)
     let key = peek(p.slots[i].key)
-    if stop && family.parent is .Some(_) {
+    if row > limits.max && family.parent is .Some(_) {
         // Counted before it is held, so that [[pool_calm]] never misses it.
         bump(p.posted, 1u64)
         hold(p, i)
@@ -1173,12 +1276,8 @@ priv fn recover<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
         lower(p.posted, 1u64)
         return
     }
-    if stop {
-        bump(p.stops, 1u64)
-        become(p, i, HALTED)
-        discard(p, i)
-        if family.kids.len() > 0u64 { call(p, .Down { key }) }
-    }
+    // Nobody is there to restart it, and to stop it would cost every message that it could still handle.
+    if family.parent is .None && row == p.limits.max + 1u64 { bump(p.ailing, 1u64) }
     if !rest(p, i, shard) { enqueue(p, me, i) }
 }
 
@@ -1423,7 +1522,7 @@ pub fn shard_open<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
     let down: Vec<u64> = []
     for (key, k) in actors {
         let live = k.what == LIVE
-        let state: Option<M> = if !live { .None } else { try { let r = bind.reader(k.state.view_of())?; .Some(bind.Pack.unpack(k.state.view_of(), mut r)?) } catch { _ => .None } }
+        let state: Option<M> = if k.state.len() == 0u64 { .None } else { state_from<M>(k.state) }
         if live && state is .None { bump(p.dead, 1u64); continue }
         let seat: Option<Seat<M>> = match move state { .Some(st) => .Some(Seat<M> { key, shard, state: move st }), .None => .None }
         let i = p.free.with { mut f => f.pop() ?? NOBODY }
@@ -1434,7 +1533,7 @@ pub fn shard_open<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
         put(p.slots[i].shard, shard)
         let _ = Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, move seat)
         put(p.slots[i].version, k.version)
-        p.slots[i].book.with { mut b => b.begun = k.begun.clone() }
+        p.slots[i].book.with { mut b => b.begun = k.begun.clone(); b.safe = k.safe.clone() }
         if k.what == FALLEN || k.what == HALTED { become(p, i, k.what); down.push(key) }
         if k.what != FALLEN { Mailbox.restart<M, Option<Seat<M>>>(p.slots[i].mail) }
         p.doors[shard].with { mut d => let _ = d.map.insert(key, i) }
@@ -1479,6 +1578,7 @@ priv fn empty_out<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
         become(p, i, LIVE)
         put(p.slots[i].version, 0u64)
         put(p.slots[i].nudge, COPIED)
+        well_again(p, i)
         clear_book(p.slots[i].book)
         Mailbox.restart<M, Option<Seat<M>>>(p.slots[i].mail)
         p.free.with { mut f => f.push(i) }
@@ -1486,6 +1586,8 @@ priv fn empty_out<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
     .Some(move out)
 }
 
+/// Its crashes no longer count.
+priv fn well_again<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, i: u64) { put(p.slots[i].ill, 0u64); let n = p.slots[i].book.with { mut s => let n = s.crashes; s.crashes = 0u64; n }; if n > p.limits.max && Protocol.family<M>(peek(p.slots[i].key), p.code).parent is .None { drop_one(p.ailing) } }
 priv fn clear_book<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(b: std.sync.Mutex<Book<M>>) { b.with { mut s => s = Book<M> {} } }
 
 /// Has every actor of shard `shard` copied again.

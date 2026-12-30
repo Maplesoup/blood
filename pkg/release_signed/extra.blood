@@ -26,6 +26,7 @@ impl release.Extra for Signed {
     fn trust() -> str { PUBLIC }
     fn secret() -> str { SECRET }
     fn beside() -> str { ".sig" }
+    fn usage() -> str { "release key                      from now on releases are signed, and nothing else runs" }
     fn verb(verb: str, random: [u8]) -> Vec<(str, str, bool)> {
         if verb != "key" || random.len != 32u64 { return [] }
         let k: [u8; 32] = [0u8; 32]

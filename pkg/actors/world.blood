@@ -14,8 +14,8 @@
 /// failed.
 ///
 /// What is as in a pool: messages from one actor to another are handled in the order they were
-/// sent, and all else in any; an actor that crashes on a message loses it, what it was sending and its state, and starts
-/// afresh, with what it was started with if that was said, while its other mail waits; whoever asked it hears `Down`. An answer that comes after its time is dropped.
+/// sent, and all else in any; an actor that crashes on a message loses it and what it was sending, and is again what it was
+/// before it, while its other mail waits; whoever asked it hears `Down`. An answer that comes after its time is dropped.
 ///
 /// What is not: families do not restart each other here, and nobody is halted for crashing too often.
 namespace actors
@@ -134,11 +134,12 @@ priv fn World.step<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, mut 
             let line = "${w.name(to)} <- $sender: ${Protocol.told_as(msg)}"
             if from != 0u64 && from != to && lane == 0u64 && bad_luck(mut t, trouble.lose) { w.note("$line  LOST"); return true }
             let q = Protocol.asker(msg)
+            let before: Option<M> = try { .Some(w.states.get(to)?) } catch { _ => .None }
             let raw = w.handle(to, move msg)
             if !steady(trouble, to) && bad_luck(mut t, trouble.crash) {
                 w.note("$line  CRASHED")
                 w.crashes += 1u64
-                let _ = w.states.remove(to)
+                if move before is .Some(s) { w.states.insert(to, move s) } else { let _ = w.states.remove(to) }
                 if q.ticket != 0u64 { w.mail.push(Item<M> { from: to, to: 0u64, lane: 1u64, load: .Answer { ticket: q.ticket, answer: .Down } }) }
                 return true
             }

@@ -1,12 +1,10 @@
 /// Which parts of a program a release has to bring along. Blood keeps a hash of every definition and knows who uses whom, so
 /// each part gets a print of all that its code can reach in the program's own packages. If neither that nor Blood, `std` and
-/// the packages that have to do with releases have changed since the last one, the part is left out of the new library,
-/// which calls the code that an earlier one has: see `kept.blood`. In doubt a part counts as changed.
+/// the packages that have to do with releases have changed since it was last built, that library is used again.
 ///
-/// `history/code.txt` keeps it from one release to the next:
-///
-///     system HASH                       `std`, the packages named above and the settings
-///     code NUMBER PRINT LIBRARY HASH    where the code of a part is
+/// Every part is a library of its own, `Prices-1f3a5b7c90.so`, with its print in the name, and the program is one more, which calls
+/// theirs: see `kept.blood`. So a release has exactly the code that belongs to it, and the program's library, which is signed, names
+/// the others by their hash. `history/parts.txt` has a line for each that was built: `part FILE HASH`.
 namespace release
 
 priv const BUILD: str = "releases/.build"
@@ -24,20 +22,8 @@ priv fn name_of(dir: str) -> str needs { std.sys.Fs } { let t = read_or("$dir/pa
 @derive(std.Json) priv struct Used { target: str, binding: str, mode: str, edges: str, count: u64, callers: Vec<User> }
 @derive(std.Json) priv struct UsedAll { ok: bool, count: u64, items: Vec<Used> }
 
-/// A line of `code.txt` for one kind.
-pub struct Where { number: u64, print: str, file: str, hash: str }
-pub struct Known { system: str = "", of: Vec<Where> = [] }
-pub fn read_known(text: str) -> Known {
-    let k = Known {}
-    for line in text.lines() {
-        let w = line.split(" ")
-        if w.len() == 2u64 && w[0] == "system" { k.system = w[1].clone() }
-        if w.len() == 5u64 && w[0] == "code" { k.of.push(Where { number: num(w[1]), print: w[2].clone(), file: w[3].clone(), hash: w[4].clone() }) }
-    }
-    k
-}
-pub fn known_text(k: Known) -> str { let out = "system ${k.system}\n"; for w in k.of { out.push("code ${w.number} ${w.print} ${w.file} ${w.hash}\n") }; out }
-
+/// Where the code of a part is.
+pub struct Where { number: u64, file: str, hash: str }
 pub fn hash_of(b: [u8]) -> str { std.enc.hex_str(std.hash.blake3(b)) }
 
 // ---- The packages that make up the program ----
@@ -46,8 +32,8 @@ pub fn hash_of(b: [u8]) -> str { std.enc.hex_str(std.hash.blake3(b)) }
 pub struct Member { dir: str, name: str }
 priv fn quoted(text: str) -> Vec<str> { let out: Vec<str> = []; let parts = text.split("\""); let i = 1u64; while i < parts.len() { out.push(parts[i].clone()); i += 2u64 }; out }
 priv fn dirs_in(dir: str) -> Vec<str> needs { std.sys.Fs } { let out: Vec<str> = []; for e in std.sys.Fs.list(dir) ?? { return [] } { if e.kind == .Dir && !e.name.starts_with(".") { out.push("$dir/${e.name}") } }; out }
-/// The packages that the one in `dir` is made of, itself and `std` among them. Nothing if that cannot be told.
-pub fn members_for(dir: str, more: Vec<str>) -> Vec<Member> needs { std.sys.Fs } {
+/// All packages of the workspace.
+priv fn members_here() -> Vec<Member> needs { std.sys.Fs } {
     let (_, rest) = cut(read_or("workspace.blood", ""), "members:")
     let (list, _) = cut(rest, "]")
     let all: Vec<Member> = []
@@ -60,6 +46,11 @@ pub fn members_for(dir: str, more: Vec<str>) -> Vec<Member> needs { std.sys.Fs }
         } else if m.ends_with("/*") { dirs_in(m[0u64..m.len() - 2u64]) } else { [m.clone()] }
         for d in dirs { let name = name_of(d); if name != "" { all.push(Member { dir: d.clone(), name }) } }
     }
+    all
+}
+/// The packages that the one in `dir` is made of, itself and `std` among them. Nothing if that cannot be told.
+pub fn members_for(dir: str, more: Vec<str>) -> Vec<Member> needs { std.sys.Fs } {
+    let all = members_here()
     let out: Vec<Member> = []
     let todo: Vec<str> = [name_of(dir), "std", "release"]
     for m in more { todo.push(m.clone()) }

@@ -81,13 +81,15 @@ stays with the actor that asks: the other is only told where to send its answer.
           }
       }
 
-- An actor that crashes starts afresh, and still gets the answers to what it asked before: `then_x(..)` brings along
-  what it was given, but what the old state held is gone. What it had sent still arrives, and its timers still ring. Nobody tells it that it crashed.
+- An actor that crashes loses the message that it crashed on, and nothing else: its state is what it was before that message, whoever asked hears
+  `Down`, and it goes on with the next. One that crashes on message after message is still
+  given the next, and `release status` counts it. States are in memory: what must outlive the end of all nodes belongs in a file or a database, by way of a job.
+- A function of an actor depends on nothing but its state and what it is given. The order of a `Map` may change between two messages: sort where it matters.
 - Arithmetic that overflows, an unsigned number that would fall below 0 and an index that is out of range all crash the actor, and end a
   test or any program that is not built as a library. So compare before you subtract: `if s.money < amount { return false }`.
 - Whatever a function changed before it says no stays changed. So look at everything first, or change a copy: with a loop that takes one thing
   after the other, `let rest = s.stock.clone()`, take from `rest`, and `s.stock = rest` at the end.
-- What one actor sends another on the same node always arrives, unless one of them crashes on the way, and in the order it was sent.
+- What one actor sends another on the same node always arrives, unless the function that sends or the one that gets it crashes, and in the order it was sent.
 - Every function of the service is a message, so steps that two of them share go in a helper outside of it, `fn tidy(mut s: Account)`, or,
   if they ask something, in a function that both send to themselves: `ctx.send(ctx.me, Bank.msg_go(..))`.
 - Times are made of an `i64`: `std.time.seconds(5)`, or `std.time.seconds(n.to_i64())` for a `u64`.
@@ -111,8 +113,7 @@ Who an actor is depends on its `start`, and there is one way for each:
 
 The id can be used and passed on at once: nothing reaches the actor before its `start`. Of two new ones that need each other's id, start
 the second with that of the first, and send the first that of the second. If the function that starts it crashes, it
-never was. It lives on the node that started it until the cluster moves it, and after a crash it starts again with what it was
-started with. It cannot be in a `family`. From outside it is `actors.pool_start(p, Wallet.msg_start(100))`, and in a test
+never was. It lives on the node that started it until the cluster moves it, and is what it was after a crash, like any other. It cannot be in a `family`. From outside it is `actors.pool_start(p, Wallet.msg_start(100))`, and in a test
 `w.start(Wallet.msg_start(100))`.
 
 Ids are kept in the state as they are, never as plain numbers, which would lose what kind of actor is meant. A room
@@ -130,8 +131,8 @@ that remembers who is inside:
     }
     fn score(mut s: Members, who: actors.Id<Ear>) { s.scores.insert(who, (s.scores.lookup(who) ?? 0) + 1) }
 
-Undoing what another actor did: it may never have done it, may do it only after its time was up, or may have crashed since and
-forgotten it. So ask it to undo it in the same way after `Got`, `TooLate` and `Down`. The undo leaves a mark, and what
+Undoing what another actor did: it may never have done it, may do it only after its time was up, or may have crashed on it.
+So ask it to undo it in the same way after `Got`, `TooLate` and `Down`. The undo leaves a mark, and what
 comes after its own undo is refused. A refusal leaves the same mark, or a first question that was only slow could still take
 something after a second one was refused:
 
@@ -212,8 +213,8 @@ command with `--engine vm` in place of `--engine native` looks for a shorter one
   For a function that returns `actors.Later<R>` it gives the `R`, too: what is under way goes on, without trouble, until it is there. Jobs fail in it.
 - To ask in the midst of trouble, write an actor for the test that asks and notes the replies, and list it with the others in a second enum:
   `@derive(actors.Kinds) pub enum Tried { Bank(Bank.Msg), Probe(Probe.Msg) }`.
-- `Trouble`: `crash` and `slow` happen one time in 10 unless you say otherwise: `crash: 5` is one in 5, and 0 is never. A crashed actor has lost its
-  state, so sums hold only with `crash: 0`, or with those that hold the money `steady: [actors.any(Bank.id(1))]`.
+- `Trouble`: `crash` and `slow` happen one time in 10 unless you say otherwise: `crash: 5` is one in 5, and 0 is never. A crash loses the
+  message, so where one carries money sums hold only with `crash: 0`, or with those that get it `steady: [actors.any(Bank.id(1))]`.
 - `until: .Some(std.time.seconds(60))` stops a run after a minute, before what comes later: mail is handled, longer timers wait for the next `run`.
 - Time stands still until nothing is left to handle, or until `slow` strikes: then it jumps to the next answer that is due or timer that
   rings, however far off. Longer limits do not help against it.
@@ -377,12 +378,13 @@ An actor may say who looks after it and whom it looks after:
 
 `actors.any` makes an `actors.AnyId` of the id of any kind of actor.
 
-One that crashes more than `Limits.max` times in a row (at once, where its fall concerns the others) has
+A kid that crashes more than `Limits.max` times in a row within `Limits.window` (at once, where its fall concerns the others) has
 fallen: it is held, and its mailbox kept, until its parent restarts it (`.One`), all its kids (`.All`), or it and those
 after it (`.Rest`), each with its own kids. More than `max` falls within `window`, and the parent falls too. At the
 top everything below is halted, until `pool_revive`. A `child_fell` tells the parent about it.
 It works the same with parent and kids on different nodes, and while they move or a node dies.
 
+- One that its parent restarts begins afresh, without its state: that is what tells a restart from a crash.
 - A restarted actor starts at its next message. Nothing runs before that, and kids come back in no set order among themselves.
 - An order given again after a node's death can restart an actor twice.
 - A family restarts whole or not at all though one node dies meanwhile: a fall is told and a restart called done only
@@ -401,26 +403,35 @@ actors, the list of their kinds, and `run`:
 @derive(actors.Kinds) pub enum All { Shop(Shop.Msg), Till(Till.Msg) }
 
 pub fn run(seat: release.Seat) needs { actors.Host } {
-    // Beside the actors, until `actors.pool_over(p)`. `first`: nothing ran before, so whoever is to start is started here.
-    actors.system<All>(seat, 100_000u64, actors.Limits {}) { p, first => if first { actors.pool_send(p, Till.id(1), Till.msg_open()) } }
+    actors.system<All>(seat, 100_000u64, actors.Limits {}) { p, first =>
+        // Beside the actors. `first`: nothing ran before, on any node, so whoever is to start is started here.
+        if first { actors.pool_send(p, Till.id(1), Till.msg_open()) }
+        // It may go on until the release ends, and do what an actor cannot: wait, or look at files.
+        while !actors.pool_over(p) {
+            if std.sys.Fs.exists("close") ?? false { actors.pool_send(p, Till.id(1), Till.msg_shut()) }
+            if actors.pool_ask(p, Till.id(1), Till.msg_sold(), std.time.seconds(5)) is .Got(n) { let _ = try std.sys.write_text("sold", "$n\n") }
+            std.time.sleep(std.time.seconds(1))
+        }
+    }
 }
 ```
 
 ```sh
-release build shop                 # releases/shop-1.so, or what is missing
-release run releases/shop-1.so     # stays
+release build shop                 # makes releases/shop-1.so, or says what is missing
+release run                        # stays, and runs what was in charge here last, or the first
 release upgrade releases/shop-2.so # a trial of 10 seconds with part of the actors, then the rest
 release rollback
 ```
 
-Each kind of actor is a part: one whose code has not changed is left out, and called in the library that has it. A kind that the list does
+`actors.Host` is the machine, as `release.Host` is: files, network, clock and so on. Each kind of actor is a part, in a library of its own that stays the same until its code changes. A kind that the list does
 not have is asked for by name when a release is built. All actors move to the new release, whether it has their code or not.
 
 **On several nodes** the same orders are for all of them, given to any one:
 
 ```sh
-release key; release group         # once: copy release.pub and .release/group to every node, and .release/key to none
-release run releases/shop-1.so --at 10.0.0.1                        # the first node
+release key; release group         # once, before release 1: copy release.pub and .release/group to every node, .release/key to none
+release build shop
+release run --at 10.0.0.1                                           # the first node; each has a folder of its own
 release run --at 10.0.0.2 --join 10.0.0.1:7900                      # any other: it gets its number and the library
 release upgrade releases/shop-2.so
 release forget 3                   # a node that will not come back
@@ -431,7 +442,7 @@ others. If one says no or nothing, nothing changes. Then a changed state is trie
 other has its trial, and if one does badly, or does badly later, all go back. A node that was away gets the release that the others run when it
 starts again. If the node that carries it out dies, a trial under way is taken back; give the order again to any other.
 
-**When a state changes**, `release build` writes `history/change.blood` and stops: for each type that changed, a function `.._up` that
+**When a state changes**, `release build shop` writes `shop/history/change.blood` and stops: for each type that changed, a function `.._up` that
 makes the old one into the new one and a function `.._down` back, also for types inside lists, options and maps. What is the
 same is filled in. What you must decide says `fill_in(..)`, and does not compile until you have:
 
@@ -447,18 +458,20 @@ pub fn shelf_up(move s: shop.last.Shelf) -> shop.Shelf {
 }
 ```
 
+Names are written in full there: `shop.Shelf`, `Shop.id` as `shop.Shop.id`. Ids stay as they are, whatever changes in the actors that they are for.
 Steps only turn one value into another: they send nothing and ask nothing. `--for-good Shop` writes no way back for that kind,
-and then there is no `rollback`. Never change `history/past.blood`, `last.blood` or `last.txt`; keep them with the code.
+and then there is no `rollback`. Never change `past.blood`, `last.blood`, `parts.txt` or `1.txt` and so on there; keep them with the code.
 
 **Messages keep their meaning.** Both releases send them during the change, so what a message takes and answers stays as it
 is: give a changed one a new name, and remove the old one a release later. `release build` refuses anything else, and also a
-kind that is gone. One that only the new release knows waits until its actor has moved. A new kind of actor just comes along.
+kind that is gone. One that only the new release knows waits until its actor has moved, and after a rollback until that release is
+back. A new kind of actor just comes along; a question to one may wait for as long as the change takes, so give it a limit of a minute or so if `TooLate` would do harm.
 
 **What is checked.** `up` and `down` are tried on a copy of every actor before the rest moves. The trial is taken back by
 itself, watched or not, when a step crashes, what runs beside the actors crashes, a message is lost, an actor stays down, or more than five crash and more than
-twice as many as meanwhile in the release before. An actor whose step crashes is not touched: it goes back as it was.
+twice as many as meanwhile in the release before. An actor whose step crashes is not touched: it goes back as it was. One
+that crashed on trial goes back as it was before that message, also if it was down or its parent had restarted it.
 
-- A system goes one release at a time.
 - What `down` leaves out is lost when you go back, and so are actors of a kind that only the new release has.
 - An actor moves between two messages, never during one, and the 64 groups move whole. One message that computes for a second
   holds up its group for that second. Split long work over several messages.
@@ -511,7 +524,8 @@ What to know:
 - `NodeSpec.window` (1,024) is how many may be on their way to one node: more for a longer way, fewer to lose less.
 - `Limits.spin` keeps such a thread awake for so long after a message. 20us halved a lone hop with a core for every
   node (13us to 6.5us), and made it slower with fewer cores than nodes.
-- A crashed actor starts afresh, and stays so when it moves.
+- What brings an actor back after a crash is its state as it was some messages ago, packed, and those messages. That takes about 0.08us for a message
+  and up to three times the memory of the state.
 - An actor that sends to a kind which its pool does not list crashes.
 - A job that is too late may have done its work or part of it. Make it safe to do twice before asking for it again.
 - Asks and timers live on the node where they were made, and are lost if it dies.
@@ -522,7 +536,7 @@ Two cores, all nodes on one machine, medians, December 2026. `apps/actordemo/bea
 
 | | Blood | Elixir | Pony |
 |---|---|---|---|
-| a message to a random actor, 100 in flight | 0.23us | 1.15us | 0.53us |
+| a message to a random actor, 100 in flight | 0.32us | 1.15us | 0.53us |
 | the same, 1,000 in flight | 0.24us | 0.68us | 0.20us |
 | 10,000 families of four restarted | 0.14s | 0.57s | |
 | 2M payments over three nodes, no backups | 2.4s | 2.8s | |

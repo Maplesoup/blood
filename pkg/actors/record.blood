@@ -6,7 +6,8 @@
 ///     say 5551 sell(u64, str) -> bool
 ///     type app.Shelf struct { left: u64, places: std.Vec<@app.Place> }
 ///
-/// `@` marks a type of the program's own.
+/// `@` marks a type of the program's own. An id names one only by the way, as it holds a number: `actors.Id<app.Shelf>` stays what it is when
+/// `app.Shelf` changes.
 namespace actors
 
 /// The number of a message on its way to another program: from its name, so that it stays when others come and go.
@@ -23,6 +24,7 @@ priv fn type_words(s: std.meta.Schema, t: std.meta.Ty, mut seen: Vec<std.meta.De
             let own = !d.path.starts_with("std.") && !d.path.starts_with("actors.")
             let inner = if args.len() > 0u64 { args } else { d.type_args }
             let name = if d.generic_path == "" { d.path } else { d.generic_path }
+            if name == "actors.Id" && inner.len() == 1u64 { if std.meta.ty_node(s, inner[0]) is .Named { def: of, .. } { return "actors.Id<${std.meta.def_info(s, of).path}>" } }
             if own && inner.len() > 0u64 { fail no("", "`$name` is a generic type, and those cannot be carried from one release to the next yet: write out the one you need") }
             if own { let had = false; for x in seen { if x.id == def.id { had = true } }; if !had { seen.push(def) } }
             let out = if own { "@$name" } else { name }

@@ -13,10 +13,11 @@ namespace release
 
 /// A release that is being made. Whoever pushes to `no` stops it, and says why.
 pub struct Plan {
-    pack: str, options: Vec<(str, str)> = [], number: u64 = 1
+    /// Its folder and its name. `number` is one more than that of the last that was made, and it is to follow release `after`, or none for 0.
+    dir: str = "", pack: str, options: Vec<(str, str)> = [], number: u64 = 1, after: u64 = 0
     /// All that the program defines, by its full name.
     names: Vec<str> = []
-    /// What the last release says that it is made of, and this one: "" before it is built.
+    /// What the release that it follows says that it is made of, and this one: "" before it is built.
     was: str = "", now: str = ""
     no: Vec<str> = [], say: Vec<str> = []
     /// The files in the program's `history`, to be read, changed with [[write]], and added to. One that is "" is not there.
@@ -56,6 +57,8 @@ pub trait Extra {
 
     /// The part of the program that the definition `name` belongs to and shows to be one, or "". A part is left out while it is the same.
     fn part_of(name: str) -> str { let _ = name; "" }
+    /// The code of that part as a `Vec<(u64, std.hot.Sealed)>`, in Blood, or "" for one that is not its own or has `@derive(release.Part)`.
+    fn body_of(names: Vec<str>, part: str, number: u64) -> str { let _ = names; let _ = part; let _ = number; "" }
     /// Whether others may use `last`, the end of a name in a part, without depending on what the part does.
     fn face(last: str) -> bool { let _ = last; false }
     /// Before it is built.
@@ -75,6 +78,8 @@ pub trait Extra {
     fn admit(path: str, bytes: [u8], beside: str, trust: str) -> str { let _ = path; let _ = bytes; let _ = beside; let _ = trust; "" }
     /// Files for the command `verb`, with 32 random bytes: name and text, and whether it is a secret.
     fn verb(verb: str, random: [u8]) -> Vec<(str, str, bool)> { let _ = verb; let _ = random; [] }
+    /// What it adds to the commands, a line for each.
+    fn usage() -> str { "" }
 
     // ---- Changing one for another ----
 
@@ -117,6 +122,8 @@ impl<X: Extra, Y: Extra> Extra for With<X, Y> {
     fn uses(p: Plan) -> bool { Extra.uses<X>(p) || Extra.uses<Y>(p) }
     fn packages() -> Vec<str> { let a = Extra.packages<X>(); a.append_move(Extra.packages<Y>()); a }
     fn part_of(name: str) -> str { or_else(Extra.part_of<X>(name), Extra.part_of<Y>(name)) }
+    fn body_of(names: Vec<str>, part: str, number: u64) -> str { or_else(Extra.body_of<X>(names, part, number), Extra.body_of<Y>(names, part, number)) }
+    fn usage() -> str { let (a, b) = (Extra.usage<X>(), Extra.usage<Y>()); if a == "" { b } else if b == "" { a } else { "$a\n$b" } }
     fn face(last: str) -> bool { Extra.face<X>(last) || Extra.face<Y>(last) }
     fn set_up(mut p: Plan) {
         if Extra.name<X>() != "" && Extra.uses<X>(p) { for n in move Extra.packages<X>() { p.packages.push(move n) }; p.made.push("release.uses(\"${Extra.name<X>()}\")"); Extra.set_up<X>(mut p) }

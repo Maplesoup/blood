@@ -89,11 +89,13 @@ priv fn as_mine(move k: Kept) -> Option<Kept> needs { Past } {
     let me = Past.release()
     if k.release == me { return .Some(k) }
     let (from, state, begun) = if k.release < me { (k.release, k.state.clone(), k.begun.clone()) } else if k.before is .Some(b) { (b.release, b.state.clone(), b.begun.clone()) } else { return .None }
-    if from == me { return .Some(Kept { version: k.version, what: k.what, state, begun, release: me }) }
+    // One that is down there may be well here.
+    let what = if state.len() == 0u64 { BLANK } else { LIVE }
+    if from == me { return .Some(Kept { version: k.version, what, state, begun, release: me }) }
     if from > me { return .None }
     let state = turned_or_none(from, me, state) ?? { return .None }
     let begun = turned_or_none(from, me, begun) ?? { return .None }
-    .Some(Kept { version: k.version, what: k.what, state, begun, release: me })
+    .Some(Kept { version: k.version, what, state, begun, release: me })
 }
 
 /// [[as_mine]], and nothing worse than `.None` when a step of `history/change.blood` crashes.
@@ -137,7 +139,7 @@ priv fn for_all(move all: Vec<(u64, Kept)>, old: u64, mut stuck: u64) -> Vec<(u6
         if old < me && is_fresh(n) { n.before = .Some(Before { release: old, gone: true, state: [], begun: [] }) }
         else if old < me && returns(n.state) {
             let was: Option<Before> = .None
-            let _ = std.tasks.catch_trap({ => if turned_or_none(me, old, n.state) is .Some(state) { if turned_or_none(me, old, n.begun) is .Some(begun) { was = .Some(Before { release: old, state, begun }) } } })
+            let _ = std.tasks.catch_trap({ => if turned_or_none(me, old, if n.safe.len() > 0u64 { n.safe } else { n.state }) is .Some(state) { if turned_or_none(me, old, n.begun) is .Some(begun) { was = .Some(Before { release: old, state, begun }) } } })
             if was is .None { stuck += 1u64 }
             n.before = move was
         }
@@ -396,7 +398,9 @@ priv fn tick_loop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
         if read(p.halted) != 0u64 { return }
         let lanes = w.core.with { mut c =>
             grid_tick(mut c, Room.now() / 1_000_000u64)
-            set(w.oldest, oldest_release(c.net))
+            let old = oldest_release(c.net)
+            set(w.oldest, old)
+            put(p.trial, if old < Past.release() { 1u64 } else { 0u64 })
             // Changes are only listed while there is somebody to keep copies, and before a new keeper gets all.
             put(p.copying, std.num.min(alive_in(c) - 1u64, 1u64))
             flush(w, mut c, udp, p)

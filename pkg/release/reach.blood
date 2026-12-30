@@ -48,11 +48,18 @@ pub fn holds_in(who: str) -> u64 { if line_of(who, "now") is .Some(l) { l.holds 
 /// The number of the release in charge.
 pub fn number_now(who: str) -> u64 { if line_of(who, "now") is .Some(l) { l.number } else { 0u64 } }
 
+/// Asks for something that begins a release. If those before it still have something to finish it waits, half a minute at most.
+priv fn when_free(ask: |str| -> Reply, off: || -> bool, order: str) -> Reply needs { std.sys.Clock } {
+    let r = ask(order)
+    for _ in 0u64..300u64 { if r.no != FULL || off() { break }; std.sys.Clock.sleep(std.time.millis(100)); r = ask(order) }
+    move r
+}
+
 /// Has one system begin with order `first`, `load LIBRARY` or `back`, looks on for `trial` milliseconds, and lets the new release have the rest. That
 /// system takes it back by itself if it does badly, or if it hears nothing more from here. `ask` reaches it, and to `others` it
 /// answers with why this must not go on although it does well, if so. `name` goes before what is said.
 pub fn turn(ask: |str| -> Reply, say: |str| -> (), off: || -> bool, name: str, first: str, trial: u64, back: bool, pause: u64) -> str needs { std.sys.Clock } {
-    let r = ask(first)
+    let r = when_free(ask, off, first)
     if r.no != "" { return r.no.clone() }
     let (waited, left, most, same, looked) = (0u64, trial, 0u64, 0u64, 0u64)
     let shown = false
@@ -95,7 +102,7 @@ pub fn turn(ask: |str| -> Reply, say: |str| -> (), off: || -> bool, name: str, f
 /// Has the release at `path` look at all that the program holds before anything changes, if its extras ask for that: to `total` it answers how
 /// much that is.
 pub fn look_first(here: |str| -> Reply, say: |str| -> (), off: || -> bool, path: str) -> str needs { std.sys.Clock } {
-    let r = here("look $path")
+    let r = when_free(here, off, "look $path")
     if r.no != "" { return r.no.clone() }
     if r.text == "no need" { return "" }
     let (most, same) = (0u64, 0u64)

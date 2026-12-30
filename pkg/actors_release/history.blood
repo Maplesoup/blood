@@ -38,10 +38,25 @@ fn changed_types(was: Record, now: Record, roots: Vec<str>) -> Vec<str> {
     out
 }
 
+/// The id of an actor whose state has gone needs another name to go by. The number in it is the same.
+fn ids_only(words: str, now: Record) -> str {
+    let (out, rest) = ("", words.clone())
+    while place(rest, "actors.Id<") is .Some(i) {
+        let from = i + 10u64
+        let end = from + (place(rest[from..rest.len()], ">") ?? 0u64)
+        let of = rest[from..end].clone()
+        let known = false
+        for k in now.kinds { if k.state == "@$of" { known = true } }
+        out.push(rest[0u64..from]); out.push(if known { of } else { "u64" })
+        rest = rest[end..rest.len()].clone()
+    }
+    out.push(rest)
+    out
+}
 /// `words` as Blood, where the types in `old` are the frozen ones.
-fn as_blood(words: str, old: Vec<str>, pack: str) -> str {
+fn as_blood(words: str, old: Vec<str>, pack: str, now: Record) -> str {
     let out = ""
-    let rest = words.clone()
+    let rest = ids_only(words, now)
     while place(rest, "@") is .Some(i) {
         out.push(rest[0u64..i])
         let name = named_in(rest[i..rest.len()])[0u64].clone()
@@ -59,7 +74,7 @@ pub fn last_file(was: Record, now: Record, kinds: Vec<Kind>, pack: str) -> str {
     let out = "/// Types as release ${was.release} had them. `release build` writes this: leave it as it is.\nnamespace $pack.last\n"
     for p in old {
         let s = shape_of_path(was, p) ?? { continue }
-        out.push("\n@derive(bind.Pack) pub ${if s.is_enum { "enum" } else { "struct" }} ${short(p)} ${as_blood(s.body, old, pack)}\n")
+        out.push("\n@derive(bind.Pack) pub ${if s.is_enum { "enum" } else { "struct" }} ${short(p)} ${as_blood(s.body, old, pack, now)}\n")
     }
     out
 }
@@ -158,9 +173,8 @@ pub fn change_steps(was: Record, now: Record, kinds: Vec<Kind>, for_good: Vec<st
     out
 }
 
-/// The layer that puts it to use. `was` is `.None` for a first release.
-pub fn past_file(was: Option<Record>, mark: u64, now: Record, kinds: Vec<Kind>, for_good: Vec<str>, without: Vec<str>, pack: str) -> str {
-    let n = if was is .Some(w) { w.release + 1u64 } else { 1u64 }
+/// The layer that puts it to use, for release `n`. `was` is `.None` for a first release.
+pub fn past_file(was: Option<Record>, n: u64, mark: u64, now: Record, kinds: Vec<Kind>, for_good: Vec<str>, without: Vec<str>, pack: str) -> str {
     let steps = ""
     for k in kinds { if steps != "" { steps.push(", ") }; steps.push("(${k.number}u64, ${if for_good.contains(short(k.name)) { "false" } else { "true" }})") }
     let out = "/// What this program knows of the release before it. `release build` writes this: leave it as it is.\nnamespace $pack.history\n\npub layer Past: actors.Past {\n    fn release() -> u64 { ${n}u64 }\n    fn after() -> u64 { ${mark}u64 }\n    fn steps() -> Vec<(u64, bool)> { [$steps] }\n"
@@ -188,7 +202,7 @@ pub fn past_file(was: Option<Record>, mark: u64, now: Record, kinds: Vec<Kind>, 
         for s in k.says { let hit = false; for t in m.says { if t.name == s.name { hit = true } }; if !hit { fresh.push("                (${k.number}u64, ${s.number}u64) => true,\n") } }
     }
     out.push("    fn turned(from: u64, to: u64, bytes: [u8]) -> Option<Vec<u8>> {\n        let (kind, say) = actors.parted(bytes) ?? { return .None }\n")
-    for (a, b, states, none) in [(n - 1u64, n, ups, gone), (n, n - 1u64, downs, fresh)] {
+    for (a, b, states, none) in [(old.release, n, ups, gone), (n, old.release, downs, fresh)] {
         out.push("        if from == ${a}u64 && to == ${b}u64 {\n            let unknown = match (kind, say) {\n$none                _ => false,\n            }\n            if unknown { return .None }\n            if say != 0u64 { return .Some(bytes.to_vec()) }\n            return match kind {\n$states                _ => .Some(bytes.to_vec()),\n            }\n        }\n")
     }
     out.push("        .None\n    }\n}\n")

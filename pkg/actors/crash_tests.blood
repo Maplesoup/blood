@@ -1,0 +1,81 @@
+/// What a crash costs: the message and nothing else, however the state came about.
+namespace actors
+
+@derive(bind.Pack) pub struct Heap3 { seen: std.Map<u64, u64>, born: Vec<Id<Leaf3>>, texts: Vec<str>, turns: u64 }
+@derive(bind.Pack) pub struct Leaf3 { n: u64 }
+
+@derive(Actor)
+pub service Leaves3 {
+    fn start(_me: Id<Leaf3>, n: u64) -> Leaf3 { Leaf3 { n } }
+    fn grow(mut s: Leaf3) -> u64 { s.n += 1u64; s.n }
+}
+
+@derive(Actor)
+pub service Heaps3 {
+    fn start(_me: Id<Heap3>) -> Heap3 { Heap3 { seen: std.Map.new(), born: [], texts: [], turns: 0u64 } }
+    /// What goes is what comes first, so the order in the map matters.
+    fn put(mut s: Heap3, k: u64) -> u64 {
+        s.turns += 1u64
+        if s.seen.len() > 6u64 { let first = s.seen.keys()[1u64]; let _ = s.seen.remove(first) }
+        let _ = s.seen.insert(k, s.turns)
+        s.turns
+    }
+    fn write(mut s: Heap3, move t: str) -> u64 { s.turns += 1u64; if s.texts.len() > 3u64 { s.texts.clear() }; s.texts.push(t); s.turns }
+    fn plant(mut s: Heap3, n: u64, mut ctx: Context<Heap3>) -> u64 { s.turns += 1u64; for i in 0u64..n { s.born.push(ctx.start(Leaves3.msg_start(i))) }; if s.born.len() > 300u64 { s.born = [] }; s.turns }
+    fn sum(s: Heap3) -> str {
+        let h = 7u64
+        // In one order: between two messages the map may be packed, which sorts it.
+        let ks = s.seen.keys()
+        ks.sort()
+        for k in ks { h = blend(h ^ k) }
+        for b in s.born { h = blend(h ^ b.number) }
+        for t in s.texts { h = blend(h ^ t.len) }
+        "${s.turns} $h"
+    }
+}
+@derive(Kinds) pub enum Wood3 { Heaps3(Heaps3.Msg), Leaves3(Leaves3.Msg) }
+
+test "a crash costs the message and nothing else" (seed: u64) {
+    let ill: Vec<std.sync.Atomic<u64>> = [std.sync.Atomic.new(0u64)]
+    provide { std.sys.Clock.Live, Room = Room.Poorly(ill), std.tasks.Tasks = std.tasks.PoolTasks } {
+        let bad = local(Limits { max: 1_000_000u64, room: 20_000u64 }) { p: Pool<Wood3> =>
+            let long = std.time.seconds(20)
+            let h = Heaps3.id(1u64)
+            let x = (seed + 3u64) * 0x9E37_79B9u64
+            let bad = 0u64
+            for i in 0u64..1500u64 {
+                x = x ^ (x << 13u64); x = x ^ (x >> 7u64); x = x ^ (x << 17u64)
+                let before = pool_ask(p, h, Heaps3.msg_sum(), long)
+                let crash = (x >> 9u64) % 3u64 == 0u64
+                if crash { set(ill[0u64], 1u64) }
+                let r = match (x >> 20u64) % 8u64 {
+                    0u64 => { let t = "a line of text "; for _ in 0u64..(x >> 30u64) % 12u64 { t = "$t$t" }; pool_ask(p, h, Heaps3.msg_write(t), long) }
+                    1u64 => pool_ask(p, h, Heaps3.msg_plant((x >> 30u64) % 90u64), long)
+                    _ => pool_ask(p, h, Heaps3.msg_put(x >> 24u64), long)
+                }
+                if crash != (r is .Down) { bad += 1u64 }
+                if i % 100u64 == 99u64 { let s = shard_of(key_of(h)); shard_close(p, s); loop { if move shard_empty(p, s) is .Some(all) { shard_open(p, s, all); break } } }
+                else if crash {
+                    let after = pool_ask(p, h, Heaps3.msg_sum(), long)
+                    if !(before is .Got(a) && after is .Got(b) && a == b) { bad += 1u64 }
+                }
+            }
+            bad + pool_dead(p) - pool_crashes(p)
+        }
+        assert bad == 0u64
+    }
+}
+
+/// The next handler of any heap crashes, as often as `ill` says.
+layer Room.Poorly(ill: Vec<std.sync.Atomic<u64>>): Room needs { std.sys.Clock } {
+    fn table(_n: u64) -> u64 { 0u64 }
+    fn done(_first: u64, _n: u64) {}
+    fn enter(_id: u64) {}
+    fn leave() {}
+    fn detach(_xs: [u8]) {}
+    fn adopt(_id: u64, _xs: [u8]) {}
+    fn kill(_id: u64) {}
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn wall() -> u64 { std.time.wall_ns().to_u64() }
+    fn fault(key: u64) -> bool { if !is_born(key) && read(ill[0u64]) > 0u64 { lower(ill[0u64], 1u64); return true }; false }
+}

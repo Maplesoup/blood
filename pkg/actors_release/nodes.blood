@@ -40,6 +40,7 @@ pub layer Nodes(move g: std.sync.Mutex<Group>): release.Reach needs { std.sys.Fs
         if at == "" { return .Ok(release.Start { path: path.clone() }) }
         let secret = (std.sys.Fs.read_text(SECRET) ?? "").trim().clone()
         if secret == "" { return .Err("nodes of a group know each other by `$SECRET`, and it is not here: make it with `release group`, once, and copy it to every node") }
+        if !(std.sys.Fs.exists("release.pub") ?? false) { return .Err("nodes pass on only releases that are signed: call `release key` where releases are built, build this one again, and copy `release.pub` to every node") }
         let me = Node { number: 1u64, ip: ip_of(at), port }
         match move (try std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr { addr: me.ip.to_u32() }, port.to_u16()), std.sys.ListenOptions {})) { .Ok(l) => std.sys.Net.close_quiet(move l), .Err(_) => return .Err("$at:$port is taken, or no address of this machine") }
         let had = std.sys.Fs.read_text(NODES) ?? ""

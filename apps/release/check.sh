@@ -16,7 +16,8 @@ make() { # an edit of the first shop, as release $1
 make 1 ''; cp -r shop/history h1
 again() { rm -r shop/history; cp -r h1 shop/history; make "$1" "$2"; mv releases/shop-2.so "releases/$1.so"; }
 # Release 2 has new prices, and the words of release 1.
-again good 's/item \* 3u64/item * 4u64/; s/one: /two: /'; expect "new code: Prices$"; expect "left out: Words$"
+again good 's/item \* 3u64/item * 4u64/; s/one: /two: /'; expect "new code: Prices$"; expect "as before: Words$"; expect "to follow release 1"
+[ "$(ls releases | grep -c "^Words-")" = 1 ] && [ "$(ls releases | grep -c "^Prices-")" = 2 ] || bad "each part has a library of its own"
 again crash 's/{ item \* 3u64 }/{ let none: Vec<u64> = []; none[item] }/'
 again whole 's/^    release.serve/    let none: Vec<u64> = []; let _ = none[2]\n&/'
 again ends 's/^    release.serve.*/    if !release.leaving(seat) { return () }/'
@@ -35,10 +36,21 @@ echo "one that crashes as a whole is taken back"; refuse $A upgrade releases/who
 echo "one that ends is taken back"; refuse $A upgrade releases/ends.so --trial 5; expect "taken back: it came to its end"
 # Only those whom the bad ones crashed on have heard nothing: at most as many as it answers at a time, for each of the two.
 sleep 1; hung_up > said; [ "$(tail -1 said)" -le 32 ] || bad "somebody was turned away"; cat calls
-kill -9 $P; wait $P 2>/dev/null || true; P=""
+kill -9 $P; wait $P 2>/dev/null || true
+echo "it starts again with what was in charge last"
+$A run --port 7960 > run.log 2>&1 & P=$!; sleep 1; $A status > said; expect "release 1 in charge"
+# Release 2 was taken back above, so what is built now goes on from 1.
+cp -r shop/history h2; make 3 's/one: /three: /'; expect "release 3, to follow release 1"; rm -r h2
+$A upgrade shop-3 > said 2>&1 && bad "there is no such file"; $A upgrade releases/shop-3.so --trial 0 > said || bad "release 3 from 1"
+kill -9 $P; wait $P 2>/dev/null || true
+refuse $A run releases/shop-1.so --port 7960; expect "was in charge here last"
+$A run --port 7960 > run.log 2>&1 & P=$!; sleep 1; $A status > said; expect "release 3 in charge"
+touch releases/Words-0123456789.so releases/mine.so; $A clean > said; expect "Words-0123456789"; [ -f releases/mine.so ] && [ -f releases/shop-1.so ] && [ -f releases/shop-3.so ] || bad "clean took too much"
+kill -9 $P; wait $P 2>/dev/null || true
+$A run --port 7960 > run.log 2>&1 & P=$!; sleep 1; $A status > said; expect "release 3 in charge"; kill -9 $P; wait $P 2>/dev/null || true; P=""
 echo "with a key, only what is signed runs"; $A key > said || bad key; expect "keep it safe"; refuse $A key; expect "not replaced"
-refuse $A run releases/shop-1.so --port 7960; expect "is not signed"
-again signed 's/one: /signed: /'; mv releases/shop-2.so.sig releases/signed.so.sig; rm -r shop/history; mv releases/shop-1.so old.so; make 1 ''; [ -f releases/shop-1.so.sig ] || bad "release 1 has a signature"
+refuse $A run --port 7960; expect "is not signed"
+rm .release/last; again signed 's/one: /signed: /'; mv releases/shop-2.so.sig releases/signed.so.sig; rm -r shop/history; mv releases/shop-1.so old.so; make 1 ''; [ -f releases/shop-1.so.sig ] || bad "release 1 has a signature"
 $A run releases/shop-1.so --port 7960 > run.log 2>&1 & P=$!; sleep 1
 cp releases/signed.so releases/bent.so; cp releases/signed.so.sig releases/bent.so.sig; printf x | dd of=releases/bent.so bs=1 seek=300000 conv=notrunc 2> /dev/null
 refuse $A upgrade releases/bent.so; expect "was not signed with the key"

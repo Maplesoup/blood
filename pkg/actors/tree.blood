@@ -8,10 +8,10 @@
 ///     fn family(me: actors.Id<Work>) -> actors.Family { actors.Family { parent: .Some(actors.any(Team.id(me.number / 100))) } }
 ///     }
 ///
-/// An actor that crashes starts afresh by itself, up to `Limits.max` times in a row. Then it has fallen: it
-/// is held, with what waits for it, and its parent decides. The parent restarts it, all its kids or
+/// An actor that crashes goes on by itself as what it was before the message, up to `Limits.max` times in a row. One with a parent has then fallen: it
+/// is held, with what waits for it, and its parent decides. Restarted, it begins afresh. The parent restarts it, all its kids or
 /// those from it on, each with its own kids. When kids fall too often the parent falls itself: its kids are halted
-/// and its own parent decides in turn. One without a parent stays halted, until [[pool_revive]].
+/// and its own parent decides in turn. When one without a parent falls because its kids did, it stays halted, until [[pool_revive]].
 ///
 /// A family is a function of who the actor is, so every node knows it, whoever dies. A `Call` goes to the node that
 /// has the actor it is for. Any may get lost with a node, so whoever is down says so again until it is seen to,
@@ -132,9 +132,14 @@ priv fn become<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack
 priv fn obey<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, lane: u64, i: u64) -> bool needs { Room } {
     let order = swapped(p.slots[i].order, NONE)
     if order == NONE { return false }
-    let _ = Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, .None)
+    let seat = Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, .None)
+    // If the release that is on trial is taken back, none of this has happened.
+    let safe: Vec<u8> = []
+    if read(p.trial) != 0u64 { if seat is .Some(at) { bind.Pack.pack(at.state, mut safe.items) } }
+    let _ = move seat
     Room.kill(p.base + i)
-    p.slots[i].book.with { mut s => s.crashes = 0u64; s.since = 0u64 }
+    well_again(p, i)
+    p.slots[i].book.with { mut s => s.crashes = 0u64; s.since = 0u64; s.base.clear(); s.log.clear(); s.at = 0u64; if s.safe.len() == 0u64 && safe.len() > 0u64 { s.safe = safe.clone() } }
     put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
     if peek(p.copying) != 0u64 { list_change(p, lane, i) }
     if order == RESTART { become(p, i, LIVE); return false }

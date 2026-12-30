@@ -32,6 +32,7 @@ impl release.Extra for Actors {
     fn uses(p: release.Plan) -> bool { kinds_in(p.names).len() > 0u64 }
     fn packages() -> Vec<str> { ["actors"] }
     fn part_of(name: str) -> str { kind_at(name) }
+    fn body_of(names: Vec<str>, part: str, number: u64) -> str { if names.contains("$part.Protocol_for_Msg") { "actors.a_body<$part.Msg>(${number}u64)" } else { "" } }
     fn face(last: str) -> bool { last == "id" || last.starts_with("msg_") }
 
     fn set_up(mut p: release.Plan) {
@@ -49,10 +50,12 @@ impl release.Extra for Actors {
         p.under.push("actors.RegionSys"); p.symbols.push("actors_*")
         p.made.push("actors.told<${lists[0]}>()"); p.made_needs.push("actors.Past")
         // Until something else is known, no state has changed.
-        if !release.file_of(p, PAST).contains("fn release() -> u64 { ${p.number}u64 }") {
+        let (have, mark) = (release.file_of(p, PAST), if p.was == "" { 0u64 } else { release.mark_of(p.was) })
+        if !have.contains("fn release() -> u64 { ${p.number}u64 }") || !have.contains("fn after() -> u64 { ${mark}u64 }") {
             let was = read_record(p.was)
-            release.write(mut p, PAST, past_file(if p.was == "" { .None } else { .Some(was.clone()) }, if p.was == "" { 0u64 } else { release.mark_of(p.was) }, was, [], [], [], p.pack))
-            release.write(mut p, CHANGE, ""); release.write(mut p, LAST, "")
+            // One more that follows the same release needs the same steps.
+            if !have.contains("fn after() -> u64 { ${mark}u64 }") { release.write(mut p, CHANGE, ""); release.write(mut p, LAST, "") }
+            release.write(mut p, PAST, past_file(if p.was == "" { .None } else { .Some(was.clone()) }, p.number, mark, was, [], [], [], p.pack))
             p.again = true
         }
     }
@@ -73,14 +76,14 @@ impl release.Extra for Actors {
         else {
             let more = change_steps(was, now, kinds, good, p.pack, have)
             release.write(mut p, LAST, last_file(was, now, kinds, p.pack))
-            if more != "" { release.write(mut p, CHANGE, if have == "" { "/// How the actors of release ${was.release} become those of this one, and back. Write what the compiler finds missing.\nnamespace ${p.pack}.history\n$more" } else { "$have$more" }) }
+            if more != "" { release.write(mut p, CHANGE, if have == "" { "/// How the actors of release ${was.release} become those of this one, and back. Write it where it says `fill_in`.\n/// Types are named in full, as in `${p.pack}.${short(kinds[0].state)}`.\nnamespace ${p.pack}.history\n$more" } else { "$have$more" }) }
         }
-        let past = past_file(.Some(was.clone()), release.mark_of(p.was), now, kinds, good, without, p.pack)
+        let past = past_file(.Some(was.clone()), p.number, release.mark_of(p.was), now, kinds, good, without, p.pack)
         if release.file_of(p, PAST) != past { release.write(mut p, PAST, past); p.again = true }
         if release.file_of(p, CHANGE).contains("fill_in(") {
             let names = ""
             for k in kinds { if names != "" { names.push(", ") }; names.push("`${k.name}`") }
-            p.no.push("the state of $names has changed since release ${was.release}: say in `history/change.blood` how the old one becomes the new one, and back, where it says `fill_in`. Then call `release build` again")
+            p.no.push("the state of $names has changed since release ${was.release}: say in `${p.dir}/history/change.blood` how the old one becomes the new one, and back, where it says `fill_in`. Then call `release build` again")
         }
     }
 
@@ -100,6 +103,7 @@ impl release.Extra for Actors {
         [me, p.ms, (ip << 16u64) | (p.port + p.slot), seed, seed_at, if p.look { 1u64 } else { 0u64 }]
     }
 
+    fn usage() -> str { "release run [LIBRARY] --at IP [--join IP:PORT]   run a program of actors as a node, at --port\nrelease group                    make what the nodes know each other by\nrelease forget NODE              one that will not come back\nrelease build .. --for-good KIND its actors cannot go back\nrelease build .. --without KIND  it may go, or one message of it, KIND.message" }
     /// `release group` makes what the nodes of a group know each other by.
     fn verb(verb: str, random: [u8]) -> Vec<(str, str, bool)> { if verb == "group" { [(SECRET, "${std.enc.hex_str(random)}\n", true)] } else { [] } }
 
@@ -113,10 +117,10 @@ impl release.Extra for Actors {
     fn judge(new: release.Sight, old: release.Sight, before: release.Sight) -> str {
         if new.n[11] > 0u64 { "what runs beside its actors crashed" }
         else if new.n[9] > 0u64 { "its steps from the release before, or back to it, fail for ${new.n[9]} actors" }
-        else if new.n[6] > old.n[6] { "${new.n[6]} actors crashed for good" }
+        else if new.n[6] > old.n[6] { "${new.n[6]} actors crash on every message, or are down" }
         // Going back loses what is for kinds that only the newer release has.
         else if new.n[7] > 0u64 && new.n[0] == 0u64 && new.release > old.release { "${new.n[7]} messages or actors were lost" }
         else { "" }
     }
-    fn tell(s: release.Sight) -> str { "${s.n[5]} actors in ${s.n[4]} of 64 groups, ${s.n[6]} down, ${s.n[7]} lost, ${s.n[8]} questions and timers open${if s.n[10] > 0u64 { ", steps tried on ${s.n[10]} more" } else { "" }}" }
+    fn tell(s: release.Sight) -> str { "${s.n[5]} actors in ${s.n[4]} of 64 groups, ${s.n[6]} that crash all the time or are down, ${s.n[7]} messages lost, ${s.n[8]} questions and timers open${if s.n[10] > 0u64 { ", steps tried on ${s.n[10]} more" } else { "" }}" }
 }

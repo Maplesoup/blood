@@ -30,7 +30,7 @@ make() { # NAME, an edit of the program, an edit of the steps
   rm -r bank/history; cp -r h1 bank/history; sed -e "$2" "$R/apps/release/live/bank.txt" > bank/main.blood; if $A build bank > said 2>&1; then bad "$1 has a step to write"; fi; expect fill_in
   sed -i -e 's/currency: fill_in()/currency: "GBP"/' -e 's/payments: fill_in()/payments: 0/' -e 's/post: fill_in()/post: "unknown"/' -e "$3" bank/history/change.blood
   $A build bank > said 2>&1 || bad "$1"; mv releases/bank-2.so "releases/$1.so"; }
-make good '' ''; expect 'new code: Bank$'; expect 'left out: Till$'
+make good '' ''; expect 'new code: Bank$'; expect 'as before: Till$'
 # One with a kind that is new, whose actors get 500 orders at once and more all the time.
 make bar 's/^@derive(actors.Kinds)/@derive(bind.Pack) pub struct Tab { n: u64 = 0 }\n@derive(actors.Actor)\npub service Bar {\n    fn start(_me: actors.Id<Tab>) -> Tab { Tab {} }\n    fn order(mut s: Tab, n: u64) { s.n += n }\n    fn total(s: Tab) -> u64 { s.n }\n}\n&/; s/Till(Till.Msg) }/Till(Till.Msg), Bar(Bar.Msg) }/; s/^fn begin(.*{$/&\n    if !first { for i in 0u64..500u64 { actors.pool_send(p, Bar.id(i), Bar.msg_order(1u64)) }; let sum = 0u64; for i in 0u64..500u64 { if actors.pool_ask(p, Bar.id(i), Bar.msg_total(), std.time.seconds(20)) is .Got(n) { sum += n } }; let _ = try std.sys.Fs.write("bar", std.bytes.of_str("$sum")) }/; s/^    while !actors.pool_over(p) {/&\n        actors.pool_send(p, Bar.id(actors.pool_handled(p) % 500u64 + 1_000u64), Bar.msg_order(1u64))/' ''
 expect "new code: Bank, Bar$"
@@ -38,8 +38,8 @@ make crash 's/fn balance(s: Acc) -> u64 { s.paid }/fn balance(s: Acc) -> u64 { l
 # Release 3 has new code for the tills alone, and takes that of the bank, which crashes, from release 2.
 cp releases/crash.so releases/bank-2.so
 sed -i -e 's/ME: u64 = 2u64/ME: u64 = 3u64/' -e 's/fn tally(s: Desk) -> (u64, u64) { (/fn tally(s: Desk) -> (u64, u64) { let _ = s.x; (/' bank/main.blood
-$A changes bank > said || bad changes; expect "Bank is as in .bank-2.so"; expect "Till has new code"
-$A build bank > said 2>&1 || bad "release 3"; expect "new code: Till$"; expect "left out: Bank$"
+$A changes bank > said || bad changes; expect "Bank is as in release 2"; expect "Till has new code"
+$A build bank > said 2>&1 || bad "release 3"; expect "new code: Till$"; expect "as before: Bank$"
 make whole 's/^    while !actors.pool_over(p) {/&\n        if ME == 2u64 \&\& !first { std.sys.Clock.sleep(std.time.millis(200)); let none: Vec<u64> = []; let _ = none[ME] }/' ''
 make up '' 's/^pub fn acc_up(.*{$/&\n    let none: Vec<u64> = []\n    let _ = if s.ref == "account number 77" { none[0] } else { 0 }/'
 make down '' 's/^pub fn acc_down(.*{$/&\n    let none: Vec<u64> = []\n    let _ = if s.ref == "account number 78" { none[0] } else { 0 }/'
@@ -50,16 +50,16 @@ total() { n=0; t=0; while [ $n -lt 4 ] && [ $t -lt 300 ]; do t=$((t+1)); if $A s
 WHOLE="paid 400000 answered 400000 silent 0 homes 5000"
 begin "a good release takes over"; $A upgrade releases/good.so --trial 1 > said || bad upgrade; total 2 "$WHOLE"
 begin "there and back, twice"; for i in 1 2; do $A upgrade releases/good.so --trial 0 > said || bad upgrade; $A rollback > said || bad rollback; done; total 1 "$WHOLE"
-begin "one that crashes is taken back"; refuse $A upgrade releases/crash.so --trial 5; expect "taken back: it crashed"; total 1 "homes 5000"
+begin "one that crashes is taken back"; refuse $A upgrade releases/crash.so --trial 5; expect "taken back: it crashed"; total 1 "paid 400000 .*homes 5000"
 begin "one that crashes beside its actors is taken back"; refuse $A upgrade releases/whole.so --trial 3; expect "taken back: what runs beside"; total 1 "$WHOLE"
 begin "one whose up crashes changes nothing"; refuse $A upgrade releases/up.so --trial 1; expect "nothing has been changed: its steps"; total 1 "$WHOLE"
 begin "one whose down crashes changes nothing"; refuse $A upgrade releases/down.so --trial 1; expect "nothing has been changed: its steps"; total 1 "$WHOLE"
 begin "a kind that is new, there and back"; rm -f bar; $A upgrade releases/bar.so --trial 1 > said || bad upgrade; for i in 1 2 3 4 5 6 7 8 9; do [ -f bar ] || sleep 1; done; [ "$(cat bar)" = 500 ] || bad "500 orders"
 $A rollback > said || bad rollback; total 1 "$WHOLE"
-echo "code from two libraries at once, and a crash in what was left out"; rm -f releases/bank-2.so
-refuse $A run releases/bank-3.so --port 7950; expect "is not there: keep the two together"
-cp releases/good.so releases/bank-2.so; refuse $A run releases/bank-3.so --port 7950; expect "that is another file now"
-cp releases/crash.so releases/bank-2.so; rm -rf .release count counted; $A run releases/bank-3.so --port 7950 > run.log 2>&1 & P=$!; sleep 1.3
+echo "code from two libraries at once, and a crash in what was left out"; B=releases/$(sed -n "s/^file \(Bank-[^ ]*\) .*/\1/p" releases/bank-3.txt); mv "$B" kept; rm -rf .release
+refuse $A run releases/bank-3.so --port 7950; expect "is not there: keep all files"
+cp releases/good.so "$B"; refuse $A run releases/bank-3.so --port 7950; expect "is another file now"
+mv kept "$B"; rm -rf .release count counted; $A run releases/bank-3.so --port 7950 > run.log 2>&1 & P=$!; sleep 1.3
 total 3 "silent [1-9]"; [ "$(awk '{print $4 + $6}' said)" = 400000 ] || bad "every question ends"
 begin "nobody watches the trial any more"; $A upgrade releases/good.so --trial 60 > /dev/null 2>&1 & K=$!; sleep 1.5; kill -9 $K; sleep 1; $A status > said; expect "on trial"; $A rollback > said || bad rollback
 P=$(pgrep -f "$A run" | head -1); total 1 "$WHOLE"

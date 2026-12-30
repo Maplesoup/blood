@@ -8,6 +8,8 @@ priv const CRASHES: u64 = 5u64
 priv const SHARE: u64 = 4u64
 /// Threads for ports, besides those for releases.
 priv const PORTS: u64 = 4u64
+/// Which release is in charge in this folder: see [[in_charge]].
+priv const LAST: str = ".release/last"
 
 /// A library that was loaded. `text` is what it says it is made of, and `code` that of the parts that it leaves out.
 priv struct Loaded { release: Release, path: str, text: str, number: u64, code: Vec<std.hot.Sealed> }
@@ -127,7 +129,7 @@ priv fn on_shelf(shelf: std.sync.Mutex<Vec<Shelf>>, hash: str, number: u64) -> O
     shelf.with { mut all => let found: Option<std.hot.Sealed> = .None; for s in all { if s.hash == hash { for (k, b) in s.bodies { if k == number { found = .Some(b) } } } }; found }
 }
 /// A line of a text for each part that is left out: its number, the library that has it, and that one's hash.
-pub fn kept_in(text: str) -> Vec<Where> { let out: Vec<Where> = []; for l in text.lines() { let w = l.split(" "); if w.len() == 4u64 && w[0] == "kept" { out.push(Where { number: num(w[1]), print: "", file: w[2].clone(), hash: w[3].clone() }) } }; out }
+pub fn kept_in(text: str) -> Vec<Where> { let out: Vec<Where> = []; for l in text.lines() { let w = l.split(" "); if w.len() == 4u64 && w[0] == "kept" { out.push(Where { number: num(w[1]), file: w[2].clone(), hash: w[3].clone() }) } }; out }
 pub fn number_in(text: str, what: str) -> u64 { for l in text.lines() { let (a, b) = cut(l, " "); if a == what { return num(b) } }; 0u64 }
 /// Loads a library, and finds the code of the parts that it leaves out: in what has been loaded, or in libraries beside it.
 priv fn look_into<X: Extra>(path: str, shelf: std.sync.Mutex<Vec<Shelf>>, trust: str) -> Result<Loaded, str> needs { std.sys.Fs } {
@@ -143,19 +145,20 @@ priv fn look_into<X: Extra>(path: str, shelf: std.sync.Mutex<Vec<Shelf>>, trust:
         if on_shelf(shelf, k.hash, k.number) is .None {
             let beside = if dir == "" { k.file.clone() } else { "$dir/${k.file}" }
             let b = bytes_of(beside)
-            if b.len() == 0u64 { return .Err("`$path` leaves out what has not changed since `$beside`, and that is not there: keep the two together") }
-            if hash_of(b.view_of()) != k.hash { return .Err("`$path` leaves out what has not changed since `$beside`, and that is another file now") }
-            if made_by<X>(beside, b.view_of(), shelf, trust) is .Err(why) { return .Err(why) }
+            if b.len() == 0u64 { return .Err("`$beside` belongs to `$path`, and is not there: keep all files of `releases` together") }
+            if hash_of(b.view_of()) != k.hash { return .Err("`$beside` belongs to `$path`, and is another file now") }
+            // Whoever signed this library signed that hash with it.
+            if load_it(beside, b.view_of(), k.hash, shelf) is .Err(why) { return .Err(why) }
         }
-        code.push(on_shelf(shelf, k.hash, k.number) ?? { return .Err("`$path` leaves out a part that `${k.file}` does not have") })
+        code.push(on_shelf(shelf, k.hash, k.number) ?? { return .Err("`$path` needs a part that `${k.file}` does not have") })
     }
     .Ok(Loaded { release: own.release, path: path.clone(), number: number_in(text, "release"), text, code: move code })
 }
 
-/// The part of a text that says what a release is made of, without its number and what it leaves out.
+/// The part of a text that says what a release is made of, without its number and where its parts are.
 pub fn made_of(text: str) -> str {
     let out = ""
-    for line in text.lines() { if line.starts_with("release ") || line.starts_with("after ") || line.starts_with("step ") || line.starts_with("kept ") { continue }; out.push(line); out.push("\n") }
+    for line in text.lines() { if line.starts_with("release ") || line.starts_with("after ") || line.starts_with("follows ") || line.starts_with("step ") || line.starts_with("kept ") { continue }; out.push(line); out.push("\n") }
     out
 }
 /// A number for that, by which one release knows the other.
@@ -165,13 +168,23 @@ pub fn mark_of(text: str) -> u64 { let h = std.hash.blake3(std.bytes.of_str(made
 pub fn unfit<X: Extra>(now: str, next: str) -> str {
     let (a, b) = (number_in(now, "release"), number_in(next, "release"))
     if b == a { return "release $a runs already" }
-    if b == a + 1u64 { if number_in(next, "after") != mark_of(now) { return "it was made to follow another release $a than the one that runs" }; return Extra.fit<X>(now, next) }
-    if b + 1u64 == a { if number_in(now, "after") != mark_of(next) { return "the release that runs was made to follow another release $b than this one" }; return Extra.fit<X>(now, next) }
-    "it is release $b and release $a runs: a program goes one release at a time"
+    if b > a {
+        let f = number_in(next, "follows")
+        if f != a { return "it is release $b, which was made to follow ${if f == 0u64 { "none" } else { "release $f" }}, and release $a runs. Build one that follows that: `release build PACKAGE --after $a`" }
+        if number_in(next, "after") != mark_of(now) { return "it was made to follow another release $a than the one that runs" }
+        return Extra.fit<X>(now, next)
+    }
+    let f = number_in(now, "follows")
+    if f != b { return "it is release $b and release $a runs, which can only go back to ${if f == 0u64 { "none" } else { "release $f" }}" }
+    if number_in(now, "after") != mark_of(next) { return "the release that runs was made to follow another release $b than this one" }
+    Extra.fit<X>(now, next)
 }
 
 // ---- Orders ----
 
+priv const NO_BACK: str = "nothing else has been in charge since the program was started. `release upgrade LIBRARY` with the release before goes there"
+/// See `when_free`.
+priv const FULL: str = "too many releases are still finishing what they have begun"
 priv const TRIAL_ON: str = "no: a change is under way, see `release status`"
 
 /// What the one who drives a change has this node do: `load` the next release for a trial, or have it only `look`; go `back` to the one before;
@@ -188,7 +201,7 @@ priv fn order<X: Extra>(mut d: Desk, seats: Vec<Seat>, verb: str, opened: Option
     if verb == "drop" { if d.trial is .Some(t) { seat_leave(seats[d.runs[t].seat]); d.trial = .None; d.said = "a release was taken back during its trial" }; return "ok" }
     if verb == "back" {
         if d.trial is .Some(_) { return TRIAL_ON }
-        let (Option.Some(w), Option.Some(i)) = (d.back, d.now) else { return "no: there is nothing to go back to" }
+        let (Option.Some(w), Option.Some(i)) = (d.back, d.now) else { return "no: $NO_BACK" }
         let why = unfit<X>(d.all[d.runs[i].what].text, d.all[w].text)
         if why != "" { return "no: $why" }
         return start<X>(mut d, seats, w, jobs, ms, false)
@@ -207,7 +220,7 @@ priv fn order<X: Extra>(mut d: Desk, seats: Vec<Seat>, verb: str, opened: Option
     "no: `$verb` is not an order"
 }
 priv fn start<X: Extra>(mut d: Desk, seats: Vec<Seat>, what: u64, jobs: std.sync.Channel<Job>, ms: u64, look: bool) -> str {
-    let .Some(r) = begin<X>(mut d, seats, what, jobs, ms, look) else { return "no: too many releases are still finishing what they have begun" }
+    let .Some(r) = begin<X>(mut d, seats, what, jobs, ms, look) else { return "no: $FULL" }
     d.heard = ms
     if look { d.look = .Some(r); return "ok" }
     if d.now is .Some(i) { d.trial = .Some(r); d.before = sight(d, seats, i) } else { d.now = .Some(r) }
@@ -284,6 +297,7 @@ pub fn stay<X: Extra>(path: str, l: std.os.Fd, word: str, port: u64, options: Ve
     let one = Option.Some(move first)
     let ms = wall_ms()
     let _ = std.sync.Shared.with(all) { a => a.desk.with { mut d => order<X>(mut d, a.seats, "load", one, jobs, ms) } }
+    std.sync.Shared.with(all) { a => in_charge<X>(a) }
     scope {
         let ts: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
         for _ in 0u64..SLOTS + PORTS { ts.push(fork { runner(jobs, all) }) }
@@ -339,7 +353,7 @@ priv fn here<X: Extra>(a: Staying, jobs: std.sync.Channel<Job>, trust: str, line
     if verb == "others" { return Reply {} }
     if verb == "can" { return Reply { no: can<X>(a, rest, trust) } }
     if verb == "back?" { return a.desk.with { mut d =>
-        let (Option.Some(b), Option.Some(i)) = (d.back, d.now) else { return Reply { no: "there is nothing to go back to" } }
+        let (Option.Some(b), Option.Some(i)) = (d.back, d.now) else { return Reply { no: NO_BACK.clone() } }
         Reply { no: if d.trial is .Some(_) { "a change is under way" } else { unfit<X>(d.all[d.runs[i].what].text, d.all[b].text) }, text: "${d.all[b].number}" }
     } }
     if verb == "number" { return match move look_into<X>(rest, a.shelf, trust) { .Err(no) => Reply { no }, .Ok(x) => Reply { text: "${x.number}" } } }
@@ -361,10 +375,31 @@ priv fn here<X: Extra>(a: Staying, jobs: std.sync.Channel<Job>, trust: str, line
         Reply { no: if s.ended { "it could not run" } else { Extra.judge<X>(s, idle, idle) }, text: "${Extra.shown<X>(s)}" }
     } }
     if verb == "unlook" { a.desk.with { mut d => if d.look is .Some(i) { seat_leave(a.seats[d.runs[i].seat]) }; d.look = .None }; return Reply {} }
-    if verb == "back" || verb == "drop" || verb == "finish" { return done_or(a.desk.with { mut d => d.heard = ms; let none: Option<Loaded> = .None; order<X>(mut d, a.seats, verb, none, jobs, ms) }) }
+    if verb == "finish" {
+        let r = done_or(a.desk.with { mut d => d.heard = ms; let none: Option<Loaded> = .None; order<X>(mut d, a.seats, verb, none, jobs, ms) })
+        if r.no == "" { in_charge<X>(a) }
+        return r
+    }
+    if verb == "back" || verb == "drop" { return done_or(a.desk.with { mut d => d.heard = ms; let none: Option<Loaded> = .None; order<X>(mut d, a.seats, verb, none, jobs, ms) }) }
     Reply { no: "`$verb` is not an order" }
 }
 priv fn done_or(r: str) -> Reply { if r.starts_with("no: ") { Reply { no: r[4u64..r.len()].clone() } } else { Reply { text: r.clone() } } }
+
+/// Writes down which release is in charge here, for when the program is started again, and which was before it, with the files of both.
+priv fn in_charge<X: Extra>(a: Staying) needs { std.sys.Fs } {
+    let all = a.desk.with { mut d =>
+        let v: Vec<(str, u64, str, str)> = []
+        if d.now is .Some(i) { let l = d.all[d.runs[i].what]; v.push(("now", l.number, l.path.clone(), l.text.clone())) }
+        if d.back is .Some(b) { let l = d.all[b]; v.push(("before", l.number, l.path.clone(), l.text.clone())) }
+        v
+    }
+    let out = ""
+    let had = "\n${read_or(LAST, "")}"
+    for (what, number, path, text) in all { out.push("$what $number $path\n${files_of<X>(path, text)}") }
+    // Started again, it does not know what was before it, and this file still does.
+    if all.len() == 1u64 && had.starts_with("\nnow ${all[0].1} ${all[0].2}\n") { if (try had.find("\nbefore ")) is .Ok(i) { out.push(had[i + 1u64..had.len()]) } }
+    let _ = put(LAST, out)
+}
 
 /// The library at `path` and those that it borrows from, with what is beside each.
 priv fn files_of<X: Extra>(path: str, text: str) -> str needs { std.sys.Fs } {

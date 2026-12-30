@@ -19,7 +19,7 @@ if [ -n "$OLD" ]; then cp -r "$OLD/releases" "$OLD/release.pub" "$OLD/.release" 
   $A key > said; $A group > said
   sed -f "$R/apps/release/live/first.sed" "$R/apps/release/live/bank.txt" > bank/main.blood; $A build bank > said 2>&1 || bad "release 1"; cp -r bank/history h1
   make() { # NAME, an edit of the program, an edit of the steps
-    rm -f bank/history/change.blood bank/history/last.blood; cp h1/* bank/history/; sed -e "$2" "$R/apps/release/live/bank.txt" > bank/main.blood
+    rm -r bank/history; cp -r h1 bank/history; sed -e "$2" "$R/apps/release/live/bank.txt" > bank/main.blood
     if $A build bank > said 2>&1; then bad "$1 has a step to write"; fi; expect fill_in
     sed -i -e 's/currency: fill_in()/currency: "GBP"/' -e 's/payments: fill_in()/payments: 0/' -e 's/post: fill_in()/post: "unknown"/' -e "$3" bank/history/change.blood
     $A build bank > said 2>&1 || bad "$1"; mv releases/bank-2.so "releases/$1.so"; mv releases/bank-2.so.sig "releases/$1.so.sig"; }
@@ -30,7 +30,7 @@ if [ -n "$OLD" ]; then cp -r "$OLD/releases" "$OLD/release.pub" "$OLD/.release" 
 fi
 for i in 1 2 3; do mkdir -p n$i/.release; cp release.pub n$i/; cp .release/group n$i/.release/; done
 node() { i=$1; shift; cd "$D/n$i"; "$A" run "$@" --at 127.0.0.1 > run.log 2>&1 & P=$!; cd "$D"; sleep 1.5; }
-begin() { echo "$1"; kill -9 $P1 $P2 $P3 2>/dev/null || true; sleep 0.3; for i in 1 2 3; do rm -f n$i/.release/nodes n$i/count n$i/counted n$i/poison; done
+begin() { echo "$1"; kill -9 $P1 $P2 $P3 2>/dev/null || true; sleep 0.3; for i in 1 2 3; do rm -f n$i/.release/nodes n$i/.release/last n$i/count n$i/counted n$i/poison; done
   node 1 "$D/releases/bank-1.so" --port 8100; P1=$P; node 2 --port 8200 --join 127.0.0.1:8100; P2=$P; node 3 --port 8300 --join 127.0.0.1:8200; P3=$P; up 3; }
 up() { t=0; while at 1 status; [ "$(grep "in charge" said | grep -vc " 0 of 64 groups")" != "$1" ]; do sleep 0.2; t=$((t+1)); [ $t -lt 100 ] || bad "$1 nodes should be up"; done; }
 total() { # what release $1 has counted, asked on node $3
@@ -51,9 +51,9 @@ while ! (cd n1; "$A" status 2>/dev/null) | grep -q "release 2 on trial" || ! (cd
 touch n1/poison; wait $U; rm -f n1/poison; [ ! -f through ] || bad "it should not get through"; expect "node 1: what runs beside"; expect "all nodes are back"; runs 1; total 1 "$WHOLE"
 begin "one node is away, and nothing changes"; kill -9 $P2; refuse 1 upgrade "$D/releases/good.so"; expect "nothing has been changed"; expect "node 2: .*does not answer"; runs 1 2
 at 1 forget 2 || bad forget; at 1 upgrade "$D/releases/good.so" --trial 0 || bad upgrade; expect "all 2 nodes run release 2"
-echo "it comes back, and gets what the others run"; node 2 "$D/releases/bank-1.so" --port 8200; P2=$P; up 3; runs 2
+echo "it comes back, and gets what the others run"; node 2 --port 8200; P2=$P; up 3; runs 2
 begin "whoever carries it out dies"; (at 1 upgrade "$D/releases/good.so" --trial 6 || true) & t=0
 while ! (cd n3; "$A" status 2>/dev/null) | grep -q "release 2 on trial" || ! (cd n3; "$A" status) | grep -q "release 2 in charge"; do sleep 0.2; t=$((t+1)); [ $t -lt 200 ] || break; done
 kill -9 $P1; sleep 20; at 3 status || true; expect "does not answer"; [ "$(grep -c "release 1 in charge" said)" = 2 ] || bad "both others should run release 1"
-node 1 "$D/releases/bank-1.so" --port 8100; P1=$P; up 3; runs 1; at 3 upgrade "$D/releases/good.so" --trial 0 || bad upgrade; runs 2
+node 1 --port 8100; P1=$P; up 3; runs 1; at 3 upgrade "$D/releases/good.so" --trial 0 || bad upgrade; runs 2
 echo "release, on nodes: ok"

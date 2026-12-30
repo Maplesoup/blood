@@ -46,7 +46,7 @@ prop "start: whoever starts one can use it at once, and so can those told of it"
     for (who, other) in [(a, "t2"), (b, "t1")] { for l in w.look(who, Tills4.msg_log()) { w.check(l == "paid" || l == other, "nobody is missing") } }
 }
 
-prop "start: after a crash it has what it was started with" {
+prop "start: after a crash it is what it was before the message" {
     let w: World<Street> = world()
     let v = w.start(Vaults.msg_start("al", 7u64))
     let u = w.start(Vaults.msg_start("bo", 9u64))
@@ -83,7 +83,7 @@ test "start: in a pool, also with crashes and a second try, and after a move" {
                 set(ill[0u64], 1u64)
                 let c = pool_ask(p, v, Vaults.msg_charge(1u64), long)
                 let d = if retry == 0u64 { c is .Down } else { c is .Got(true) }
-                // It leaves without a state, and comes back.
+                // The crash cost it the message and nothing else, also where it goes.
                 let shard = shard_of(key_of(v))
                 shard_close(p, shard)
                 let moved: Vec<(u64, Kept)> = []
@@ -91,7 +91,7 @@ test "start: in a pool, also with crashes and a second try, and after a move" {
                 let e = moved.len() == 1u64
                 shard_open(p, shard, moved)
                 let f = pool_ask(p, v, Vaults.msg_money(), long)
-                let g = if retry == 0u64 { f is .Got(7) } else { f is .Got(6) }
+                let g = if retry == 0u64 { f is .Got(8) } else { f is .Got(7) }
                 a && d && e && g && pool_ask(p, v, Vaults.msg_owner(), long) is .Got("al")
             }
             assert ok
