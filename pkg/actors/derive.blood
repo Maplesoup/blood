@@ -12,7 +12,7 @@ namespace actors
         Protocol, bind.Pack, std.Vec, std.Malformed, std.Option, Id, Asker, Context, RawOut, Told, Asked, Then, Reply, Answer, Parcel, Family, id_new, id_at, any_at, knows_only,
         pack_in, pack_in_text, pack_in_blob, pack_in_word, pack_in_id, pack_in_tag, unpack_from, unpack_from_text, unpack_from_blob, unpack_from_word, unpack_from_id, unpack_from_tag, new_context, told_of, asked_of, then_of, new_parcel,
         nobody, late, late_each, opened_each, tale_each, Later, later_of, give_later, give_later_text, give_later_blob, give_later_word, give_later_id, is_down, Start, start_of, ItsIdComesFromStart, never_begins, opened, opened_text, opened_blob, opened_word, opened_id, answer, answer_text, answer_blob, answer_word, answer_id, no_buffer, text_buffer, blob_buffer, close_context, give_answer,
-        no_family, swap_state, state_of, state_in, not_a_message, pack_tag, unpack_tag, tale_begin, tale_word, tale_id, tale_text, tale_flag, tale_other, tale_reply, tale_reply_word, tale_reply_flag, tale_end, unnamed, ItGetsAnAnswer, ItTakesNoReply, ThePoolCallsIt,
+        no_family, swap_state, a_body, fits_none, state_of, state_in, not_a_message, pack_tag, unpack_tag, tale_begin, tale_word, tale_id, tale_text, tale_flag, tale_other, tale_reply, tale_reply_word, tale_reply_flag, tale_end, unnamed, ItGetsAnAnswer, ItTakesNoReply, ThePoolCallsIt,
     ],
 )
 pub trait Actor {}
@@ -29,7 +29,7 @@ pub trait Jobs {}
 @deriver(
     actors.derive_kinds,
     outputs: ["impl bind.Pack for {T}", "impl actors.Protocol for {T}"],
-    uses: [Protocol, bind.Pack, std.Option, Id, kind_in, next_kind, no_family, swap_state, two_texts, not_a_message, not_here, pack_tag, unpack_tag, nobody, no_buffer, text_buffer, blob_buffer, unnamed],
+    uses: [Protocol, bind.Pack, std.Option, Id, kept_start, kept_handle, kept_family, kept_child_fell, no_bodies, more_bodies, kept_fits, fits_all, fits_none, kind_in, next_kind, no_family, swap_state, two_texts, not_a_message, not_here, pack_tag, unpack_tag, nobody, no_buffer, text_buffer, blob_buffer, unnamed],
 )
 pub trait Kinds {}
 
@@ -467,6 +467,9 @@ priv fn protocol_impl(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.I
         fell = std.meta.push_expr(mut b, .EnumInit { ty: opt, type_args: [u.msg_ty], variant: "Some", fields: [init("value", m)] })
     }
     fns.push(std.meta.ImplFn { name: "child_fell", overflow: .Default, body: fell })
+    let k2 = number(mut b, u.kind)
+    fns.push(std.meta.ImplFn { name: "fits", overflow: .Default, body: run_fn(mut b, u.s, "actors.fits_none", [], [])? })
+    fns.push(std.meta.ImplFn { name: "bodies", overflow: .Default, body: run_fn(mut b, u.s, "actors.a_body", [u.msg_ty], [rd(k2)])? })
     // buffer, asker, asked_by, answered, read
     let slice = std.meta.push_ty(mut b, .Scalar { kind: .U8 })
     let bytes = std.meta.push_ty(mut b, .Slice { elem: slice })
@@ -475,10 +478,9 @@ priv fn protocol_impl(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.I
     let asked: Vec<std.meta.MatchArm> = []
     let answered: Vec<std.meta.MatchArm> = []
     let reads: Vec<std.meta.MatchArm> = []
-    let tag = 1u64
     for o in ops {
         if !is_message(o) { continue }
-        tag += 1u64
+        let tag = say_number(o.name)
         // buffer: known only when all but at most one part own nothing.
         let owner: Option<u64> = .None
         let many = false
@@ -698,13 +700,6 @@ priv fn before_start(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.Ex
 
 priv fn a_fn(name: str, move params: Vec<std.meta.ParamSig>, ret: std.meta.Ty, body: std.meta.Expr) -> std.meta.Item { .Fn { name: name.clone(), params, return_type: ret, needs: [], overflow: .Default, body } }
 
-priv fn tag_of(ops_name: str, u: U) -> u64 fails { std.meta.Refused } {
-    let (_, ops) = plan_actor(u.s)?
-    let tag = 1u64
-    for o in ops { if is_message(o) { tag += 1u64; if o.name == ops_name { return tag } } }
-    0u64
-}
-
 /// `id(number) -> Id<State>`.
 priv fn id_fn(mut b: std.meta.Builder, u: U) -> std.meta.Item fails { std.meta.Refused } {
     let word = std.meta.push_ty(mut b, .Scalar { kind: .U64 })
@@ -727,7 +722,7 @@ priv fn parcel_fn(mut b: std.meta.Builder, u: U, o: Op, skip: u64, name: str, re
     for i in skip..o.parts.len() { params.push(part_param(o.parts[i])) }
     let pl = spot(mut b, "p__")
     let k = number(mut b, u.kind)
-    let tag = number(mut b, tag_of(o.name, u)?)
+    let tag = number(mut b, say_number(o.name))
     let stmts: Vec<std.meta.Expr> = [run_fn(mut b, u.s, "actors.pack_in_tag", [], [io(pl), rd(k), rd(tag)])?]
     for i in skip..o.parts.len() { let v = std.meta.param(mut b, (i - skip).to_u32()); stmts.push(put_in(mut b, u, pl, o.parts[i], v)?) }
     let made = run_fn(mut b, u.s, make, types, [mv(pl)])?
@@ -851,7 +846,16 @@ priv fn write_kinds(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let blanks: Vec<std.meta.MatchArm> = []
     let begins: Vec<std.meta.MatchArm> = []
     let kinds: Vec<std.meta.MatchArm> = []
+    let p4 = std.meta.param(mut b, 4u32)
+    let out = kept_kinds()
+    let bodies = run_fn(mut b, s, "actors.no_bodies", [], [])?
+    let fits = run_fn(mut b, s, "actors.fits_none", [], [])?
     for v in sorts {
+        // Whether its code is elsewhere, and where among those that are.
+        let kept: Option<u64> = .None
+        for i in 0u64..out.len() { if out[i] == v.number { kept = .Some(i) } }
+        if kept is .Some(i) { let at = number(mut b, i); let one = run_fn(mut b, s, "actors.kept_fits", [v.ty], [rd(p0), rd(at)])?; fits = run_fn(mut b, s, "actors.fits_all", [], [rd(fits), rd(one)])? }
+        if kept is .None { let one = member(mut b, proto, "bodies", [v.ty], []); bodies = run_fn(mut b, s, "actors.more_bodies", [], [mv(bodies), mv(one)])? }
         let its = number(mut b, v.number)
         kinds.push(sort_arm(mut b, s, v, "_a__", its))
         let l7 = spot(mut b, "a__")
@@ -862,12 +866,12 @@ priv fn write_kinds(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
         begins.push(sort_arm(mut b, s, v, "a__", is_first))
         let yes = std.meta.push_expr(mut b, .Lit { lit: .Bool { value: true } })
         knows.push(numbered_arm(mut b, v.number, yes))
-        let st = member(mut b, proto, "start", [v.ty], [rd(p0)])
+        let st = if kept is .Some(i) { let at = number(mut b, i); run_fn(mut b, s, "actors.kept_start", [v.ty], [rd(p1), rd(at), rd(p0)])? } else { member(mut b, proto, "start", [v.ty], [rd(p0), rd(p1)]) }
         let st2 = wrap(mut b, s, v, st)
         starts.push(numbered_arm(mut b, v.number, st2))
-        let fam = member(mut b, proto, "family", [v.ty], [rd(p0)])
+        let fam = if kept is .Some(i) { let at = number(mut b, i); run_fn(mut b, s, "actors.kept_family", [v.ty], [rd(p1), rd(at), rd(p0)])? } else { member(mut b, proto, "family", [v.ty], [rd(p0), rd(p1)]) }
         families.push(numbered_arm(mut b, v.number, fam))
-        let fell = member(mut b, proto, "child_fell", [v.ty], [rd(p0), rd(p1)])
+        let fell = if kept is .Some(i) { let at = number(mut b, i); run_fn(mut b, s, "actors.kept_child_fell", [v.ty], [rd(p2), rd(at), rd(p0), rd(p1)])? } else { member(mut b, proto, "child_fell", [v.ty], [rd(p0), rd(p1), rd(p2)]) }
         let x = spot(mut b, "x__")
         let xm = moved(mut b, x)
         let xw = wrap(mut b, s, v, xm)
@@ -891,7 +895,7 @@ priv fn write_kinds(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
         let a = spot(mut b, "it__")
         let bm = spot(mut b, "b__")
         let bmm = moved(mut b, bm)
-        let work = member(mut b, proto, "handle", [v.ty], [io(a), rd(p1), mv(bmm), io(p3)])
+        let work = if kept is .Some(i) { let at = number(mut b, i); run_fn(mut b, s, "actors.kept_handle", [v.ty], [rd(p4), rd(at), io(a), rd(p1), mv(bmm), io(p3)])? } else { member(mut b, proto, "handle", [v.ty], [io(a), rd(p1), mv(bmm), io(p3), rd(p4)]) }
         let nothing = unit(mut b)
         let inner: Vec<std.meta.MatchArm> = [sort_arm(mut b, s, v, "b__", work)]
         if sorts.len() > 1u64 { inner.push(anything(mut b, nothing)) }
@@ -977,6 +981,8 @@ priv fn write_kinds(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let record = std.meta.push_expr(mut b, .Str { value: "" })
     for v in sorts { let one = member(mut b, proto, "record", [v.ty], []); record = run_fn(mut b, s, "actors.two_texts", [], [rd(record), rd(one)])? }
     fns.push(std.meta.ImplFn { name: "record", overflow: .Default, body: record })
+    fns.push(std.meta.ImplFn { name: "bodies", overflow: .Default, body: bodies })
+    fns.push(std.meta.ImplFn { name: "fits", overflow: .Default, body: fits })
     let what = run_fn(mut b, s, "actors.unnamed", [], [])?
     names.push(anything(mut b, what))
     fns.push(std.meta.ImplFn { name: "called", overflow: .Default, body: choose(mut b, p0, move names) })

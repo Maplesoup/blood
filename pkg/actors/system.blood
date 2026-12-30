@@ -1,6 +1,6 @@
 /// A whole system of actors as a library that `actors run` loads: see `apps/actors`.
 ///
-///     fn told() -> str needs { actors.Past } { actors.told<All>() }
+///     fn told() -> actors.Made needs { actors.Past } { actors.told<All>() }
 ///     fn run(seat: actors.Running) needs { actors.Room, actors.Past, std.sys.Net, .. } {
 ///         actors.system<All>(seat, 100_000, actors.Limits {}) { p, first => .. }
 ///     }
@@ -9,8 +9,10 @@
 ///     }
 namespace actors
 
+/// What a library is made of: in words, for `actors` to compare it with another release, and the code of its kinds of actor.
+pub struct Made { text: str, bodies: Vec<(u64, std.hot.Sealed)> }
 /// What a library of actors offers. `told` says what it is made of, and `run` runs it until its seat is told to leave.
-@derive(Copy) pub struct Release { told: fn() -> str, run: fn(Running) }
+@derive(Copy) pub struct Release { told: fn() -> Made, run: fn(Running) }
 
 /// What the program and one running system tell each other. Both may look and write at any time.
 pub struct Running {
@@ -18,6 +20,7 @@ pub struct Running {
     priv leave: std.sync.Atomic<u64>
     priv node: std.sync.Atomic<u64>, priv epoch: std.sync.Atomic<u64>, priv addr: std.sync.Atomic<u64>
     priv seed_node: std.sync.Atomic<u64>, priv seed_addr: std.sync.Atomic<u64>, priv quorum: std.sync.Atomic<u64>
+    priv code: std.sync.Mutex<Vec<std.hot.Sealed>>
     // From the system: see `Sight`.
     priv state: std.sync.Atomic<u64>, priv release: std.sync.Atomic<u64>
     priv groups: std.sync.Atomic<u64>, priv actors: std.sync.Atomic<u64>, priv crashes: std.sync.Atomic<u64>, priv down: std.sync.Atomic<u64>
@@ -32,6 +35,8 @@ pub const SEAT_LEAVING: u64 = 2u64
 pub const SEAT_ENDED: u64 = 3u64
 /// Its port was taken.
 pub const SEAT_NO_PORT: u64 = 4u64
+/// The code of a kind that was left out of its library is not there, or for other types.
+pub const SEAT_NO_CODE: u64 = 5u64
 
 /// What can be seen of a system. `state` is one of the above.
 @derive(Copy) pub struct Sight {
@@ -54,26 +59,29 @@ pub const SEAT_NO_PORT: u64 = 4u64
 
 priv fn zero() -> std.sync.Atomic<u64> { std.sync.Atomic.new(0u64) }
 pub fn seat_new() -> Running {
-    Running { leave: zero(), node: zero(), epoch: zero(), addr: zero(), seed_node: zero(), seed_addr: zero(), quorum: zero(), state: zero(), release: zero(), groups: zero(), actors: zero(), crashes: zero(), down: zero(), lost: zero(), open: zero(), handled: zero(), stuck: zero(), tried: zero(), broken: zero() }
+    Running { leave: zero(), node: zero(), epoch: zero(), addr: zero(), seed_node: zero(), seed_addr: zero(), quorum: zero(), code: std.sync.Mutex.new<Vec<std.hot.Sealed>>([]), state: zero(), release: zero(), groups: zero(), actors: zero(), crashes: zero(), down: zero(), lost: zero(), open: zero(), handled: zero(), stuck: zero(), tried: zero(), broken: zero() }
 }
+pub fn seat_drop(move s: Running) { let Running { code, .. } = move s; let _ = std.sync.Mutex.into_inner(move code) }
 /// Makes a seat ready for the next system, which will be the node `spec`.
 pub fn seat_set(s: Running, spec: NodeSpec) {
     set(s.leave, 0u64); set(s.state, SEAT_NEW); set(s.release, 0u64); set(s.groups, 0u64); set(s.actors, 0u64); set(s.crashes, 0u64)
     set(s.down, 0u64); set(s.lost, 0u64); set(s.open, 0u64); set(s.handled, 0u64); set(s.stuck, 0u64); set(s.tried, 0u64); set(s.broken, 0u64)
     set(s.node, spec.node); set(s.epoch, spec.epoch); set(s.addr, spec.addr); set(s.seed_node, spec.seed_node); set(s.seed_addr, spec.seed_addr); set(s.quorum, spec.quorum)
 }
+/// The code of the kinds that were left out of its library, in the order in which it names them.
+pub fn seat_code(s: Running, code: Vec<std.hot.Sealed>) { let all = code.clone(); s.code.with { mut c => c = all.clone() } }
 /// Has the system there hand over its actors and end.
 pub fn seat_leave(s: Running) { set(s.leave, 1u64) }
 pub fn seat_sight(s: Running) -> Sight {
     Sight { state: read(s.state), release: read(s.release), groups: read(s.groups), actors: read(s.actors), crashes: read(s.crashes), down: read(s.down), lost: read(s.lost), open: read(s.open), handled: read(s.handled), stuck: read(s.stuck), tried: read(s.tried), broken: read(s.broken) }
 }
 
-/// What a system of `M` is made of, for `actors` to compare it with another release.
-pub fn told<M: Protocol>() -> str needs { Past } {
+pub fn told<M: Protocol>() -> Made needs { Past } {
     let text = "release ${Past.release()}\nafter ${Past.after()}\n"
     for (kind, back) in Past.steps() { text.push(if back { "step $kind\n" } else { "step $kind for good\n" }) }
+    text.push(kept_words())
     text.push(Protocol.record<M>())
-    text
+    Made { text, bodies: Protocol.bodies<M>() }
 }
 
 /// Runs `beside`, and once more a second after it has crashed: the actors go on meanwhile.
@@ -95,7 +103,9 @@ priv fn by_the_side<M: Protocol + std.Portable + std.Storable + std.Clone + bind
 /// crashes it is run again after a second, and no longer told so.
 pub fn system<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(s: Running, room: u64, limits: Limits, beside: |Pool<M>, bool| -> () from {}) needs { Room, Watch, Past, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     set(s.release, Past.release())
-    let p: Pool<M> = pool_new<M>(room, 0u64, limits)
+    let code = code_of(s.code.with { mut c => c.clone() })
+    if !Protocol.fits<M>(code) { set(s.state, SEAT_NO_CODE); return }
+    let p: Pool<M> = pool_new<M>(room, 0u64, limits, move code)
     let w = wire_new(NodeSpec { node: read(s.node), epoch: read(s.epoch), addr: read(s.addr), seed_node: read(s.seed_node), seed_addr: read(s.seed_addr), quorum: read(s.quorum) }, Room.now())
     let up = try {
         let addr = read(s.addr)

@@ -31,7 +31,7 @@ pub service Till {
 
 @derive(actors.Kinds) pub enum All { Bank(Bank.Msg), Till(Till.Msg) }
 
-fn told() -> str needs { actors.Past } { actors.told<All>() }
+fn told() -> actors.Made needs { actors.Past } { actors.told<All>() }
 fn run(seat: actors.Running) needs { actors.Room, actors.Watch, actors.Past, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
     actors.system<All>(seat, 20_000u64, actors.Limits {}) { p, first => begin(p, first) }
 }

@@ -164,6 +164,11 @@ pub fn past_file(was: Option<Record>, mark: u64, now: Record, kinds: Vec<Kind>, 
     let steps = ""
     for k in kinds { if steps != "" { steps.push(", ") }; steps.push("(${k.number}u64, ${if for_good.contains(short(k.name)) { "false" } else { "true" }})") }
     let out = "/// What this program knows of the release before it. `actors migration` and `actors release` write this: leave it as it is.\nnamespace $pack.history\n\npub layer Past: actors.Past {\n    fn release() -> u64 { ${n}u64 }\n    fn after() -> u64 { ${mark}u64 }\n    fn steps() -> Vec<(u64, bool)> { [$steps] }\n"
+    if was is .Some(w) {
+        let new = ""
+        for k in now.kinds { if kind_named(w, k.name) is .None { if new != "" { new.push(", ") }; new.push("${k.number}u64") } }
+        out.push("    fn fresh() -> Vec<u64> { [$new] }\n")
+    }
     let .Some(old) = was else { out.push("    fn turned(_from: u64, _to: u64, _bytes: [u8]) -> Option<Vec<u8>> { .None }\n}\n"); return out }
     let ups = ""
     let downs = ""

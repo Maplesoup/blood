@@ -114,7 +114,7 @@ priv fn new_id<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack
 priv fn place_of<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, key: u64) -> u64 { p.doors[shard_of(key)].with { mut d => d.map.get(key) ?? NOBODY } }
 priv fn is_open<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, key: u64) -> bool { read(p.gates[shard_of(key)]) % 2u64 == 1u64 }
 
-priv fn kids_of<M: Protocol>(key: u64) -> Vec<u64> { let f = Protocol.family<M>(key); let v: Vec<u64> = []; for k in f.kids { v.push(any_key(k)) }; v }
+priv fn kids_of<M: Protocol>(key: u64, code: Code) -> Vec<u64> { let f = Protocol.family<M>(key, code); let v: Vec<u64> = []; for k in f.kids { v.push(any_key(k)) }; v }
 
 // ---- For the owner of a place ----
 
@@ -139,7 +139,7 @@ priv fn obey<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
     if peek(p.copying) != 0u64 { list_change(p, lane, i) }
     if order == RESTART { become(p, i, LIVE); return false }
     if order == FALL {
-        if Protocol.family<M>(peek(p.slots[i].key)).parent is .Some(_) { hold(p, i); return true }
+        if Protocol.family<M>(peek(p.slots[i].key), p.code).parent is .Some(_) { hold(p, i); return true }
         bump(p.stops, 1u64)
     }
     become(p, i, HALTED)
@@ -203,7 +203,7 @@ priv fn on_call<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
             for d in w.doing { if d.id == id { return } }
             if order != RESTART { drop_plan(mut w, key); give_order(p, mut w, key, sup, id, order); return }
             if w.plans.get_view(key) is .Some(l) && l.here { if l.id == id { return } }
-            let kids = kids_of<M>(key)
+            let kids = kids_of<M>(key, p.code)
             plan(p, mut w, key, sup, id, true, kids)
         }
         .Done { key, id, .. } => {
@@ -218,7 +218,7 @@ priv fn on_call<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
 priv fn lie_down<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, mut w: Wards, key: u64) needs { Room } {
     let i = place_of(p, key)
     if i == NOBODY || read(p.slots[i].what) == LIVE { return }
-    let f = Protocol.family<M>(key)
+    let f = Protocol.family<M>(key, p.code)
     // On its way back already, and its kids before it.
     let back = w.plans.get_view(key) is .Some(l) && l.here
     if !back { for kid in f.kids { let k = any_key(kid); drop_plan(mut w, k); ask_of(p, mut w, key, k, HALT) } }
@@ -239,7 +239,7 @@ priv fn fell<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
     if halted { let _ = w.by.insert(sup, move ward); ask_of(p, mut w, sup, child, RESTART); return }
     // Dealt with before, but it came to nothing: again, and not counted twice.
     let again = (ward.seen.get(child) ?? NOBODY) == version
-    let f = Protocol.family<M>(sup)
+    let f = Protocol.family<M>(sup, p.code)
     let now = Room.now()
     let _ = ward.seen.insert(child, version)
     ward.times.retain { t => now - t < ns_of(f.window) }
@@ -247,7 +247,7 @@ priv fn fell<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
     let many = ward.times.len() > f.max
     let _ = w.by.insert(sup, move ward)
     if many { give_order(p, mut w, sup, NOBODY, new_id(p), FALL); return }
-    if !again { if move Protocol.child_fell<M>(sup, child) is .Some(m) { tell(p, sup, move m) } }
+    if !again { if move Protocol.child_fell<M>(sup, child, p.code) is .Some(m) { tell(p, sup, move m) } }
     let others: Vec<u64> = []
     let on = f.how == .All
     for kid in f.kids { let k = any_key(kid);
@@ -344,7 +344,7 @@ priv fn remind<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack
         if what == LIVE { let _ = w.down.remove(key); continue }
         if at > now { continue }
         let _ = w.down.insert(key, now + if what == FALLEN { AGAIN_NS } else { WONDER_NS })
-        if Protocol.family<M>(key).parent is .Some(boss) { let sup = any_key(boss); once_safe(p, key, .Fell { sup, child: key, version: peek(p.slots[i].version), halted: what == HALTED }) }
+        if Protocol.family<M>(key, p.code).parent is .Some(boss) { let sup = any_key(boss); once_safe(p, key, .Fell { sup, child: key, version: peek(p.slots[i].version), halted: what == HALTED }) }
     }
     for (key, t) in w.todo.entries() {
         if t.at > now { continue }

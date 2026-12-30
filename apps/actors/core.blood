@@ -8,7 +8,11 @@ const SEATS: u64 = 4u64
 const CRASHES: u64 = 5u64
 
 /// A library that was loaded. `text` is what it says it is made of.
-struct Loaded { release: actors.Release, path: str, text: str }
+struct Loaded { release: actors.Release, path: str, text: str, code: Vec<std.hot.Sealed> }
+/// Kinds of actor whose code is in the program, by the hash of the file that it came from.
+pub struct Shelf { hash: str, bodies: Vec<(u64, std.hot.Sealed)> }
+/// A library that has been looked into. `code` is that of the kinds that it leaves out.
+pub struct Opened { release: actors.Release, text: str, code: Vec<std.hot.Sealed> }
 /// One that runs or ran. `what` is its place in `all`, and `seat` where it sits.
 struct Run { what: u64, seat: u64, node: u64, ended: bool = false }
 /// `now` is in charge and `trial` tries to be: places in `runs`. `before` is what was in charge earlier, a place in `all`.
@@ -48,14 +52,14 @@ fn begin(mut d: Desk, seats: Vec<actors.Running>, what: u64, jobs: std.sync.Chan
     let seat = (node - 1u64) % SEATS
     let (seed_node, seed_addr) = if d.now is .Some(i) { (d.runs[i].node, address(d, d.runs[i].node)) } else if d.join is .Some(j) { j } else { (0u64, 0u64) }
     actors.seat_set(seats[seat], actors.NodeSpec { node, epoch: ms, addr: address(d, node), seed_node, seed_addr, quorum: 0u64 })
+    actors.seat_code(seats[seat], d.all[what].code)
     d.runs.push(Run { what, seat, node })
     let _ = jobs.try_send(Job { run: d.runs.len() - 1u64, seat, release: d.all[what].release })
     .Some(d.runs.len() - 1u64)
 }
 
-/// Loads a library and has it say what it is made of, without running any actor.
-pub fn look_into(path: str) -> Result<(actors.Release, str), str> needs { std.sys.Fs } {
-    let r = try { std.hot.load<actors.Release>(path)? } catch { e => return .Err(match e {
+fn refusal(path: str, e: std.hot.NotLoaded) -> str {
+    match e {
         .Unreadable => "`$path` cannot be read"
         .NoLibrary | .NoOffer => "`$path` is no system of actors"
         .OtherTypes => "`$path` was made with another version of `actors` than this program: build it again"
@@ -63,11 +67,41 @@ pub fn look_into(path: str) -> Result<(actors.Release, str), str> needs { std.sy
         .Refused => "`$path` was refused by the system: it is damaged or made for another machine"
         .NoHost => "this `actors` was built without `--export-rt`, so it can load nothing"
         .Unsupported => "this system cannot load libraries"
-    }) }
+    }
+}
+/// Loads a library and has it say what it is made of, without running any actor.
+fn made_by(path: str, bytes: [u8], shelf: std.sync.Mutex<Vec<Shelf>>) -> Result<(actors.Release, str), str> {
+    let r = try { std.hot.load_bytes<actors.Release>(bytes)? } catch { e => return .Err(refusal(path, e)) }
     let told = r.told
-    let text = ""
-    if std.tasks.catch_trap({ => text = told() }) != 0u8 { return .Err("`$path` crashed when it was asked what it is made of") }
+    let made = actors.Made { text: "", bodies: [] }
+    if std.tasks.catch_trap({ => made = told() }) != 0u8 { return .Err("`$path` crashed when it was asked what it is made of") }
+    let actors.Made { text, bodies } = move made
+    let one = Shelf { hash: hash_of(bytes), bodies: move bodies }
+    shelf.with { mut all => let had = false; for s in all { if s.hash == one.hash { had = true } }; if !had { all.push(Shelf { hash: one.hash.clone(), bodies: one.bodies.clone() }) } }
     .Ok((r, text))
+}
+/// The code of `kind` in the library with `hash`, if that has been loaded.
+fn on_shelf(shelf: std.sync.Mutex<Vec<Shelf>>, hash: str, kind: u64) -> Option<std.hot.Sealed> {
+    shelf.with { mut all => let found: Option<std.hot.Sealed> = .None; for s in all { if s.hash == hash { for (k, b) in s.bodies { if k == kind { found = .Some(b) } } } }; found }
+}
+/// The same, and finds the code of the kinds that it leaves out: in what has been loaded, or in libraries beside it.
+pub fn look_into(path: str, shelf: std.sync.Mutex<Vec<Shelf>>) -> Result<Opened, str> needs { std.sys.Fs } {
+    let bytes = bytes_of(path)
+    if bytes.len() == 0u64 { return .Err(refusal(path, .Unreadable)) }
+    let (release, text) = match made_by(path, bytes.view_of(), shelf) { .Ok(x) => (x.0, x.1.clone()), .Err(why) => return .Err(why) }
+    let code: Vec<std.hot.Sealed> = []
+    let (dir, _) = cut_last(path, "/")
+    for k in read_record(text).kept {
+        if on_shelf(shelf, k.hash, k.number) is .None {
+            let beside = if dir == "" { k.file.clone() } else { "$dir/${k.file}" }
+            let b = bytes_of(beside)
+            if b.len() == 0u64 { return .Err("`$path` leaves out what has not changed since `$beside`, and that is not there: keep the two together") }
+            if hash_of(b.view_of()) != k.hash { return .Err("`$path` leaves out what has not changed since `$beside`, and that is another file now") }
+            if made_by(beside, b.view_of(), shelf) is .Err(why) { return .Err(why) }
+        }
+        code.push(on_shelf(shelf, k.hash, k.number) ?? { return .Err("`$path` leaves out a kind of actor that `${k.file}` does not have") })
+    }
+    .Ok(Opened { release, text, code: move code })
 }
 
 /// Why `next` cannot take over from `now`, or nothing.
@@ -88,12 +122,12 @@ pub fn unfit(now: str, next: str) -> str {
 
 const TRIAL_ON: str = "no: a change is under way, see `actors status`"
 
-fn order(mut d: Desk, seats: Vec<actors.Running>, verb: str, opened: Option<(actors.Release, str, str)>, jobs: std.sync.Channel<Job>, ms: u64) -> str {
+fn order(mut d: Desk, seats: Vec<actors.Running>, verb: str, opened: Option<(Opened, str)>, jobs: std.sync.Channel<Job>, ms: u64) -> str {
     if verb == "load" {
         let .Some(o) = opened else { return "no: nothing to load" }
         if d.trial is .Some(_) { return TRIAL_ON }
-        if d.now is .Some(i) { let why = unfit(d.all[d.runs[i].what].text, o.1); if why != "" { return "no: $why" } }
-        d.all.push(Loaded { release: o.0, path: o.2.clone(), text: o.1.clone() })
+        if d.now is .Some(i) { let why = unfit(d.all[d.runs[i].what].text, o.0.text); if why != "" { return "no: $why" } }
+        d.all.push(Loaded { release: o.0.release, path: o.1.clone(), text: o.0.text.clone(), code: o.0.code.clone() })
         return start(mut d, seats, d.all.len() - 1u64, jobs, ms)
     }
     if verb == "rollback" {
@@ -122,15 +156,16 @@ fn start(mut d: Desk, seats: Vec<actors.Running>, what: u64, jobs: std.sync.Chan
 }
 
 /// Looks after a trial: one that crashes, loses something or cannot begin is taken back, whether or not anybody watches.
+/// Going back loses what is for kinds that only the newer release has.
 fn judge(mut d: Desk, seats: Vec<actors.Running>) {
     let (Option.Some(t), Option.Some(i)) = (d.trial, d.now) else { return }
     let (b, old) = (sight(d, seats, t), sight(d, seats, i))
-    let why = if d.runs[t].ended || b.state == actors.SEAT_NO_PORT { "it could not run" }
+    let why = if d.runs[t].ended || b.state == actors.SEAT_NO_PORT || b.state == actors.SEAT_NO_CODE { "it could not run" }
         else if b.broken > 0u64 { "what runs beside its actors crashed" }
         else if b.stuck > 0u64 { "its steps from the release before, or back to it, fail for ${b.stuck} actors" }
         else if b.crashes > CRASHES && b.crashes > 2u64 * (old.crashes - d.crashed) { "${b.crashes} actors crashed" }
         else if b.down > old.down { "${b.down} actors crashed for good" }
-        else if b.lost > 0u64 && b.crashes == 0u64 { "${b.lost} messages or actors were lost" } else { "" }
+        else if b.lost > 0u64 && b.crashes == 0u64 && b.release > old.release { "${b.lost} messages or actors were lost" } else { "" }
     if why == "" { return }
     actors.seat_leave(seats[d.runs[t].seat])
     d.trial = .None
@@ -156,29 +191,32 @@ fn wall() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000i
 pub fn stay(path: str, port: u16, word: str, base: u64, machine: u64, ip: u64, join: Option<(u64, u64)>) -> str needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
     let l = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})? } catch { _ => return "port $port is taken: another `actors run` may be at work here" }
     defer std.sys.Net.close_quiet(move l)
-    let (release, text) = match look_into(path) { .Ok(x) => x, .Err(why) => return why }
+    let shelf = std.sync.Shared.new(std.sync.Mutex.new<Vec<Shelf>>([]))
+    let got = std.sync.Shared.with(shelf) { s => look_into(path, s) }
+    let opened = match move got { .Ok(x) => x, .Err(why) => { std.sync.Shared.release_mutex(move shelf); return why } }
     let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0u64)
     let desk = std.sync.Shared.new(std.sync.Mutex.new(Desk { base, machine, ip, join }))
     let ms = wall()
-    let first = Option.Some((release, text.clone(), path.clone()))
+    let first = Option.Some((move opened, path.clone()))
     let seats = std.sync.Shared.new([actors.seat_new() for _ in 0u64..SEATS])
     let _ = std.sync.Shared.with(seats) { all => std.sync.Shared.with(desk) { m => m.with { mut d => order(mut d, all, "load", first, jobs, ms) } } }
     scope {
         let ts: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
         for _ in 0u64..SEATS { ts.push(fork { runner(jobs, desk, seats) }) }
         ts.push(fork { while !jobs.is_closed() { std.sync.Shared.with(seats) { all => std.sync.Shared.with(desk) { m => m.with { mut d => judge(mut d, all) } } }; std.sys.Clock.sleep(std.time.millis(5)) } })
-        hear(l, word, jobs, desk, seats)
+        hear(l, word, jobs, desk, seats, shelf)
         jobs.close()
         for t in move ts { std.tasks.Task.join_ok(move t) }
     }
     std.sync.Channel.release<Job>(move jobs)
     std.sync.Shared.release_mutex(move desk)
-    std.sync.Shared.release(move seats)
+    std.sync.Shared.release_mutex(move shelf)
+    std.sync.Shared.release_with(move seats) { move all => Vec.drain_with(move all) { move s => actors.seat_drop(move s) } }
     ""
 }
 
 /// Orders are one line: the word, the order, and what goes with it.
-fn hear(l: std.os.Fd, word: str, jobs: std.sync.Channel<Job>, desk: std.sync.Shared<std.sync.Mutex<Desk>>, seats: std.sync.Shared<Vec<actors.Running>>) needs { std.sys.Fs, std.sys.Net, std.sys.Clock } {
+fn hear(l: std.os.Fd, word: str, jobs: std.sync.Channel<Job>, desk: std.sync.Shared<std.sync.Mutex<Desk>>, seats: std.sync.Shared<Vec<actors.Running>>, shelf: std.sync.Shared<std.sync.Mutex<Vec<Shelf>>>) needs { std.sys.Fs, std.sys.Net, std.sys.Clock } {
     while true {
         let s = try { std.sys.Net.accept(l)? } catch { _ => return () }
         defer std.sys.Net.close_quiet(move s)
@@ -189,9 +227,9 @@ fn hear(l: std.os.Fd, word: str, jobs: std.sync.Channel<Job>, desk: std.sync.Sha
         let ms = wall()
         let answer = if key != word { "no: this is not yours to change" }
             else {
-                let opened: Option<(actors.Release, str, str)> = .None
+                let opened: Option<(Opened, str)> = .None
                 let why = ""
-                if verb == "load" { match look_into(more) { .Err(w) => why = "no: $w", .Ok(x) => opened = .Some((x.0, x.1.clone(), more.clone())) } }
+                if verb == "load" { let got = std.sync.Shared.with(shelf) { s => look_into(more, s) }; match move got { .Err(w) => why = "no: $w", .Ok(x) => opened = .Some((move x, more.clone())) } }
                 if why != "" { why } else { std.sync.Shared.with(seats) { all => std.sync.Shared.with(desk) { m => m.with { mut d => if verb == "status" { status(d, all) } else { order(mut d, all, verb, opened, jobs, ms) } } } } }
             }
         let _ = try std.sys.Net.send(s, std.bytes.of_str(answer).view_of())

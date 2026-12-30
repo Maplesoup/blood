@@ -5,7 +5,7 @@ pub struct Say { number: u64, name: str, takes: str, gives: str }
 pub struct Shape { path: str, is_enum: bool, body: str }
 /// `name` is the full one, `app.Shop`.
 pub struct Kind { number: u64, name: str, state: str, says: Vec<Say> }
-pub struct Record { release: u64 = 0, after: u64 = 0, steps: Vec<(u64, bool)> = [], kinds: Vec<Kind> = [], shapes: Vec<Shape> = [] }
+pub struct Record { release: u64 = 0, after: u64 = 0, steps: Vec<(u64, bool)> = [], kinds: Vec<Kind> = [], kept: Vec<Where> = [], shapes: Vec<Shape> = [] }
 
 fn num(w: str) -> u64 { try { std.num.parse_u64(w)? } catch { _ => 0u64 } }
 fn cut(s: str, at: str) -> (str, str) { let i = s.find(at) ?? { return (s.clone(), "") }; (s[0u64..i].clone(), s[i + at.len()..s.len()].clone()) }
@@ -17,6 +17,7 @@ pub fn read_record(text: str) -> Record {
         if what == "release" { r.release = num(rest) }
         else if what == "after" { r.after = num(rest) }
         else if what == "step" { let (k, more) = cut(rest, " "); r.steps.push((num(k), more != "for good")) }
+        else if what == "kept" { let w = rest.split(" "); if w.len() == 3u64 { r.kept.push(Where { number: num(w[0]), print: "", file: w[1].clone(), hash: w[2].clone() }) } }
         else if what == "kind" { let (n, name) = cut(rest, " "); r.kinds.push(Kind { number: num(n), name, state: "", says: [] }) }
         else if what == "state" { let i = r.kinds.len() - 1u64; r.kinds[i].state = rest }
         else if what == "say" {
@@ -41,7 +42,7 @@ pub fn read_record(text: str) -> Record {
 /// The part of a record that says what the program is made of, without its number and its steps.
 pub fn made_of(text: str) -> str {
     let out = ""
-    for line in text.lines() { if line.starts_with("release ") || line.starts_with("after ") || line.starts_with("step ") { continue }; out.push(line); out.push("\n") }
+    for line in text.lines() { if line.starts_with("release ") || line.starts_with("after ") || line.starts_with("step ") || line.starts_with("kept ") { continue }; out.push(line); out.push("\n") }
     out
 }
 /// A number for that, by which one release knows the other.

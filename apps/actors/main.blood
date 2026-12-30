@@ -6,12 +6,13 @@
 ///     actors status                   what runs, and how the last change ended
 ///     actors migration [PACKAGE]      write down how the actors of the last release become those of this one
 ///     actors release [PACKAGE]        build a library that can be run, or take over from the last release
+///     actors changes [PACKAGE]        which kinds of actor have new code since then
 ///
 /// `run` leaves its port and a password in `.actors/`, readable by you alone. The others look there, so call them from the
 /// same folder.
 namespace actorctl
 
-const USAGE: str = "actors run LIBRARY [--port 7900] [--machine 1] [--at IP] [--join MACHINE@IP:PORT]\nactors upgrade LIBRARY [--trial SECONDS]\nactors rollback\nactors status\nactors migration [PACKAGE] [--for-good KIND] [--without KIND or KIND.message]\nactors release [PACKAGE] [--without ..]"
+const USAGE: str = "actors run LIBRARY [--port 7900] [--machine 1] [--at IP] [--join MACHINE@IP:PORT]\nactors upgrade LIBRARY [--trial SECONDS]\nactors rollback\nactors status\nactors migration [PACKAGE] [--for-good KIND] [--without KIND or KIND.message]\nactors release [PACKAGE] [--without ..]\nactors changes [PACKAGE]"
 
 struct Args { plain: Vec<str> = [], named: Vec<(str, str)> = [] }
 fn arg(a: Args, name: str, or: str) -> str { for (n, v) in a.named { if n == name { return v.clone() } }; or.clone() }
@@ -33,6 +34,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             else if verb == "rollback" { back() }
             else if verb == "status" { tell(ask("status")) }
             else if verb == "migration" { migration(if what == "" { "." } else { what }, a) }
+            else if verb == "changes" { changes(if what == "" { "." } else { what }) }
             else if verb == "release" { release(if what == "" { "." } else { what }, a) }
             else { USAGE }
         if why == "" { return 0u8 }
@@ -159,12 +161,14 @@ fn read_or(path: str, or: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_tex
 fn put(path: str, text: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.write(path, std.bytes.of_str(text))?; true } catch { _ => false } }
 fn name_of(dir: str) -> str needs { std.sys.Fs } { let t = read_or("$dir/package.blood", ""); let (_, rest) = cut(t, "name: \""); let (n, _) = cut(rest, "\""); n }
 
-/// Builds the package in `dir` and answers what it is made of, or why not.
-fn built(dir: str, pack: str, out: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
-    let r = try { std.sys.Process.run_status(std.sys.Command { program: "blood", args: ["build", "$pack.blood_library", "--release", "--emit", "dylib", "-o", out.clone()], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 1_800_000_000_000u64 })? } catch { _ => return .Err("`blood` could not be started") }
+/// Builds package `pack` of the workspace in `at` and answers what it is made of, or why not. `out` is seen from here, `there` from `at`.
+fn built(at: str, pack: str, out: str, there: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let r = try { std.sys.Process.run_status(std.sys.Command { program: "blood", args: ["build", "$pack.blood_library", "--release", "--emit", "dylib", "-o", there.clone()], cwd: at.clone(), stdout: .Capture, stderr: .Capture, timeout_ns: 1_800_000_000_000u64 })? } catch { _ => return .Err("`blood` could not be started") }
     if !(r.status is .Code { code } && code == 0u8) { return .Err("${r.stdout}${r.stderr}") }
-    let _ = dir
-    match look_into(out) { .Ok(x) => .Ok(x.1), .Err(why) => .Err(why) }
+    let shelf = std.sync.Mutex.new<Vec<Shelf>>([])
+    let got: Result<str, str> = match move look_into(out, shelf) { .Ok(x) => .Ok(x.text.clone()), .Err(why) => .Err(why) }
+    let _ = std.sync.Mutex.into_inner(move shelf)
+    got
 }
 
 fn migration(dir: str, a: Args) -> str needs { std.sys.Host, std.tasks.Tasks } {
@@ -180,7 +184,7 @@ fn migration(dir: str, a: Args) -> str needs { std.sys.Host, std.tasks.Tasks } {
     let last = read_or("$dir/history/last.txt", "")
     if last == "" { say("there has been no release yet, so there is nothing to carry over"); return "" }
     let _ = try std.sys.Fs.make_dir_all("releases")
-    let text = match built(dir, pack, "releases/.look.so") { .Ok(t) => t, .Err(why) => return why }
+    let text = match built("", pack, "releases/.look.so", "releases/.look.so") { .Ok(t) => t, .Err(why) => return why }
     let _ = try std.sys.Fs.remove("releases/.look.so")
     let (was, now) = (read_record(last), read_record(text))
     let without = all_of(a, "without")
@@ -204,14 +208,51 @@ fn migration(dir: str, a: Args) -> str needs { std.sys.Host, std.tasks.Tasks } {
     ""
 }
 
+/// The kinds whose code is the same as in a library that is still here: they stay out of the next one.
+fn unchanged(dir: str, last: str, all: Vec<Member>, system: str, prints: Vec<(str, str)>) -> Vec<Where> needs { std.sys.Fs } {
+    let had = read_known(read_or("$dir/history/code.txt", ""))
+    let kept: Vec<Where> = []
+    let mine = false
+    for m in all { if m.name == "actors" { mine = true } }
+    if !mine || had.system != system { return kept }
+    for k in read_record(last).kinds { for w in had.of { for (name, print) in prints {
+        if k.name == name && w.number == k.number && w.print == print && hash_of(bytes_of("releases/${w.file}").view_of()) == w.hash { kept.push(Where { number: w.number, print: print.clone(), file: w.file.clone(), hash: w.hash.clone() }) }
+    } } }
+    kept
+}
+/// Says what `release` would bring along, without building anything.
+fn changes(dir: str) -> str needs { std.sys.Host, std.tasks.Tasks } {
+    let last = read_or("$dir/history/last.txt", "")
+    if last == "" { return "there has been no release yet: the first has everything" }
+    let all = members_for(dir)
+    let prints = if all.len() > 0u64 { prints_of(all) } else { [] }
+    let kept = unchanged(dir, last, all, system_hash(all), prints)
+    for (name, _) in prints {
+        let from = ""
+        for k in read_record(last).kinds { if k.name == name { for w in kept { if w.number == k.number { from = w.file.clone() } } } }
+        say(if from == "" { "$name has new code" } else { "$name is as in `$from`" })
+    }
+    if prints.len() == 0u64 { "it cannot be told: the next release has everything" } else { "" }
+}
+
 fn release(dir: str, a: Args) -> str needs { std.sys.Host, std.tasks.Tasks } {
     let pack = name_of(dir)
     if pack == "" { return "there is no `package.blood` with a name in `$dir`" }
     if read_or("$dir/history/past.blood", "") == "" { return "there is no `$dir/history/past.blood`: run `actors migration $dir` first" }
     let _ = try std.sys.Fs.make_dir_all("releases")
-    let text = match built(dir, pack, "releases/.new.so") { .Ok(t) => t, .Err(why) => return why }
-    let now = read_record(text)
     let last = read_or("$dir/history/last.txt", "")
+    let all = members_for(dir)
+    let system = system_hash(all)
+    let prints = if all.len() > 0u64 { prints_of(all) } else { [] }
+    let kept = unchanged(dir, last, all, system, prints)
+    let text = ""
+    if kept.len() > 0u64 {
+        if mirror(all, kept) { match built(BUILD, pack, "releases/.new.so", "../.new.so") { .Ok(t) => text = t, .Err(_) => () } }
+        // Anything wrong shows, or is right, when all is built here.
+        if text == "" || read_record(text).kept.len() != kept.len() { kept = []; text = "" }
+    }
+    if text == "" { match built("", pack, "releases/.new.so", "releases/.new.so") { .Ok(t) => text = t, .Err(why) => return why } }
+    let now = read_record(text)
     if last != "" {
         let was = read_record(last)
         let bad = quarrels(was, now, all_of(a, "without"))
@@ -224,10 +265,25 @@ fn release(dir: str, a: Args) -> str needs { std.sys.Host, std.tasks.Tasks } {
     let out = "releases/$pack-${now.release}.so"
     let ok = try { std.sys.Fs.rename("releases/.new.so", out)?; true } catch { _ => false }
     if !ok || !put("$dir/history/last.txt", text) { return "`$out` cannot be written" }
+    let bytes = bytes_of(out)
+    let known = Known { system, of: [] }
+    let (fresh, same_) = ("", "")
+    for k in now.kinds {
+        let from = Where { number: k.number, print: "", file: "$pack-${now.release}.so", hash: hash_of(bytes.view_of()) }
+        for w in kept { if w.number == k.number { from = Where { number: w.number, print: w.print.clone(), file: w.file.clone(), hash: w.hash.clone() } } }
+        if from.print == "" { fresh.push(if fresh == "" { short(k.name) } else { ", ${short(k.name)}" }); for (name, print) in prints { if name == k.name { from.print = print.clone() } } }
+        else { same_.push(if same_ == "" { short(k.name) } else { ", ${short(k.name)}" }) }
+        if from.print != "" { known.of.push(move from) }
+    }
+    let _ = put("$dir/history/code.txt", known_text(known))
     let _ = try std.sys.Fs.remove("$dir/history/change.blood")
     let _ = try std.sys.Fs.remove("$dir/history/last.blood")
     let next = read_record(text)
     if !put("$dir/history/past.blood", past_file(.Some(next.clone()), mark_of(text), next, [], [], [], pack)) { return "`$dir/history/past.blood` cannot be written" }
+    if last != "" {
+        if fresh != "" { say("new code: $fresh") }
+        if same_ != "" { say("as before, and left out: $same_") }
+    }
     say("`$out` is release ${now.release}. Keep `$dir/history` with your code")
     ""
 }

@@ -37,7 +37,8 @@ priv const REST: u64 = 100u64
 /// `state` and `begun` are as `release` of the program writes them. While an older one still runs somewhere they are here
 /// once more, as that one would have written them.
 @derive(bind.Pack) pub struct Kept { version: u64, what: u64, state: Vec<u8>, begun: Vec<u8> = [], release: u64 = 0u64, before: Option<Before> = .None }
-@derive(bind.Pack) pub struct Before { release: u64, state: Vec<u8>, begun: Vec<u8> }
+/// `gone`: that release has no such kind of actor, and is to leave it out.
+@derive(bind.Pack) pub struct Before { release: u64, gone: bool = false, state: Vec<u8>, begun: Vec<u8> }
 
 @derive(bind.Pack) pub enum GridMsg {
     /// A message for the actor `key`.

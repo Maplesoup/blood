@@ -62,6 +62,23 @@ pub fn std.hot.offer<T: std.Copy + std.Portable>(at: std.ffi.MutPtr<u64>, move o
     std.rt.atomic_store_at<u64>(b + 24u64, if same { OFFER_TAKEN } else { OFFER_OTHER }, std.sync.Ordering.Release)
 }
 
+/// Functions whose type is only known to whoever put them in and whoever takes them out, so that a library can hand over some
+/// for types that the program has never heard of. It is checked when they are taken out: by name and down to the last
+/// field, as [[load]] does.
+@derive(Copy) pub struct std.hot.Sealed { priv name_lo: u64, priv name_hi: u64, priv form_lo: u64, priv form_hi: u64, priv at: u64 }
+
+/// It stays for as long as the program runs, as the code of a library does.
+pub fn std.hot.seal<T: std.Copy + std.Portable>(move x: T) -> std.hot.Sealed {
+    let at = std.rt.cell_alloc_aligned(std.num.max(std.mem.size_of<T>(), 1u64), std.num.max(std.mem.align_of<T>(), 16u64))
+    if at != 0u64 { std.rt.cell_store_at<T>(at, move x) }
+    std.hot.Sealed { name_lo: hot_type_id_lo<T>(), name_hi: hot_type_id_hi<T>(), form_lo: hot_state_abi_lo<T>(), form_hi: hot_state_abi_hi<T>(), at }
+}
+/// What [[seal]] was given, or nothing if that was no `T`.
+@inline pub fn std.hot.unseal<T: std.Copy + std.Portable>(s: std.hot.Sealed) -> std.Option<T> {
+    if s.at == 0u64 || s.name_lo != hot_type_id_lo<T>() || s.name_hi != hot_type_id_hi<T>() || s.form_lo != hot_state_abi_lo<T>() || s.form_hi != hot_state_abi_hi<T>() { return .None }
+    .Some(std.rt.cell_load_at<T>(s.at))
+}
+
 /// Why a library was not loaded.
 @derive(Copy, Eq) pub enum std.hot.NotLoaded {
     /// The file could not be read.

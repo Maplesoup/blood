@@ -259,12 +259,16 @@ pub trait Protocol {
     fn is_blank(s: Self) -> bool;
     /// Whether `m` starts an actor.
     fn begins(m: Self) -> bool;
-    fn start(key: u64) -> Self;
+    fn start(key: u64, code: Code) -> Self;
     /// The kind of actor that `m` is for.
     fn sort(m: Self) -> u64;
-    fn handle(mut s: Self, key: u64, move m: Self, mut out: RawOut);
-    fn family(key: u64) -> Family;
-    fn child_fell(key: u64, child: u64) -> Option<Self>;
+    fn handle(mut s: Self, key: u64, move m: Self, mut out: RawOut, code: Code);
+    fn family(key: u64, code: Code) -> Family;
+    fn child_fell(key: u64, child: u64, code: Code) -> Option<Self>;
+    /// The code of each kind that is compiled here, by its number, for a later release that leaves it out: see `kept.blood`.
+    fn bodies() -> Vec<(u64, std.hot.Sealed)>;
+    /// Whether `code` has what was left out.
+    fn fits(code: Code) -> bool;
     /// The one heap buffer `m` owns, or an empty slice for none. `.None` when it may own more.
     fn buffer(m: Self) -> Option<[u8]>;
     fn asker(m: Self) -> Asker;

@@ -411,7 +411,7 @@ The program is a package like any other, with this at its end. Its `package.bloo
 ```blood
 @derive(actors.Kinds) pub enum All { Shop(Shop.Msg), Till(Till.Msg) }
 
-fn told() -> str needs { actors.Past } { actors.told<All>() }
+fn told() -> actors.Made needs { actors.Past } { actors.told<All>() }
 fn run(seat: actors.Running) needs { actors.Room, actors.Watch, actors.Past, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     // Beside the actors, until `actors.pool_over(p)`. `first`: nothing ran before, so whoever is to start is started here.
     actors.system<All>(seat, 100_000u64, actors.Limits {}) { p, first => if first { actors.pool_send(p, Till.id(1), Till.msg_open()) } }

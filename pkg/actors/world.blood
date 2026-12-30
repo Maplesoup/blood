@@ -204,7 +204,7 @@ priv fn World.pass<M: Protocol + std.Storable + std.Clone>(mut w: World<M>) -> b
 
 priv fn World.handle<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, key: u64, move msg: M) -> Outbox<M> {
     let kind = if is_born(key) { w.sorts.get(key) ?? Protocol.sort(msg) } else { kind_in(key) }
-    let state: M = match move w.states.remove(key) { .Some(s) => move s, .None => Protocol.start<M>(if is_born(key) { kind << 48u64 } else { key }) }
+    let state: M = match move w.states.remove(key) { .Some(s) => move s, .None => Protocol.start<M>(if is_born(key) { kind << 48u64 } else { key }, Code {}) }
     if Protocol.is_blank(state) {
         if move w.begun.remove(key) is .Some(b) { w.begun.insert(key, b.clone()); let _ = sent_by(key, mut state, move b, 0u64) }
         else if Protocol.begins(msg) { w.begun.insert(key, msg.clone()) }
@@ -217,7 +217,7 @@ priv fn World.handle<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, ke
 /// What it sends, and the number that comes after those of the actors it starts.
 priv fn sent_by<M: Protocol + std.Storable + std.Clone>(key: u64, mut state: M, move msg: M, next: u64) -> (Outbox<M>, u64) {
     let raw = raw_out(Kit { next })
-    Protocol.handle(mut state, key, move msg, mut raw)
+    Protocol.handle(mut state, key, move msg, mut raw, Code {})
     let kit = Kit {}
     let out = outbox_of<M>(move raw, mut kit)
     let after = kit.next

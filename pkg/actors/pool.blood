@@ -264,6 +264,8 @@ pub struct Pool<M> {
     halted: std.sync.Atomic<u64>
     workers: u64
     limits: Limits
+    /// Of the kinds that were left out of this library.
+    code: Code
     dead: std.sync.Atomic<u64>
     crashes: std.sync.Atomic<u64>
     stops: std.sync.Atomic<u64>
@@ -284,7 +286,7 @@ priv fn atomics(n: u64) -> Vec<std.sync.Atomic<u64>> { let v: Vec<std.sync.Atomi
 
 /// Room for `room` actors at a time on `workers` workers, or one for each core for 0. Every door is closed until [[pool_open_all]] or
 /// a node opens it.
-pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(room: u64, workers: u64, limits: Limits) -> Pool<M> needs { Room } {
+pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(room: u64, workers: u64, limits: Limits, move code: Code = Code {}) -> Pool<M> needs { Room } {
     let base = Room.table(room)
     let workers = if workers > 0u64 { workers } else { std.tasks.cores() }
     let slots = Vec.with_capacity<Slot<M>>(room)
@@ -322,7 +324,7 @@ pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
         lanes: move lanes, idle: std.sync.Atomic.new(0u64), wake: std.sync.Channel.new(0u64)
         beats: atomics((workers + SPARES + 1u64 + GUESTS) * STEP), tallies: atomics((workers + SPARES + 1u64 + GUESTS) * STEP)
         stuck: std.sync.Atomic.new(0u64), used: std.sync.Atomic.new(workers), halted: std.sync.Atomic.new(0u64)
-        workers, limits, dead: std.sync.Atomic.new(0u64), crashes: std.sync.Atomic.new(0u64), stops: std.sync.Atomic.new(0u64)
+        workers, limits, code, dead: std.sync.Atomic.new(0u64), crashes: std.sync.Atomic.new(0u64), stops: std.sync.Atomic.new(0u64)
         births: std.sync.Shared.new(births_new(workers + SPARES + 1u64 + GUESTS)), lobby: std.sync.Shared.new(Lobby { ends: std.sync.Channel.new(0u64), bell: std.sync.Mutex.new(Option<Bell>.None) })
     }
 }
@@ -901,7 +903,7 @@ priv fn begun_of<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pa
 /// notes `msg` if it is that.
 priv fn begin_actor<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, i: u64, mut state: M, key: u64, msg: M) needs { Room } {
     let begun = begun_of(p, i)
-    if is_born(key) && begun.len() == 0u64 { state = Protocol.start<M>(Protocol.sort(msg) << 48u64) }
+    if is_born(key) && begun.len() == 0u64 { state = Protocol.start<M>(Protocol.sort(msg) << 48u64, p.code) }
     if begun.len() == 0u64 {
         if Protocol.begins(msg) { let bytes: Vec<u8> = []; bind.Pack.pack(msg, mut bytes.items); p.slots[i].book.with { mut b => b.begun = bytes.clone() } }
         return
@@ -909,10 +911,10 @@ priv fn begin_actor<M: Protocol + std.Portable + std.Storable + std.Clone + bind
     Room.enter(p.base + i)
     let again: Option<M> = try { let r = bind.reader(begun.view_of())?; .Some(bind.Pack.unpack(begun.view_of(), mut r)?) } catch { _ => .None }
     if move again is .Some(m) {
-        if is_born(key) { state = Protocol.start<M>(Protocol.sort(m) << 48u64) }
+        if is_born(key) { state = Protocol.start<M>(Protocol.sort(m) << 48u64, p.code) }
         // A `start` sends nothing.
         let raw = raw_out(Kit {})
-        Protocol.handle(mut state, key, move m, mut raw)
+        Protocol.handle(mut state, key, move m, mut raw, p.code)
         let none = Kit {}
         let _ = outbox_of<M>(move raw, mut none)
         kit_drop(move none)
@@ -1071,7 +1073,7 @@ priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
     Room.enter(p.base + i)
     let seat = match Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, .None) {
         .Some(s) => s
-        .None => Seat<M> { key, shard, state: Protocol.start<M>(key) }
+        .None => Seat<M> { key, shard, state: Protocol.start<M>(key, p.code) }
     }
     Room.leave()
     let left = p.limits.batch
@@ -1100,7 +1102,7 @@ priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
         // Here and not before, so that a crash in it counts as one on this message.
         if Protocol.is_blank(seat.state) { begin_actor(p, i, mut seat.state, key, msg) }
         Room.enter(p.base + i)
-        Protocol.handle(mut seat.state, key, move msg, mut raw)
+        Protocol.handle(mut seat.state, key, move msg, mut raw, p.code)
         Room.leave()
         if Room.fault(number_in(key)) { raw_clear(mut raw); return true }
         put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
@@ -1145,10 +1147,10 @@ priv fn recover<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
     std.sync.Shared.with(p.births) { b => births_done(b, me) }
     bump(p.crashes, 1u64)
     let shard = peek(p.slots[i].shard)
-    let family = Protocol.family<M>(peek(p.slots[i].key))
+    let family = Protocol.family<M>(peek(p.slots[i].key), p.code)
     let limits = p.limits
     // Where one falling concerns the others, its parent must see every fall.
-    if family.parent is .Some(sup) && Protocol.family<M>(any_key(sup)).how != .One { limits.max = 0u64 }
+    if family.parent is .Some(sup) && Protocol.family<M>(any_key(sup), p.code).how != .One { limits.max = 0u64 }
     put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
     if peek(p.copying) != 0u64 { list_change(p, me, i) }
     let (again, stop) = book_crash(p.slots[i].book, limits, Room.now())

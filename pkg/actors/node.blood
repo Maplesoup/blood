@@ -71,6 +71,8 @@ pub shareable service Past default Past.None {
     fn turned(from: u64, to: u64, bytes: [u8]) -> Option<Vec<u8>>
     /// The kinds of actor whose state has changed since the release before, by their number, and which can be taken back.
     fn steps() -> Vec<(u64, bool)>
+    /// The kinds that the release before does not have.
+    fn fresh() -> Vec<u64> { [] }
 }
 pub layer Past.None: Past {
     fn release() -> u64 { 0u64 }
@@ -120,6 +122,10 @@ priv fn rehearse(mut c: Grid) needs { Past } {
 /// Whether what a kind of actor became can be taken back.
 priv fn returns(state: Vec<u8>) -> bool needs { Past } { let (kind, _) = parted(state.view_of()) ?? { return true }; for (k, back) in Past.steps() { if k == kind { return back } }; true }
 
+/// Whether it is of a kind that the release before does not have. There it is left out.
+priv fn is_fresh(k: Kept) -> bool needs { Past } { let of = if k.state.len() > 0u64 { k.state } else { k.begun }; let (kind, _) = parted(of.view_of()) ?? { return false }; Past.fresh().contains(kind) }
+priv fn left_out(k: Kept) -> bool needs { Past } { let me = Past.release(); k.release > me && k.before is .Some(b) && b.release == me && b.gone }
+
 /// Actors of this node as others are to get them: with the older form too, while release `old` runs somewhere.
 priv fn for_all(move all: Vec<(u64, Kept)>, old: u64, mut stuck: u64) -> Vec<(u64, Kept)> needs { Past } {
     let me = Past.release()
@@ -128,7 +134,8 @@ priv fn for_all(move all: Vec<(u64, Kept)>, old: u64, mut stuck: u64) -> Vec<(u6
     for (key, k) in move all {
         let n = move k
         n.release = me
-        if old < me && returns(n.state) {
+        if old < me && is_fresh(n) { n.before = .Some(Before { release: old, gone: true, state: [], begun: [] }) }
+        else if old < me && returns(n.state) {
             let was: Option<Before> = .None
             let _ = std.tasks.catch_trap({ => if turned_or_none(me, old, n.state) is .Some(state) { if turned_or_none(me, old, n.begun) is .Some(begun) { was = .Some(Before { release: old, state, begun }) } } })
             if was is .None { stuck += 1u64 }
@@ -280,8 +287,9 @@ priv fn flush_here<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
         match move t {
             .Open { shard, actors } => {
                 let mine: Vec<(u64, Kept)> = Vec.with_capacity<(u64, Kept)>(actors.len())
-                for (key, k) in actors { if safely_mine(k) is .Some(n) { mine.push((key, n)) } }
-                if mine.len() == actors.len() { shard_open(p, shard, mine) } else { c.stuck += actors.len() - mine.len(); refused(mut c, shard, move actors) }
+                let without = 0u64
+                for (key, k) in actors { if left_out(k) { without += 1u64 } else if safely_mine(k) is .Some(n) { mine.push((key, n)) } }
+                if mine.len() + without == actors.len() { shard_open(p, shard, mine) } else { c.stuck += actors.len() - without - mine.len(); refused(mut c, shard, move actors) }
             }
             // What came for a group that stayed shut waits with it.
             .Deliver { shard, key, body } if c.shards[shard].stuck => c.shards[shard].queue.push(Waiting { key, body, hops: 0u64 })
