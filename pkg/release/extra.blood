@@ -23,9 +23,9 @@ pub struct Plan {
     files: Vec<(str, str)> = [], touched: Vec<str> = []
     /// Build it once more, with the files as they are now.
     again: bool = false
-    /// For the library's beginning, which is written for each release: who provides what `run` may need, by service; whatever
+    /// For the library's beginning, which is written for each release: what `run` needs as a rule; who provides what it may need, by service; whatever
     /// these need in turn; packages and symbols; and calls that give a `release.Made` each, with what they need.
-    layers: Vec<(str, str)> = [], under: Vec<str> = [], packages: Vec<str> = [], symbols: Vec<str> = [], made: Vec<str> = [], made_needs: Vec<str> = []
+    host: str = "release.Host", layers: Vec<(str, str)> = [], under: Vec<str> = [], packages: Vec<str> = [], symbols: Vec<str> = [], made: Vec<str> = [], made_needs: Vec<str> = []
 }
 pub fn option(p: Plan, name: str) -> str { for (n, v) in p.options { if n == name { return v.clone() } }; "" }
 pub fn options_of(p: Plan, name: str) -> Vec<str> { let out: Vec<str> = []; for (n, v) in p.options { if n == name { out.push(v.clone()) } }; out }

@@ -45,6 +45,7 @@ impl release.Extra for Actors {
             p.no.push(if lists.len() == 0u64 { "a program with actors lists them: `@derive(actors.Kinds) pub enum All { $all }`" } else { "a program has one enum with `@derive(actors.Kinds)`, and this has ${lists.len()}" })
             return
         }
+        p.host = "actors.Host"
         let past = "${p.pack}.history.Past"
         p.layers.push(("actors.Host", "actors.Machine"))
         p.layers.push(("actors.Past", past)); p.layers.push(("actors.Room", "actors.Room.Regions")); p.layers.push(("actors.Watch", "actors.Watch.Off"))

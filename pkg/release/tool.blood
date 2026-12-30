@@ -191,7 +191,7 @@ priv fn look<X: Extra>(dir: str, mut p: Plan) -> Known2 needs { std.sys.Fs, std.
     out.prints = prints_of<X>(web, out.parts)
     // `run`, which is all that a program has to have.
     let main = (web.forms.get("${p.pack}.run") ?? "").clone()
-    let at = main.find("fn ${p.pack}.run(") ?? main.find("fn run(") ?? { p.no.push("`${p.pack}` has no `pub fn run(seat: release.Seat) needs { release.Host }`, where a release begins"); return out }
+    let at = main.find("fn ${p.pack}.run(") ?? main.find("fn run(") ?? { p.no.push("`${p.pack}` has no `pub fn run(seat: release.Seat) needs { ${p.host} }`, where a release begins"); return out }
     let sig = main[at..main.len()].clone()
     if !main.contains("pub fn") { p.no.push("`${p.pack}.run` has to be `pub`") }
     if !sig.contains("release.Seat") && !sig.contains(": Seat") { p.no.push("`${p.pack}.run` has to take `seat: release.Seat`") }
