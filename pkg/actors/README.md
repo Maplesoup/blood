@@ -397,13 +397,14 @@ It works the same with parent and kids on different nodes, and while they move o
 
 `release` changes a program for its next release without a stop: see [`pkg/release`](../release/README.md) for how. With actors, both
 releases run for a moment, and actors move over a group at a time with their mail, state and copies. A program with actors is its
-actors, the list of their kinds, and `run`:
+actors, the list of their kinds, and `run`. Its `package.blood` is
+`Package { name: "shop", deps: [Dep { name: "release" }, Dep { name: "actors", allow_ffi: true }] }`:
 
 ```blood
 @derive(actors.Kinds) pub enum All { Shop(Shop.Msg), Till(Till.Msg) }
 
 pub fn run(seat: release.Seat) needs { actors.Host } {
-    actors.system<All>(seat, 100_000u64, actors.Limits {}) { p, first =>
+    actors.system<All>(seat, 100_000u64, actors.Limits {}) { p, first =>      // room for that many actors on a node
         // Beside the actors. `first`: nothing ran before, on any node, so whoever is to start is started here.
         if first { actors.pool_send(p, Till.id(1), Till.msg_open()) }
         // It may go on until the release ends, and do what an actor cannot: wait, or look at files.
@@ -418,7 +419,7 @@ pub fn run(seat: release.Seat) needs { actors.Host } {
 
 ```sh
 release build shop                 # makes releases/shop-1.so, or says what is missing
-release run                        # stays, and runs what was in charge here last, or the first
+release run                        # stays, and runs what was in charge here last, else the newest; ctrl-C or `kill` ends it
 release upgrade releases/shop-2.so # a trial of 10 seconds with part of the actors, then the rest
 release rollback
 ```
@@ -434,10 +435,11 @@ release build shop
 release run --at 10.0.0.1                                           # the first node; each has a folder of its own
 release run --at 10.0.0.2 --join 10.0.0.1:7900                      # any other: it gets its number and the library
 release upgrade releases/shop-2.so
+release run                        # starts a node again that was stopped, as the one it was, with what the others run
 release forget 3                   # a node that will not come back
 ```
 
-Every node first gets the release and says whether it can take it: the same Blood, a good signature, memory for both, well, and able to reach the
+Every node first gets the release and says whether it can take it: the same Blood, a good signature, memory for both, and able to reach the
 others. If one says no or nothing, nothing changes. Then a changed state is tried on a copy of every actor of all nodes. Then one node after the
 other has its trial, and if one does badly, or does badly later, all go back. A node that was away gets the release that the others run when it
 starts again. If the node that carries it out dies, a trial under way is taken back; give the order again to any other.
@@ -464,11 +466,11 @@ and then there is no `rollback`. Never change `past.blood`, `last.blood`, `parts
 
 **Messages keep their meaning.** Both releases send them during the change, so what a message takes and answers stays as it
 is: give a changed one a new name, and remove the old one a release later. `release build` refuses anything else, and also a
-kind that is gone. One that only the new release knows waits until its actor has moved, and after a rollback until that release is
-back. A new kind of actor just comes along; a question to one may wait for as long as the change takes, so give it a limit of a minute or so if `TooLate` would do harm.
+kind that is gone. One that only the new release knows waits until its actor has moved. After a rollback nobody is left who knows it, and
+it is dropped. A new kind of actor just comes along; a question to one may wait for as long as the change takes, so give it a limit of a minute or so if `TooLate` would do harm.
 
 **What is checked.** `up` and `down` are tried on a copy of every actor before the rest moves. The trial is taken back by
-itself, watched or not, when a step crashes, what runs beside the actors crashes, a message is lost, an actor stays down, or more than five crash and more than
+itself, watched or not, when a step crashes, what runs beside the actors crashes, an actor cannot be read or crashes on message after message, or more than five crash and more than
 twice as many as meanwhile in the release before. An actor whose step crashes is not touched: it goes back as it was. One
 that crashed on trial goes back as it was before that message, also if it was down or its parent had restarted it.
 
@@ -476,6 +478,7 @@ that crashed on trial goes back as it was before that message, also if it was do
 - An actor moves between two messages, never during one, and the 64 groups move whole. One message that computes for a second
   holds up its group for that second. Split long work over several messages.
 - The old release stays until its last question and timer is done, however long that takes.
+- What runs beside the actors goes on in the old release until that has finished, so for a moment both do it, also on a trial.
 - What runs beside the actors is run again a second after it has crashed, with `first` false.
 - Each release stays in memory until the program ends: a few megabytes, and more with many actors.
 - Connections of a web server beside the actors do not move: let the old one finish them.
@@ -524,7 +527,7 @@ What to know:
 - `NodeSpec.window` (1,024) is how many may be on their way to one node: more for a longer way, fewer to lose less.
 - `Limits.spin` keeps such a thread awake for so long after a message. 20us halved a lone hop with a core for every
   node (13us to 6.5us), and made it slower with fewer cores than nodes.
-- What brings an actor back after a crash is its state as it was some messages ago, packed, and those messages. That takes about 0.08us for a message
+- What brings an actor back after a crash is its state as it was some messages ago, packed, and those messages. That takes 0.05 to 0.1us for a message, 0.25us where actors are too many for the cache,
   and up to three times the memory of the state.
 - An actor that sends to a kind which its pool does not list crashes.
 - A job that is too late may have done its work or part of it. Make it safe to do twice before asking for it again.
@@ -537,7 +540,7 @@ Two cores, all nodes on one machine, medians, December 2026. `apps/actordemo/bea
 | | Blood | Elixir | Pony |
 |---|---|---|---|
 | a message to a random actor, 100 in flight | 0.32us | 1.15us | 0.53us |
-| the same, 1,000 in flight | 0.24us | 0.68us | 0.20us |
+| the same, 1,000 in flight | 0.32us | 0.68us | 0.20us |
 | 10,000 families of four restarted | 0.14s | 0.57s | |
 | 2M payments over three nodes, no backups | 2.4s | 2.8s | |
 | the same, every state kept on a second node | 2.6s | 6.3s | |

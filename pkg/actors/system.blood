@@ -15,7 +15,8 @@ pub const N_GROUPS: u64 = 4u64
 pub const N_ACTORS: u64 = 5u64
 /// Actors that crash on every message, or are down with their family.
 pub const N_DOWN: u64 = 6u64
-/// Messages and actors that could not be delivered or read.
+/// Messages that could not be delivered or that nobody understands any more, and actors that could not be read.
+pub const N_UNKEPT: u64 = 12u64
 pub const N_LOST: u64 = 7u64
 /// Questions and timers that are still open.
 pub const N_OPEN: u64 = 8u64
@@ -76,7 +77,7 @@ pub fn system<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>
                 let (fallen, halted) = pool_down(p)
                 let (lost, _) = wire_lost(w)
                 let (stuck, tried) = wire_stuck(w)
-                for (i, n) in [(N_STUCK, stuck), (N_TRIED, tried), (N_GROUPS, wire_holds(w)), (N_ACTORS, pool_actors(p)), (release.N_CRASHED, pool_crashes(p) + read(broken)), (N_BROKEN, read(broken)), (N_DOWN, fallen + halted + pool_ailing(p)), (N_LOST, pool_dead(p) + lost), (N_OPEN, pool_pending(p)), (release.N_DONE, pool_handled(p))] { release.show(s, i, n) }
+                for (i, n) in [(N_STUCK, stuck), (N_TRIED, tried), (N_GROUPS, wire_holds(w)), (N_ACTORS, pool_actors(p)), (release.N_CRASHED, pool_crashes(p) + read(broken)), (N_BROKEN, read(broken)), (N_DOWN, fallen + halted + pool_ailing(p)), (N_LOST, pool_dead(p) + lost), (N_UNKEPT, pool_unkept(p)), (N_OPEN, pool_pending(p)), (release.N_DONE, pool_handled(p))] { release.show(s, i, n) }
                 if !release.leaving(s) { still = 0u64; continue }
                 if !left { left = true; wire_away(w, true) }
                 // Over a while, as an answer on its way is in none of these.

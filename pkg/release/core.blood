@@ -25,13 +25,11 @@ priv struct Desk {
     /// The one in charge as it was when the trial began, and as it was at last.
     before: Sight = Sight { release: 0, state: 0, n: [] }, was: Sight = Sight { release: 0, state: 0, n: [] }
     ports: Vec<u64> = [], shut: Vec<u64> = [], calls: u64 = 0u64
-    /// Crashes in the last ten seconds, and how many there had been at each of them.
-    recent: u64 = 0u64, crashes: Vec<u64> = [], second: u64 = 0u64
     /// When whoever drives a change was last heard of.
     heard: u64 = 0u64
     /// What a person has asked for, whether it is being done, or is to stop; what has been said of it, and how it ended.
     wish: Option<Wish> = .None, busy: bool = false, stop: bool = false, log: Vec<str> = [], end: str = ""
-    said: str = "nothing has been changed yet"
+    said: str = "no upgrade or rollback since it was started"
 }
 priv struct Staying { desk: std.sync.Mutex<Desk>, seats: Vec<Seat>, shelf: std.sync.Mutex<Vec<Shelf>> }
 
@@ -48,13 +46,17 @@ priv fn runner(jobs: std.sync.Channel<Job>, all: std.sync.Shared<Staying>) needs
 priv fn run_one(all: std.sync.Shared<Staying>, run: u64, seat: u64, r: Release) { std.sync.Shared.with(all) { a => let code = sit(r, a.seats[seat]); a.desk.with { mut d => d.runs[run].ended = true; d.runs[run].crashed = code != 0u8 } } }
 priv fn sit(r: Release, seat: Seat) -> u8 { std.tasks.catch_trap({ => let run = r.run; run(seat) }) }
 
+/// Which caller goes to the one on trial must have nothing to do with their order: with every fourth, two requests that take turns would mean that it never
+/// sees one of them.
+@overflow(wrap) priv fn by_lot(n: u64) -> u64 { let x = n * 0x9E37_79B9_7F4A_7C15u64; x = (x ^ (x >> 30u64)) * 0xBF58_476D_1CE4_E5B9u64; x = (x ^ (x >> 27u64)) * 0x94D0_49BB_1331_11EBu64; x ^ (x >> 31u64) }
+
 /// Hands a caller to the release in charge, or one in a few to the one on trial.
 priv fn pass_on(a: Staying, port: u64, move c: std.os.Fd) needs { std.sys.Net } {
     let to = a.desk.with { mut d =>
         d.calls += 1u64
         let pick: Option<u64> = .None
         if d.now is .Some(i) { if !d.runs[i].ended && seat_port(a.seats[d.runs[i].seat]) == port { pick = .Some(d.runs[i].seat) } }
-        if d.trial is .Some(t) { if !d.runs[t].ended && seat_port(a.seats[d.runs[t].seat]) == port && (pick is .None || d.calls % SHARE == 0u64) { pick = .Some(d.runs[t].seat) } }
+        if d.trial is .Some(t) { if !d.runs[t].ended && seat_port(a.seats[d.runs[t].seat]) == port && (pick is .None || by_lot(d.calls) % SHARE == 0u64) { pick = .Some(d.runs[t].seat) } }
         pick
     }
     match to { .Some(s) => seat_call(a.seats[s], move c), .None => std.sys.Net.close_quiet(move c) }
@@ -82,7 +84,8 @@ priv fn begin<X: Extra>(mut d: Desk, seats: Vec<Seat>, what: u64, jobs: std.sync
     let slot = 0u64
     for k in 1u64..SLOTS + 1u64 { let used = false; for r in d.runs { if !r.ended && r.slot == k { used = true } }; if !used && slot == 0u64 { slot = k } }
     if slot == 0u64 { return .None }
-    let over = if d.now is .Some(i) { d.runs[i].slot } else { 0u64 }
+    // One that has ended has nothing left to hand over.
+    let over = if d.now is .Some(i) { if d.runs[i].ended { 0u64 } else { d.runs[i].slot } } else { 0u64 }
     let words = Extra.given<X>(Place { slot, over, ms, port: d.port, options: d.options.clone(), words: d.words.clone(), look })
     seat_set(seats[slot - 1u64], words, d.all[what].code)
     d.runs.push(Run { what, seat: slot - 1u64, slot })
@@ -211,7 +214,8 @@ priv fn order<X: Extra>(mut d: Desk, seats: Vec<Seat>, verb: str, opened: Option
         let new = sight(d, seats, t)
         if !Extra.ready<X>(new) { return "no: it has not begun yet" }
         d.was = sight(d, seats, i)
-        seat_leave(seats[d.runs[i].seat])
+        // The place of one that has ended may be the new one's by now.
+        if !d.runs[i].ended { seat_leave(seats[d.runs[i].seat]) }
         d.back = .Some(d.runs[i].what)
         d.now = .Some(t); d.trial = .None
         d.said = "release ${new.release} took over"
@@ -231,13 +235,6 @@ priv fn start<X: Extra>(mut d: Desk, seats: Vec<Seat>, what: u64, jobs: std.sync
 /// not anybody watches.
 priv fn judge<X: Extra>(mut d: Desk, seats: Vec<Seat>, jobs: std.sync.Channel<Job>, ms: u64) {
     for s in 0u64..seats.len() { let p = seat_port(seats[s]); if p != 0u64 && !d.ports.contains(p) { d.ports.push(p); let _ = jobs.try_send(Job { port: p }) } }
-    if d.now is .Some(i) { if ms / 1_000u64 != d.second {
-        d.second = ms / 1_000u64
-        let n = sight(d, seats, i).n[N_CRASHED]
-        d.crashes.push(n)
-        if d.crashes.len() > 11u64 { let _ = try d.crashes.remove(0u64) }
-        d.recent = n - std.num.min(n, d.crashes[0u64])
-    } }
     // Whoever drives it asks all the time.
     let lost = ms > d.heard + 15_000u64
     if d.look is .Some(l) { if lost { seat_leave(seats[d.runs[l].seat]); d.look = .None } }
@@ -297,6 +294,11 @@ pub fn stay<X: Extra>(path: str, l: std.os.Fd, word: str, port: u64, options: Ve
     let one = Option.Some(move first)
     let ms = wall_ms()
     let _ = std.sync.Shared.with(all) { a => a.desk.with { mut d => order<X>(mut d, a.seats, "load", one, jobs, ms) } }
+    // What was in charge before it was started again can be gone back to.
+    for (what, h) in had_in(read_or(LAST, "")) { if what == "before" { std.sync.Shared.with(all) { a =>
+        let before: Option<Loaded> = match move look_into<X>(h.path, a.shelf, trust) { .Ok(x) => .Some(move x), .Err(_) => .None }
+        if before is .Some(o) { a.desk.with { mut d => if d.now is .Some(i) { if unfit<X>(d.all[d.runs[i].what].text, o.text) == "" { d.all.push(Loaded { release: o.release, path: o.path.clone(), text: o.text.clone(), number: o.number, code: o.code.clone() }); d.back = .Some(d.all.len() - 1u64) } } } }
+    } } }
     std.sync.Shared.with(all) { a => in_charge<X>(a) }
     scope {
         let ts: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
@@ -418,9 +420,8 @@ priv fn can<X: Extra>(a: Staying, path: str, trust: str) -> str needs { std.sys.
         if d.trial is .Some(_) { "a change is under way" }
         else if d.now is .Some(i) {
             let r = d.runs[i]
-            if r.ended { "its release ${d.all[r.what].number} ${if r.crashed { "has crashed as a whole" } else { "has come to its end" }}, so it is not well enough for another" }
-            else if d.recent > CRASHES { "its release ${d.all[r.what].number} has crashed ${d.recent} times in the last ten seconds: see to that first" }
-            else if d.all[r.what].number == opened.number { if made_of(d.all[r.what].text) == made_of(opened.text) { "" } else { "it runs another release ${opened.number}" } }
+            // However badly this one does, or if it has ended: that is the best reason for another.
+            if d.all[r.what].number == opened.number { if made_of(d.all[r.what].text) == made_of(opened.text) { "" } else { "it runs another release ${opened.number}" } }
             else { unfit<X>(d.all[r.what].text, opened.text) }
         } else { "nothing runs" }
     }

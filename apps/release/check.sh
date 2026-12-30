@@ -48,6 +48,12 @@ $A run --port 7960 > run.log 2>&1 & P=$!; sleep 1; $A status > said; expect "rel
 touch releases/Words-0123456789.so releases/mine.so; $A clean > said; expect "Words-0123456789"; [ -f releases/mine.so ] && [ -f releases/shop-1.so ] && [ -f releases/shop-3.so ] || bad "clean took too much"
 kill -9 $P; wait $P 2>/dev/null || true
 $A run --port 7960 > run.log 2>&1 & P=$!; sleep 1; $A status > said; expect "release 3 in charge"; kill -9 $P; wait $P 2>/dev/null || true; P=""
+echo "a fix goes forward from one that crashes, and from one that has crashed as a whole"
+for w in crash whole; do rm -rf shop/history .release/last; cp -r h1 shop/history
+  case $w in crash) E='s/{ item \* 3u64 }/{ let none: Vec<u64> = []; none[item] }/';; *) E='s/^    release.serve/    let none: Vec<u64> = []; let _ = none[2]\n&/';; esac
+  make 2 "$E"; $A run releases/shop-2.so --port 7960 > run.log 2>&1 & P=$!; sleep 1.5; make 3 's/one: /fixed: /'; expect "to follow release 2"
+  [ $w = whole ] || { calls; sleep 1; }; $A upgrade releases/shop-3.so --trial 1 > said || bad "the fix after $w"; [ $w = whole ] || hung_up > /dev/null
+  curl -s --noproxy localhost localhost:8088/ > said || bad "nobody answers after $w"; expect "fixed: "; kill -9 $P; wait $P 2>/dev/null || true; done; P=""
 echo "with a key, only what is signed runs"; $A key > said || bad key; expect "keep it safe"; refuse $A key; expect "not replaced"
 refuse $A run --port 7960; expect "is not signed"
 rm .release/last; again signed 's/one: /signed: /'; mv releases/shop-2.so.sig releases/signed.so.sig; rm -r shop/history; mv releases/shop-1.so old.so; make 1 ''; [ -f releases/shop-1.so.sig ] || bad "release 1 has a signature"

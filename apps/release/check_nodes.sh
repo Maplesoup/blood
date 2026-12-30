@@ -55,5 +55,5 @@ echo "it comes back, and gets what the others run"; node 2 --port 8200; P2=$P; u
 begin "whoever carries it out dies"; (at 1 upgrade "$D/releases/good.so" --trial 6 || true) & t=0
 while ! (cd n3; "$A" status 2>/dev/null) | grep -q "release 2 on trial" || ! (cd n3; "$A" status) | grep -q "release 2 in charge"; do sleep 0.2; t=$((t+1)); [ $t -lt 200 ] || break; done
 kill -9 $P1; sleep 20; at 3 status || true; expect "does not answer"; [ "$(grep -c "release 1 in charge" said)" = 2 ] || bad "both others should run release 1"
-node 1 --port 8100; P1=$P; up 3; runs 1; at 3 upgrade "$D/releases/good.so" --trial 0 || bad upgrade; runs 2
+(cd n1; exec "$A" run > run.log 2>&1) & P1=$!; sleep 1.5; up 3; runs 1; at 3 upgrade "$D/releases/good.so" --trial 0 || bad upgrade; runs 2
 echo "release, on nodes: ok"

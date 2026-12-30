@@ -6,8 +6,8 @@ namespace release
 pub struct Wish { verb: str, path: str = "", trial: u64 = 0 }
 /// An answer, with bytes if there are any. `no` is why not, or "".
 pub struct Reply { no: str = "", text: str = "", body: Vec<u8> = [] }
-/// With which library to begin, and words for `Extra.given`.
-pub struct Start { path: str, words: Vec<u64> = [] }
+/// With which library to begin, and words for `Extra.given`. `port`, unless 0, is to be used and not the one asked for.
+pub struct Start { path: str, port: u64 = 0, words: Vec<u64> = [] }
 
 /// `here` has this system do a thing, see [[here]], `say` tells whoever looks on, and `off` is whether it has been called off.
 pub shareable service release.Reach {

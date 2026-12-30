@@ -27,7 +27,7 @@ fn answer(c: std.os.Fd) needs { std.sys.Net, Prices } {
 
 ```sh
 release build shop                 # makes releases/shop-1.so, then shop-2.so and so on, or says why it cannot
-release run                        # stays, and runs what was in charge here last, or the first
+release run                        # stays, and runs what was in charge here last, else the newest; ctrl-C or `kill` ends it
 release upgrade releases/shop-2.so # a trial of 10 seconds beside the old one, then all of it
 release rollback                   # back to the one before; during an upgrade, call it off
 release status
@@ -47,15 +47,15 @@ Call them all from the folder that has `workspace.blood`. `release build` writes
 - Anything else looks at `release.leaving(seat)` and returns soon after that is true.
 - `needs { release.Host }` is the machine: `Fs`, `Clock`, `Process`, `Net`, `Dns`, `Poll`, `Stdio` and `Random` of `std.sys`, and
   `std.tasks.Tasks`. What else `run` needs is either a `Part`, or is provided inside `run`.
-- The port that a program answers on is the one that it gives to `serve`. `release run --port` is another matter: `release` itself uses
-  that one, and nodes of actors do.
+- The port that a program answers on is the one that it gives to `serve`. `release run --port`, 7900 if you say nothing, is another matter: only nodes
+  of actors use it.
 
 ## Parts
 
 A release is several files. Each service with `@derive(release.Part)` is a library of its own, `Prices-1f3a5b7c90.so`, named after all that its
 code can reach, and `shop-2.so` is the rest of the program and knows by their hash which others belong to it. So a part that has not changed is
 the same file in the next release, only what has changed is built, and a program that is started again has no older code in it.
-`releases/shop-2.txt` lists the files of release 2: to run it elsewhere, copy those. Such a service is `shareable`, has its bodies where it is declared, and its functions neither need nor fail. A service without
+`releases/shop-2.txt` lists the files of release 2: to run it elsewhere, copy those, and `shop-2.so.sig` if there is one. Such a service is `shareable`, has its bodies where it is declared, and its functions neither need nor fail. A service without
 the mark is simply in every release.
 
 A change to Blood itself, `std` or this package makes every part count as changed.
@@ -66,13 +66,17 @@ A change to Blood itself, `std` or this package makes every part count as change
 - A release follows the one that runs, or goes back to the one before it. `release build` makes one that follows what is in charge in this
   folder, so after a release was taken back, the next that you build goes on from the one that runs. Where nothing runs it
   follows the last that was built; `--after 1` says otherwise. Numbers are never used twice.
-- On trial one caller in four goes to the new release. It is taken back by itself, watched or not, when it crashes as a whole, comes to its
+- On trial one caller in four, picked at random, goes to the new release, so a trial sees what is called meanwhile and nothing else: what is
+  called rarely needs a longer one, `--trial 60`. It is taken back by itself, watched or not, when it crashes as a whole, comes to its
   end, cannot have its port, or crashes more than five times and more than twice as often as the old one meanwhile.
 
-`.release/last` says which release is in charge. `release run` alone starts that one again, and another only with `--instead`.
+`.release/last` says which release is in charge, and stays where the program runs. `shop/history` knows all releases that were
+built, and belongs with the code. `release clean` keeps the files of the release in charge, of the one before it and of those built since. `release run` alone starts that one again, and another only with `--instead`.
 
-An upgrade goes on when whoever gave the order has gone. Before it begins, `release` also looks whether there is memory for both releases, and
-whether the one that runs is well.
+A fix can always go forward: neither how badly the release in charge does, nor whether it has ended, nor messages that nobody understands
+any more, keep the next from taking over.
+
+An upgrade goes on when whoever gave the order has gone. Before it begins, `release` also looks whether there is memory for both releases.
 
 ## Signed releases
 

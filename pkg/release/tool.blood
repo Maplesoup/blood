@@ -4,7 +4,7 @@
 ///
 ///     release build PACKAGE           build the next release of a program, from its `pub fn run(seat: release.Seat)`
 ///     release changes PACKAGE         which parts have new code since the last one
-///     release run [LIBRARY]           run the one that was in charge here last, or the first, and stay
+///     release run [LIBRARY]           run the one that was in charge here last, else the newest, and stay
 ///     release check LIBRARY           whether it could take over, without changing anything
 ///     release upgrade LIBRARY         put the next in its place: a trial beside the old one, then all of it
 ///     release rollback                go back to the one before; during an upgrade, call it off
@@ -15,7 +15,7 @@
 /// same folder.
 namespace release
 
-priv const USAGE: str = "release build PACKAGE            the next release, in `releases`; PACKAGE is its name or its folder\nrelease build .. --after NUMBER  one that follows that release, and not the one in charge here\nrelease changes PACKAGE          which parts have new code\nrelease run [LIBRARY]            run the one that was in charge here last, or the first, and stay\nrelease run .. --port 7900       for `release` itself and for nodes, not for what the program serves\nrelease run LIBRARY --instead    another than the one that was in charge here last\nrelease check LIBRARY            whether it could take over\nrelease upgrade LIBRARY [--trial SECONDS]\nrelease rollback                 to the one before, or call off an upgrade\nrelease status\nrelease clean                    remove files in `releases` that no release needs any more"
+priv const USAGE: str = "release build PACKAGE            the next release, in `releases`; PACKAGE is its name or its folder\nrelease build .. --after NUMBER  one that follows that release, and not the one in charge here\nrelease changes PACKAGE          which parts have new code\nrelease run [LIBRARY]            run the one that was in charge here last, else the newest, and stay\nrelease run .. --port 7900       for `release` itself and for nodes, not for what the program serves\nrelease run LIBRARY --instead    another than the one that was in charge here last\nrelease check LIBRARY            whether it could take over\nrelease upgrade LIBRARY [--trial SECONDS]\nrelease rollback                 to the one before, or call off an upgrade\nrelease status\nrelease clean                    remove files in `releases` that no release needs any more"
 priv fn usage<X: Extra>() -> str { let more = Extra.usage<X>(); if more == "" { USAGE.clone() } else { "$USAGE\n$more" } }
 priv const NEW: str = "releases/.new.so"
 
@@ -159,7 +159,7 @@ priv fn run<X: Extra>(given: str, options: Vec<(str, str)>) -> str needs { std.s
     let here = std.sys.Net.local_port(l) ?? 0u16
     if !put(".release/orders", "$here $word") { return "`.release/orders` cannot be written here" }
     std.sys.Stdio.eprintln("running `${start.path}`")
-    stay<X>(full(start.path), l, word, port, options, start.words, trust)
+    stay<X>(full(start.path), l, word, if start.port != 0u64 { start.port } else { port }, options, start.words, trust)
 }
 
 priv const SILENT: str = "no: `release run` does not answer"
@@ -249,6 +249,8 @@ priv fn look<X: Extra>(dir: str, mut p: Plan) -> Known2 needs { std.sys.Fs, std.
     if p.pack == "" { p.no.push(if dir == "." { "say which package: `release build PACKAGE`, by its name or its folder" } else { "there is no package `$dir`: neither a folder with a `package.blood` nor the name of one in `workspace.blood`" }); return out }
     let some = members_for(dir, [])
     if some.len() == 0u64 { p.no.push("`${p.pack}` or something it depends on is not in `workspace.blood`: call `release` from the folder that has it"); return out }
+    // What is wrong with the program is said before anything is built.
+    if !is_sound(dir) { p.no.push(blood_errors(dir)); return out }
     let web = match move web_of(some, Extra.packages<X>(), "${p.pack}.run") { .Some(w) => w, .None => { p.no.push(blood_errors(dir)); return out } }
     p.names = web.names.clone()
     p.layers = []; p.under = []; p.packages = []; p.symbols = []; p.made = []; p.made_needs = []
@@ -276,6 +278,9 @@ priv fn look<X: Extra>(dir: str, mut p: Plan) -> Known2 needs { std.sys.Fs, std.
     out
 }
 priv fn words_of(all: Vec<str>) -> str { let out = ""; for a in all { if out != "" { out.push(", ") }; out.push(a) }; out }
+priv fn is_sound(dir: str) -> bool needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    try { let r = std.sys.Process.run_status(std.sys.Command { program: "blood", args: ["check", dir.clone()], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 600_000_000_000u64 })?; r.status is .Code { code } && code == 0u8 } catch { _ => true }
+}
 /// Why `blood check` does not take the program.
 priv fn blood_errors(dir: str) -> str needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let r = try { std.sys.Process.run_status(std.sys.Command { program: "blood", args: ["check", dir.clone()], cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 600_000_000_000u64 })? } catch { _ => return "`blood` could not be started" }

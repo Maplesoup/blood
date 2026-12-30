@@ -278,6 +278,8 @@ pub struct Pool<M> {
     /// Of the kinds that were left out of this library.
     code: release.Code
     dead: std.sync.Atomic<u64>
+    /// Actors that came and could not be read, or had no room, or could not be brought back.
+    unkept: std.sync.Atomic<u64>
     /// 1 while an older release still runs somewhere.
     trial: std.sync.Atomic<u64>
     crashes: std.sync.Atomic<u64>
@@ -341,7 +343,7 @@ pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
         lanes: move lanes, idle: std.sync.Atomic.new(0u64), wake: std.sync.Channel.new(0u64)
         beats: atomics((workers + SPARES + 1u64 + GUESTS) * STEP), tallies: atomics((workers + SPARES + 1u64 + GUESTS) * STEP)
         stuck: std.sync.Atomic.new(0u64), used: std.sync.Atomic.new(workers), halted: std.sync.Atomic.new(0u64)
-        workers, limits, code, dead: std.sync.Atomic.new(0u64), trial: std.sync.Atomic.new(0u64), crashes: std.sync.Atomic.new(0u64), ailing: std.sync.Atomic.new(0u64), stops: std.sync.Atomic.new(0u64)
+        workers, limits, code, dead: std.sync.Atomic.new(0u64), unkept: std.sync.Atomic.new(0u64), trial: std.sync.Atomic.new(0u64), crashes: std.sync.Atomic.new(0u64), ailing: std.sync.Atomic.new(0u64), stops: std.sync.Atomic.new(0u64)
         births: std.sync.Shared.new(births_new(workers + SPARES + 1u64 + GUESTS)), lobby: std.sync.Shared.new(Lobby { ends: std.sync.Channel.new(0u64), bell: std.sync.Mutex.new(Option<Bell>.None) })
     }
 }
@@ -415,10 +417,11 @@ pub fn pool_quiet<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
 
 /// Whether the pool has been halted: whatever runs beside it should end.
 pub fn pool_over<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> bool { read(p.halted) != 0u64 }
-/// Handlers that crashed here so far, and messages and actors that could not be delivered or kept.
+/// Handlers that crashed here so far, messages that could not be delivered, and actors that could not be kept.
 pub fn pool_crashes<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> u64 { read(p.crashes) }
 pub fn pool_dead<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> u64 { read(p.dead) }
 
+pub fn pool_unkept<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> u64 { read(p.unkept) }
 /// Actors that have crashed on every message for a while.
 pub fn pool_ailing<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> u64 { read(p.ailing) }
 
@@ -1209,7 +1212,7 @@ priv fn brought_back<M: Protocol + std.Portable + std.Storable + std.Clone + bin
     })
     if trap != 0u8 { Room.leave() }
     // It did all this before, so only a fault of this library can come between.
-    if out is .None { bump(p.dead, 1u64) }
+    if out is .None { bump(p.unkept, 1u64) }
     out
 }
 priv fn handled_again<M: Protocol + bind.Pack>(mut state: M, key: u64, log: Vec<u8>, code: release.Code) -> bool {
@@ -1257,6 +1260,8 @@ priv fn recover<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
     let _ = Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, brought_back(p, i))
     let (again, row) = book_crash(p.slots[i].book, limits, Room.now())
     put(p.slots[i].ill, 1u64)
+    // Nobody is there to restart it, and to stop it would cost every message that it could still handle.
+    if family.parent is .None && row == p.limits.max + 1u64 { bump(p.ailing, 1u64) }
     let lost = 0u64
     match move again {
         .Some(m) => Mailbox.put_back<M, Option<Seat<M>>>(p.slots[i].mail, move m)
@@ -1276,8 +1281,6 @@ priv fn recover<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
         lower(p.posted, 1u64)
         return
     }
-    // Nobody is there to restart it, and to stop it would cost every message that it could still handle.
-    if family.parent is .None && row == p.limits.max + 1u64 { bump(p.ailing, 1u64) }
     if !rest(p, i, shard) { enqueue(p, me, i) }
 }
 
@@ -1523,10 +1526,10 @@ pub fn shard_open<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
     for (key, k) in actors {
         let live = k.what == LIVE
         let state: Option<M> = if k.state.len() == 0u64 { .None } else { state_from<M>(k.state) }
-        if live && state is .None { bump(p.dead, 1u64); continue }
+        if live && state is .None { bump(p.unkept, 1u64); continue }
         let seat: Option<Seat<M>> = match move state { .Some(st) => .Some(Seat<M> { key, shard, state: move st }), .None => .None }
         let i = p.free.with { mut f => f.pop() ?? NOBODY }
-        if i == NOBODY { bump(p.dead, 1u64); continue }
+        if i == NOBODY { bump(p.unkept, 1u64); continue }
         // Only a look by the copier or by [[pool_sum]] can be in the way, and not for long.
         let _ = Mailbox.seize<M, Option<Seat<M>>>(p.slots[i].mail)
         put(p.slots[i].key, key)

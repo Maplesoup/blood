@@ -37,6 +37,10 @@ pub layer Nodes(move g: std.sync.Mutex<Group>): release.Reach needs { std.sys.Fs
     fn join(options: Vec<(str, str)>, port: u64, path: str) -> Result<release.Start, str> {
         let (at, to) = (option_of(options, "at"), option_of(options, "join"))
         if at == "" && to != "" { return .Err("to join others, say where this one listens: `--at IP`") }
+        // Started again without a word, it is the node that it was.
+        let known = std.sys.Fs.read_text(NODES) ?? ""
+        let port = port
+        if at == "" { for n in nodes_in(known) { if n.number == release.number_in(known, "me") { at = cut(at_words(n.ip, n.port), ":").0.clone(); if option_of(options, "port") == "" { port = n.port } } } }
         if at == "" { return .Ok(release.Start { path: path.clone() }) }
         let secret = (std.sys.Fs.read_text(SECRET) ?? "").trim().clone()
         if secret == "" { return .Err("nodes of a group know each other by `$SECRET`, and it is not here: make it with `release group`, once, and copy it to every node") }
@@ -71,7 +75,7 @@ pub layer Nodes(move g: std.sync.Mutex<Group>): release.Reach needs { std.sys.Fs
         } else if ask_of.len() > 0u64 { me.number = release.number_in(had, "me"); nodes = nodes_in(had); let _ = try std.sys.Stdio.write_out("no other node answers yet\n") }
         g.with { mut x => x.me = me.number; x.ip = me.ip; x.port = me.port; x.secret = secret.clone(); x.nodes = nodes.clone() }
         keep(g)
-        .Ok(release.Start { path: begin, words: [me.number, me.ip, over.number, over.ip, over.port, slot] })
+        .Ok(release.Start { path: begin, port, words: [me.number, me.ip, over.number, over.ip, over.port, slot] })
     }
     fn fits(text: str) -> str { if view(g).me != 0u64 && !release.uses_in(text).contains("actors") { "only a program with actors runs on several nodes: start this one without `--at`" } else { "" } }
 

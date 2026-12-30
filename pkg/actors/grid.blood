@@ -192,6 +192,9 @@ priv fn letter_needs(body: Vec<u8>) -> u64 {
     try { let r = bind.reader(body.view_of()[1u64..body.len()])?; let n: u64 = bind.Pack.unpack(body.view_of()[1u64..body.len()], mut r)?; n } catch { _ => 0u64 }
 }
 
+/// Whether a node that has actors, or wants some, runs release `needs` or a later one.
+priv fn anyone_reads(c: Cluster, needs: u64) -> bool { if !c.me.away && c.me.release >= needs { return true }; for m in c.members { if m.is.health != .Dead && !m.is.away && m.is.release >= needs { return true } }; false }
+
 priv fn wire_out(mut g: Grid, now: u64, node: u64, m: GridMsg) -> bool {
     let bytes: Vec<u8> = []
     bind.Pack.pack(m, mut bytes.items)
@@ -210,7 +213,8 @@ priv fn route(mut g: Grid, now: u64, key: u64, move body: Vec<u8>, hops: u64) {
     // Nobody wants any yet.
     if own == 0u64 { g.later.push((now + REST, Waiting { key, body, hops: 0u64 })); return }
     // An older program lives there that has no words for this. It waits until its actor has moved.
-    if g.net.me.release != 0u64 && letter_needs(body) > release_at(g.net, own) { g.held += 1u64; g.later.push((now + REST, Waiting { key, body, hops: 0u64 })); return }
+    // With that program taken back nobody ever will have any, and whatever comes after it could not read this either.
+    if g.net.me.release != 0u64 && letter_needs(body) > release_at(g.net, own) { if !anyone_reads(g.net, letter_needs(body)) { g.lost += 1u64; return }; g.held += 1u64; g.later.push((now + REST, Waiting { key, body, hops: 0u64 })); return }
     if hops >= HOPS { g.later.push((now + REST, Waiting { key, body, hops: 0u64 })); return }
     if !wire_out(mut g, now, own, .Cast { key, body, hops: hops + 1u64 }) { g.lost += 1u64 }
 }

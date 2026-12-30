@@ -72,6 +72,13 @@ impl release.Extra for Actors {
         if p.no.len() > 0u64 { return }
         let good = for_good(p, now)
         let have = release.file_of(p, CHANGE)
+        // What was written for another release that followed the same one.
+        let (kept, wanted) = (release.file_of(p, "steps-${was.release}.txt"), change_steps(was, now, kinds, good, p.pack, ""))
+        if have == "" && kept != "" && kinds.len() > 0u64 {
+            let fits = true
+            for l in kept.lines() { if l.starts_with("pub fn ") { let (name, _) = cut(l, "("); if !wanted.contains("$name(") { fits = false } } }
+            if fits { have = kept.clone(); release.write(mut p, CHANGE, kept); p.again = true }
+        }
         if kinds.len() == 0u64 { release.write(mut p, CHANGE, ""); release.write(mut p, LAST, "") }
         else {
             let more = change_steps(was, now, kinds, good, p.pack, have)
@@ -80,7 +87,8 @@ impl release.Extra for Actors {
         }
         let past = past_file(.Some(was.clone()), p.number, release.mark_of(p.was), now, kinds, good, without, p.pack)
         if release.file_of(p, PAST) != past { release.write(mut p, PAST, past); p.again = true }
-        if release.file_of(p, CHANGE).contains("fill_in(") {
+        if !release.file_of(p, CHANGE).contains("fill_in(") { if release.file_of(p, CHANGE) != "" { release.write(mut p, "steps-${was.release}.txt", release.file_of(p, CHANGE)) } }
+        else {
             let names = ""
             for k in kinds { if names != "" { names.push(", ") }; names.push("`${k.name}`") }
             p.no.push("the state of $names has changed since release ${was.release}: say in `${p.dir}/history/change.blood` how the old one becomes the new one, and back, where it says `fill_in`. Then call `release build` again")
@@ -118,8 +126,8 @@ impl release.Extra for Actors {
         if new.n[11] > 0u64 { "what runs beside its actors crashed" }
         else if new.n[9] > 0u64 { "its steps from the release before, or back to it, fail for ${new.n[9]} actors" }
         else if new.n[6] > old.n[6] { "${new.n[6]} actors crash on every message, or are down" }
-        // Going back loses what is for kinds that only the newer release has.
-        else if new.n[7] > 0u64 && new.n[0] == 0u64 && new.release > old.release { "${new.n[7]} messages or actors were lost" }
+        // A message that nobody understands any more is dropped, and never in the way of a release. An actor is.
+        else if new.n[12] > 0u64 { "${new.n[12]} actors could not be read, or found no room" }
         else { "" }
     }
     fn tell(s: release.Sight) -> str { "${s.n[5]} actors in ${s.n[4]} of 64 groups, ${s.n[6]} that crash all the time or are down, ${s.n[7]} messages lost, ${s.n[8]} questions and timers open${if s.n[10] > 0u64 { ", steps tried on ${s.n[10]} more" } else { "" }}" }

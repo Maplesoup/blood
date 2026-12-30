@@ -55,7 +55,9 @@ begin "one that crashes beside its actors is taken back"; refuse $A upgrade rele
 begin "one whose up crashes changes nothing"; refuse $A upgrade releases/up.so --trial 1; expect "nothing has been changed: its steps"; total 1 "$WHOLE"
 begin "one whose down crashes changes nothing"; refuse $A upgrade releases/down.so --trial 1; expect "nothing has been changed: its steps"; total 1 "$WHOLE"
 begin "a kind that is new, there and back"; rm -f bar; $A upgrade releases/bar.so --trial 1 > said || bad upgrade; for i in 1 2 3 4 5 6 7 8 9; do [ -f bar ] || sleep 1; done; [ "$(cat bar)" = 500 ] || bad "500 orders"
-$A rollback > said || bad rollback; total 1 "$WHOLE"
+$A rollback > said || bad rollback
+# Orders for that kind were on their way. They must not be in the way of another release.
+$A upgrade releases/good.so --trial 1 > said || bad "another release after it"; total 2 "$WHOLE"
 echo "code from two libraries at once, and a crash in what was left out"; B=releases/$(sed -n "s/^file \(Bank-[^ ]*\) .*/\1/p" releases/bank-3.txt); mv "$B" kept; rm -rf .release
 refuse $A run releases/bank-3.so --port 7950; expect "is not there: keep all files"
 cp releases/good.so "$B"; refuse $A run releases/bank-3.so --port 7950; expect "is another file now"
