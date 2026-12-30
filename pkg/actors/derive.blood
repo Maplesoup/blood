@@ -847,13 +847,11 @@ priv fn write_kinds(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let begins: Vec<std.meta.MatchArm> = []
     let kinds: Vec<std.meta.MatchArm> = []
     let p4 = std.meta.param(mut b, 4u32)
-    let out = kept_kinds()
     let bodies = run_fn(mut b, s, "actors.no_bodies", [], [])?
     let fits = run_fn(mut b, s, "actors.fits_none", [], [])?
     for v in sorts {
         // Whether its code is elsewhere, and where among those that are.
-        let kept: Option<u64> = .None
-        for i in 0u64..out.len() { if out[i] == v.number { kept = .Some(i) } }
+        let kept = release.kept_at(v.number)
         if kept is .Some(i) { let at = number(mut b, i); let one = run_fn(mut b, s, "actors.kept_fits", [v.ty], [rd(p0), rd(at)])?; fits = run_fn(mut b, s, "actors.fits_all", [], [rd(fits), rd(one)])? }
         if kept is .None { let one = member(mut b, proto, "bodies", [v.ty], []); bodies = run_fn(mut b, s, "actors.more_bodies", [], [mv(bodies), mv(one)])? }
         let its = number(mut b, v.number)

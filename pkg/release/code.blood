@@ -115,10 +115,10 @@ priv fn blood_says(move args: Vec<str>) -> str needs { std.sys.Process, std.sys.
 }
 
 /// Definitions by place: `names`, their hashes, what each uses, and the `impl`s that name it. `forms`: of a service, its functions
-/// without their bodies.
+/// without their bodies, and the same of `also`.
 pub struct Web { names: Vec<str>, kinds: Vec<str>, hashes: Vec<str>, forms: std.Map<str, str>, uses: Vec<Vec<u64>>, impls: Vec<Vec<u64>> }
 
-pub fn web_of(all: Vec<Member>, with: Vec<str>) -> Option<Web> needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+pub fn web_of(all: Vec<Member>, with: Vec<str>, also: str) -> Option<Web> needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let (args, first): (Vec<str>, Vec<str>) = (["map"], ["check"])
     for m in all { if !is_system(m.name, with) { args.push(m.dir.clone()); first.push(m.dir.clone()) } }
     // It keeps what it has read, and what is asked after it is answered at once.
@@ -128,7 +128,7 @@ pub fn web_of(all: Vec<Member>, with: Vec<str>) -> Option<Web> needs { std.sys.P
     if rows.len() < 2u64 { return .None }
     let w = Web { names: [], kinds: [], hashes: [], forms: std.Map.new<str, str>(), uses: [], impls: [] }
     let at: std.Map<str, u64> = std.Map.new<str, u64>()
-    for r in rows { if at.contains(r.name) { return .None }; let _ = at.insert(r.name.clone(), w.names.len()); w.names.push(r.name.clone()); w.kinds.push(r.kind.clone()); w.hashes.push(""); w.uses.push([]); w.impls.push([]) }
+    for r in rows { if r.file.ends_with("_tests.blood") { continue }; if at.contains(r.name) { return .None }; let _ = at.insert(r.name.clone(), w.names.len()); w.names.push(r.name.clone()); w.kinds.push(r.kind.clone()); w.hashes.push(""); w.uses.push([]); w.impls.push([]) }
     let from = 0u64
     while from < w.names.len() {
         // Never one alone, which is answered in another form.
@@ -147,7 +147,7 @@ pub fn web_of(all: Vec<Member>, with: Vec<str>) -> Option<Web> needs { std.sys.P
         from = to
     }
     let ask: Vec<str> = ["show", "--sig", "--json"]
-    for i in 0u64..w.names.len() { if w.kinds[i] == "service" { ask.push(w.names[i].clone()) } }
+    for i in 0u64..w.names.len() { if w.kinds[i] == "service" || w.names[i] == also { ask.push(w.names[i].clone()) } }
     if ask.len() == 4u64 { ask.push(ask[3].clone()); ask.push(w.names[if w.names[0] == ask[3] { 1u64 } else { 0u64 }].clone()) }
     if ask.len() > 3u64 {
         let forms = try { std.json.decode<ShowAll>(blood_says(move ask))? } catch { _ => return .None }

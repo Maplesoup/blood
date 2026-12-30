@@ -1,24 +1,14 @@
-/// Kinds of actor whose code has not changed since an earlier release are left out of the next: that calls the code of the
-/// library which has it, and which stays loaded. `actors release` finds out which they are and builds the library with a copy
-/// of this package, where it has filled in the first two functions. Anywhere else nothing is left out.
+/// A kind of actor is a part of its program, see `release.Part`: one whose code has not changed since an earlier release is left
+/// out of the next, which calls the code of the library that has it.
 namespace actors
-
-/// The numbers of the kinds to leave out.
-pub fn kept_kinds() -> Vec<u64> { [] }
-/// Where their code is, a line for each in the same order: `kept NUMBER LIBRARY HASH`.
-pub fn kept_words() -> str { "" }
 
 /// What a program calls of a kind of actor whose messages and states are `M`.
 @derive(Copy) pub struct Works<M> { start: fn(u64) -> M, handle: fn(mut M, u64, move M, mut RawOut), family: fn(u64) -> Family, child_fell: fn(u64, u64) -> Option<M> }
-/// The code that was left out, in the order of [[kept_kinds]].
-pub struct Code { priv of: Vec<std.hot.Sealed> = [] }
-pub fn code_of(move of: Vec<std.hot.Sealed>) -> Code { Code { of } }
-
 // Where a kind is compiled it has no use for `Code`.
-priv fn its_start<M: Protocol>(key: u64) -> M { Protocol.start<M>(key, Code {}) }
-priv fn its_handle<M: Protocol>(mut s: M, key: u64, move m: M, mut out: RawOut) { Protocol.handle(mut s, key, move m, mut out, Code {}) }
-priv fn its_family<M: Protocol>(key: u64) -> Family { Protocol.family<M>(key, Code {}) }
-priv fn its_child_fell<M: Protocol>(key: u64, child: u64) -> Option<M> { Protocol.child_fell<M>(key, child, Code {}) }
+priv fn its_start<M: Protocol>(key: u64) -> M { Protocol.start<M>(key, release.no_code()) }
+priv fn its_handle<M: Protocol>(mut s: M, key: u64, move m: M, mut out: RawOut) { Protocol.handle(mut s, key, move m, mut out, release.no_code()) }
+priv fn its_family<M: Protocol>(key: u64) -> Family { Protocol.family<M>(key, release.no_code()) }
+priv fn its_child_fell<M: Protocol>(key: u64, child: u64) -> Option<M> { Protocol.child_fell<M>(key, child, release.no_code()) }
 
 // ---- Called by derived code ----
 
@@ -30,12 +20,12 @@ pub fn no_bodies() -> Vec<(u64, std.hot.Sealed)> { [] }
 pub fn more_bodies(move a: Vec<(u64, std.hot.Sealed)>, move b: Vec<(u64, std.hot.Sealed)>) -> Vec<(u64, std.hot.Sealed)> { a.append_move(move b); move a }
 
 /// The program has seen to it that all are there before it runs anything.
-@inline priv fn kept_body<M: Protocol + std.Portable + std.Storable>(code: Code, i: u64) -> Works<M> { std.hot.unseal<Works<M>>(code.of[i]) ?? corrupt<Works<M>>() }
-pub fn kept_start<M: Protocol + std.Portable + std.Storable>(code: Code, i: u64, key: u64) -> M { let b = kept_body<M>(code, i); let f = b.start; f(key) }
-pub fn kept_handle<M: Protocol + std.Portable + std.Storable>(code: Code, i: u64, mut s: M, key: u64, move m: M, mut out: RawOut) { let b = kept_body<M>(code, i); let f = b.handle; f(mut s, key, move m, mut out) }
-pub fn kept_family<M: Protocol + std.Portable + std.Storable>(code: Code, i: u64, key: u64) -> Family { let b = kept_body<M>(code, i); let f = b.family; f(key) }
-pub fn kept_child_fell<M: Protocol + std.Portable + std.Storable>(code: Code, i: u64, key: u64, child: u64) -> Option<M> { let b = kept_body<M>(code, i); let f = b.child_fell; f(key, child) }
+@inline priv fn kept_body<M: Protocol + std.Portable + std.Storable>(code: release.Code, i: u64) -> Works<M> { release.Code.at<Works<M>>(code, i) ?? corrupt<Works<M>>() }
+pub fn kept_start<M: Protocol + std.Portable + std.Storable>(code: release.Code, i: u64, key: u64) -> M { let b = kept_body<M>(code, i); let f = b.start; f(key) }
+pub fn kept_handle<M: Protocol + std.Portable + std.Storable>(code: release.Code, i: u64, mut s: M, key: u64, move m: M, mut out: RawOut) { let b = kept_body<M>(code, i); let f = b.handle; f(mut s, key, move m, mut out) }
+pub fn kept_family<M: Protocol + std.Portable + std.Storable>(code: release.Code, i: u64, key: u64) -> Family { let b = kept_body<M>(code, i); let f = b.family; f(key) }
+pub fn kept_child_fell<M: Protocol + std.Portable + std.Storable>(code: release.Code, i: u64, key: u64, child: u64) -> Option<M> { let b = kept_body<M>(code, i); let f = b.child_fell; f(key, child) }
 /// Whether what is there is what a kind that was left out needs.
-pub fn kept_fits<M: Protocol + std.Portable + std.Storable>(code: Code, i: u64) -> bool { i < code.of.len() && std.hot.unseal<Works<M>>(code.of[i]) is .Some(_) }
+pub fn kept_fits<M: Protocol + std.Portable + std.Storable>(code: release.Code, i: u64) -> bool { release.Code.at<Works<M>>(code, i) is .Some(_) }
 pub fn fits_all(a: bool, b: bool) -> bool { a && b }
 pub fn fits_none() -> bool { true }

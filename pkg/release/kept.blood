@@ -14,6 +14,8 @@ pub fn part_number(path: str) -> u64 { let h = 0xCBF2_9CE4_8422_2325u64; for c i
 
 /// The code that was left out, in the order of [[kept_parts]].
 pub struct Code { priv of: Vec<std.hot.Sealed> = [] }
+/// For a program that leaves nothing out.
+@inline pub fn no_code() -> Code { Code {} }
 pub fn code_of(move of: Vec<std.hot.Sealed>) -> Code { Code { of } }
 @inline pub fn Code.at<T: std.Copy + std.Portable>(c: Code, i: u64) -> Option<T> { if i < c.of.len() { std.hot.unseal<T>(c.of[i]) } else { .None } }
 

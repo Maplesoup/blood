@@ -114,7 +114,7 @@ priv fn new_id<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack
 priv fn place_of<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, key: u64) -> u64 { p.doors[shard_of(key)].with { mut d => d.map.get(key) ?? NOBODY } }
 priv fn is_open<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, key: u64) -> bool { read(p.gates[shard_of(key)]) % 2u64 == 1u64 }
 
-priv fn kids_of<M: Protocol>(key: u64, code: Code) -> Vec<u64> { let f = Protocol.family<M>(key, code); let v: Vec<u64> = []; for k in f.kids { v.push(any_key(k)) }; v }
+priv fn kids_of<M: Protocol>(key: u64, code: release.Code) -> Vec<u64> { let f = Protocol.family<M>(key, code); let v: Vec<u64> = []; for k in f.kids { v.push(any_key(k)) }; v }
 
 // ---- For the owner of a place ----
 

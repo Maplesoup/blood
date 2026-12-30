@@ -1,6 +1,6 @@
 /// Writes the files in a package's `history`: `last.txt`, what the last release was made of; `last.blood`, its types that
 /// have changed since; `change.blood`, how they become the new ones and back; and `past.blood`, which puts that to use.
-namespace actorctl
+namespace actors_release
 
 fn top_level(body: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -56,7 +56,7 @@ pub fn last_file(was: Record, now: Record, kinds: Vec<Kind>, pack: str) -> str {
     let roots: Vec<str> = []
     for k in kinds { if kind_named(was, k.name) is .Some(o) { roots.push(o.state) } }
     let old = changed_types(was, now, roots)
-    let out = "/// Types as release ${was.release} had them. `actors migration` writes this: leave it as it is.\nnamespace $pack.last\n"
+    let out = "/// Types as release ${was.release} had them. `release build` writes this: leave it as it is.\nnamespace $pack.last\n"
     for p in old {
         let s = shape_of_path(was, p) ?? { continue }
         out.push("\n@derive(bind.Pack) pub ${if s.is_enum { "enum" } else { "struct" }} ${short(p)} ${as_blood(s.body, old, pack)}\n")
@@ -163,7 +163,7 @@ pub fn past_file(was: Option<Record>, mark: u64, now: Record, kinds: Vec<Kind>, 
     let n = if was is .Some(w) { w.release + 1u64 } else { 1u64 }
     let steps = ""
     for k in kinds { if steps != "" { steps.push(", ") }; steps.push("(${k.number}u64, ${if for_good.contains(short(k.name)) { "false" } else { "true" }})") }
-    let out = "/// What this program knows of the release before it. `actors migration` and `actors release` write this: leave it as it is.\nnamespace $pack.history\n\npub layer Past: actors.Past {\n    fn release() -> u64 { ${n}u64 }\n    fn after() -> u64 { ${mark}u64 }\n    fn steps() -> Vec<(u64, bool)> { [$steps] }\n"
+    let out = "/// What this program knows of the release before it. `release build` writes this: leave it as it is.\nnamespace $pack.history\n\npub layer Past: actors.Past {\n    fn release() -> u64 { ${n}u64 }\n    fn after() -> u64 { ${mark}u64 }\n    fn steps() -> Vec<(u64, bool)> { [$steps] }\n"
     if was is .Some(w) {
         let new = ""
         for k in now.kinds { if kind_named(w, k.name) is .None { if new != "" { new.push(", ") }; new.push("${k.number}u64") } }

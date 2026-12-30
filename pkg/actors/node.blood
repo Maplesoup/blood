@@ -61,11 +61,11 @@ pub shareable service Watch { fn note(what: Notice) }
 @derive(Copy) pub enum Notice { Up { node: u64 }, Down { node: u64 }, Connected { node: u64 }, Ended { node: u64 } }
 pub layer Watch.Off: Watch { fn note(_what: Notice) {} }
 
-/// What this program knows of the release before it. `actors migration` writes the layer, into `history/past.blood`.
+/// What this program knows of the release before it. `release build` writes the layer, into `history/past.blood`.
 pub shareable service Past default Past.None {
     /// The number of this release, 0 for a program that is only ever stopped and started.
     fn release() -> u64
-    /// Which release came before, by what it was made of: see `made_of` in `apps/actors`. 0 if none did.
+    /// Which release came before, by what it was made of: see `made_of` in `pkg/release`. 0 if none did.
     fn after() -> u64
     /// A state or a message as release `from` wrote it, in the words of release `to`. `.None` when that has none for it.
     fn turned(from: u64, to: u64, bytes: [u8]) -> Option<Vec<u8>>

@@ -174,7 +174,7 @@ priv fn look<X: Extra>(dir: str, mut p: Plan) -> Known2 needs { std.sys.Fs, std.
     if p.pack == "" { p.no.push("there is no `package.blood` with a name in `$dir`"); return out }
     let some = members_for(dir, [])
     if some.len() == 0u64 { p.no.push("`${p.pack}` or something it depends on is not in `workspace.blood`: call `release` from the folder that has it"); return out }
-    let web = match move web_of(some, []) { .Some(w) => w, .None => { p.no.push(blood_errors(dir)); return out } }
+    let web = match move web_of(some, Extra.packages<X>(), "${p.pack}.run") { .Some(w) => w, .None => { p.no.push(blood_errors(dir)); return out } }
     p.names = web.names.clone()
     p.layers = []; p.under = []; p.packages = []; p.symbols = []; p.made = []; p.made_needs = []
     Extra.set_up<X>(mut p)
@@ -190,7 +190,7 @@ priv fn look<X: Extra>(dir: str, mut p: Plan) -> Known2 needs { std.sys.Fs, std.
     }
     out.prints = prints_of<X>(web, out.parts)
     // `run`, which is all that a program has to have.
-    let main = blood_says(["show", "--sig", "${p.pack}.run"])
+    let main = (web.forms.get("${p.pack}.run") ?? "").clone()
     let at = main.find("fn ${p.pack}.run(") ?? main.find("fn run(") ?? { p.no.push("`${p.pack}` has no `pub fn run(seat: release.Seat) needs { release.Host }`, where a release begins"); return out }
     let sig = main[at..main.len()].clone()
     if !main.contains("pub fn") { p.no.push("`${p.pack}.run` has to be `pub`") }
@@ -294,12 +294,11 @@ priv fn build<X: Extra>(dir: str, options: Vec<(str, str)>) -> str needs { std.s
     let (trust, secret) = (if Extra.trust<X>() == "" { "" } else { read_or(Extra.trust<X>(), "") }, if Extra.secret<X>() == "" { "" } else { read_or(Extra.secret<X>(), "") })
     let kept: Vec<Where> = []
     let k = Known2 { all: [], parts: [], plain: [], prints: [], needs: [], system: "" }
-    for turn in 0u64..3u64 {
+    for _ in 0u64..3u64 {
         k = look<X>(dir, mut p)
         if p.no.len() > 0u64 { return reasons(p) }
-        // An extra may have had files to write before anything can be built.
+        // What an extra had to write before anything can be built.
         if save(dir, mut p) != "" { return "`$dir/history` cannot be written" }
-        if turn == 0u64 && p.again { p.again = false; continue }
         kept = unchanged(p, k)
         let done: Option<str> = .None
         for less in [true, false] {
@@ -311,7 +310,7 @@ priv fn build<X: Extra>(dir: str, options: Vec<(str, str)>) -> str needs { std.s
             match compiled<X>(trust) {
                 .Ok(t) => done = .Some(t)
                 // Anything wrong shows, or is right, when nothing is left out.
-                .Err(why) => if kept.len() == 0u64 || !less { return why }
+                .Err(why) => { if kept.len() == 0u64 || !less { return why }; say("nothing is left out, since that did not work: $why") }
             }
         }
         p.now = done ?? ""

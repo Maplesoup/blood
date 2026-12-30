@@ -31,15 +31,7 @@ pub service Till {
 
 @derive(actors.Kinds) pub enum All { Bank(Bank.Msg), Till(Till.Msg) }
 
-fn told() -> actors.Made needs { actors.Past } { actors.told<All>() }
-fn run(seat: actors.Running) needs { actors.Room, actors.Watch, actors.Past, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } {
-    actors.system<All>(seat, 20_000u64, actors.Limits {}) { p, first => begin(p, first) }
-}
-@export("blood_library") pub fn blood_library(at: std.ffi.MutPtr<u64>) {
-    provide { actors.RegionSys, actors.Room.Regions, actors.Watch.Off, bank.history.Past, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.SystemFs, std.tasks.Tasks = std.tasks.PoolTasks } {
-        std.hot.offer(at, actors.Release { told, run })
-    }
-}
+pub fn run(seat: release.Seat) needs { actors.Host } { actors.system<All>(seat, 20_000u64, actors.Limits {}) { p, first => begin(p, first) } }
 /// The very first system sets the tills going. Whichever is asked to, by a file with its number, counts it all.
 fn begin(p: actors.Pool<All>, first: bool) needs { std.sys.Fs, std.sys.Clock, actors.Room } {
     if first { for i in 0u64..200u64 { actors.pool_send(p, Till.id(i), Till.msg_go(1_999u64)) } }

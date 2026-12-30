@@ -10,7 +10,7 @@ echo 'Workspace { members: ["std", "pkg/*", "shop"] }' > workspace.blood
 echo 'Package { name: "shop", deps: [Dep { name: "release" }] }' > shop/package.blood
 bad() { echo "FAILED: $1"; [ -f said ] && cat said; [ -f run.log ] && head -20 run.log; exit 1; }
 expect() { grep -q "$1" said || bad "expected: $1"; }
-refuse() { if timeout 100 "$@" > said 2>&1; then bad "$* should not work"; fi; }
+refuse() { if timeout 600 "$@" > said 2>&1; then bad "$* should not work"; fi; }
 make() { # an edit of the first shop, as release $1
   sed -e "$2" "$R/apps/release/live/shop.txt" > shop/main.blood; $A build shop > said 2>&1 || bad "release $1"; }
 make 1 ''; cp -r shop/history h1
@@ -35,4 +35,14 @@ echo "one that crashes as a whole is taken back"; refuse $A upgrade releases/who
 echo "one that ends is taken back"; refuse $A upgrade releases/ends.so --trial 5; expect "taken back: it came to its end"
 # Only those whom the bad ones crashed on have heard nothing: at most as many as it answers at a time, for each of the two.
 sleep 1; hung_up > said; [ "$(tail -1 said)" -le 32 ] || bad "somebody was turned away"; cat calls
+kill -9 $P; wait $P 2>/dev/null || true; P=""
+echo "with a key, only what is signed runs"; $A key > said || bad key; expect "keep it safe"; refuse $A key; expect "not replaced"
+refuse $A run releases/shop-1.so --port 7960; expect "is not signed"
+again signed 's/one: /signed: /'; mv releases/shop-2.so.sig releases/signed.so.sig; rm -r shop/history; mv releases/shop-1.so old.so; make 1 ''; [ -f releases/shop-1.so.sig ] || bad "release 1 has a signature"
+$A run releases/shop-1.so --port 7960 > run.log 2>&1 & P=$!; sleep 1
+cp releases/signed.so releases/bent.so; cp releases/signed.so.sig releases/bent.so.sig; printf x | dd of=releases/bent.so bs=1 seek=300000 conv=notrunc 2> /dev/null
+refuse $A upgrade releases/bent.so; expect "was not signed with the key"
+refuse $A upgrade releases/good.so; expect "is not signed"
+mv .release/key key; refuse $A build shop; expect "is needed to make one"
+mv release.pub pub; $A key > said; mv .release/key other; mv key .release/key; refuse $A build shop; expect "do not belong together"
 echo "release: ok"

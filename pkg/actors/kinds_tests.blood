@@ -99,7 +99,7 @@ test "messages and states of every kind survive being packed" {
     let m: Square = .Client { it: .come { text: "a text that is too long to be kept inside of its message" } }
     let bytes: Vec<u8> = []
     bind.Pack.pack(m, mut bytes.items)
-    bind.Pack.pack(Protocol.start<Square>(key_of(Outlet.id(7u64)), Code {}), mut bytes.items)
+    bind.Pack.pack(Protocol.start<Square>(key_of(Outlet.id(7u64)), release.no_code()), mut bytes.items)
     let r = bind.reader(bytes.view_of())?
     let one: Square = bind.Pack.unpack(bytes.view_of(), mut r)?
     let two: Square = bind.Pack.unpack(bytes.view_of(), mut r)?

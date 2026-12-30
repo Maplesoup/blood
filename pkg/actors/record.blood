@@ -1,5 +1,5 @@
 /// What a release is made of, in words: each kind of actor with the type of its state, its messages with what they take and
-/// give, and every type in them, all the way down. The derives write it; `actors release` keeps it and compares.
+/// give, and every type in them, all the way down. The derives write it; `release build` keeps it and compares.
 ///
 ///     kind 1234 app.Shop
 ///     state @app.Shelf

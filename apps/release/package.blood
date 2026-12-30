@@ -4,6 +4,7 @@ Package {
     version: "0.1.0"
     src: "."
     entry: "releasectl.main"
-    deps: [Dep { name: "release" }]
-    ffi: Ffi { symbols: [] }
+    deps: [Dep { name: "release" }, Dep { name: "actors_release" }, Dep { name: "release_signed" }]
+    // The memory of actors, for every release that it loads.
+    ffi: Ffi { symbols: ["actors_*"], common: Link { c_sources: ["region.c"] } }
 }

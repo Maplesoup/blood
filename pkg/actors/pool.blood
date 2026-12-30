@@ -265,7 +265,7 @@ pub struct Pool<M> {
     workers: u64
     limits: Limits
     /// Of the kinds that were left out of this library.
-    code: Code
+    code: release.Code
     dead: std.sync.Atomic<u64>
     crashes: std.sync.Atomic<u64>
     stops: std.sync.Atomic<u64>
@@ -286,7 +286,7 @@ priv fn atomics(n: u64) -> Vec<std.sync.Atomic<u64>> { let v: Vec<std.sync.Atomi
 
 /// Room for `room` actors at a time on `workers` workers, or one for each core for 0. Every door is closed until [[pool_open_all]] or
 /// a node opens it.
-pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(room: u64, workers: u64, limits: Limits, move code: Code = Code {}) -> Pool<M> needs { Room } {
+pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(room: u64, workers: u64, limits: Limits, move code: release.Code = release.no_code()) -> Pool<M> needs { Room } {
     let base = Room.table(room)
     let workers = if workers > 0u64 { workers } else { std.tasks.cores() }
     let slots = Vec.with_capacity<Slot<M>>(room)

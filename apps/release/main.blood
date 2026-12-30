@@ -1,4 +1,4 @@
-/// `release` with all that is added to it here. See `pkg/release/README.md`.
+/// `release` with all that is added to it here: a type for each, see `pkg/release/extra.blood`.
 namespace releasectl
 
-pub fn main() -> u8 needs { std.sys.Host } { provide { std.os.Argv, std.tasks.Tasks = std.tasks.PoolTasks } { release.tool<release.Plain>([b.to_str() ?? "" for b in std.os.args_bytes()]) } }
+pub fn main() -> u8 needs { std.sys.Host } { provide { std.os.Argv, std.tasks.Tasks = std.tasks.PoolTasks } { release.tool<release.With<release_signed.Signed, release.With<actors_release.Actors, release.Plain>>>([b.to_str() ?? "" for b in std.os.args_bytes()]) } }

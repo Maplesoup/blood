@@ -393,47 +393,30 @@ It works the same with parent and kids on different nodes, and while they move o
 
 ## A new release while it runs
 
-`actors` (`apps/actors`) stays, and loads the whole system as a library. A release takes the place of the one before it
-without a stop: both run for a moment, and actors move over a group at a time with their mail, state and copies.
-
-```sh
-actors migration shop              # once at first, and whenever a state has changed since the last release
-actors release shop                # builds releases/shop-2.so, or says why it could not follow release 1
-actors run releases/shop-1.so      # stays
-actors upgrade releases/shop-2.so  # a trial of 10 seconds with part of the actors, then the rest
-actors rollback                    # back to the one before
-actors status
-actors changes shop                # which kinds of actor have new code since the last release
-```
-
-The program is a package like any other, with this at its end. Its `package.blood` has
-`ffi: Ffi { symbols: ["blood_library", "actors_*"] }`:
+`release` changes a program for its next release without a stop: see [`pkg/release`](../release/README.md) for how. With actors, both
+releases run for a moment, and actors move over a group at a time with their mail, state and copies. A program with actors is its
+actors, the list of their kinds, and `run`:
 
 ```blood
 @derive(actors.Kinds) pub enum All { Shop(Shop.Msg), Till(Till.Msg) }
 
-fn told() -> actors.Made needs { actors.Past } { actors.told<All>() }
-fn run(seat: actors.Running) needs { actors.Room, actors.Watch, actors.Past, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+pub fn run(seat: release.Seat) needs { actors.Host } {
     // Beside the actors, until `actors.pool_over(p)`. `first`: nothing ran before, so whoever is to start is started here.
     actors.system<All>(seat, 100_000u64, actors.Limits {}) { p, first => if first { actors.pool_send(p, Till.id(1), Till.msg_open()) } }
 }
-@export("blood_library") pub fn blood_library(at: std.ffi.MutPtr<u64>) {
-    provide { actors.RegionSys, actors.Room.Regions, actors.Watch.Off, shop.history.Past, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
-        std.hot.offer(at, actors.Release { told, run })
-    }
-}
 ```
 
-A release has to be made by the same build of Blood as `actors` itself, and is refused before it runs if it was not. To change
-Blood, start `actors` anew, or on another machine and have the actors move there.
+```sh
+release build shop                 # releases/shop-1.so, or what is missing
+release run releases/shop-1.so     # stays
+release upgrade releases/shop-2.so # a trial of 10 seconds with part of the actors, then the rest
+release rollback
+```
 
-**A release has the kinds of actor whose code has changed, and the actor library.** You do nothing for that: `actors release`
-goes by everything that the code of a kind can reach, says `new code: Shop` and `as before, and left out: Till`, and the new
-release calls `Till` in the library that has it. So keep earlier libraries beside the new one in `releases/`: one that is
-missing or has been altered is asked for by name, and nothing runs without it. Another build of Blood, `std` or this
-library makes all kinds count as changed. All actors still move to the new release, whose code they run or not.
+Each kind of actor is a part: one whose code has not changed is left out, and called in the library that has it. A kind that the list does
+not have is asked for by name when a release is built. All actors move to the new release, whether it has their code or not.
 
-**When a state changes**, `actors migration` writes `history/change.blood`: for each type that changed, a function `.._up` that
+**When a state changes**, `release build` writes `history/change.blood` and stops: for each type that changed, a function `.._up` that
 makes the old one into the new one and a function `.._down` back, also for types inside lists, options and maps. What is the
 same is filled in. What you must decide says `fill_in(..)`, and does not compile until you have:
 
@@ -453,14 +436,14 @@ Steps only turn one value into another: they send nothing and ask nothing. `--fo
 and then there is no `rollback`. Never change `history/past.blood`, `last.blood` or `last.txt`; keep them with the code.
 
 **Messages keep their meaning.** Both releases send them during the change, so what a message takes and answers stays as it
-is: give a changed one a new name, and remove the old one a release later. `actors release` refuses anything else, and also a
+is: give a changed one a new name, and remove the old one a release later. `release build` refuses anything else, and also a
 kind that is gone. One that only the new release knows waits until its actor has moved. A new kind of actor just comes along.
 
 **What is checked.** `up` and `down` are tried on a copy of every actor before the rest moves. The trial is taken back by
 itself, watched or not, when a step crashes, what runs beside the actors crashes, a message is lost, an actor stays down, or more than five crash and more than
 twice as many as meanwhile in the release before. An actor whose step crashes is not touched: it goes back as it was.
 
-- A system goes one release at a time. On several machines, `actors upgrade` each in turn; `run --machine 2 --join 1@IP:7900`
+- A system goes one release at a time. On several machines, `release upgrade` each in turn; `run --machine 2 --join 1@IP:7900`
   adds one.
 - What `down` leaves out is lost when you go back, and so are actors of a kind that only the new release has.
 - An actor moves between two messages, never during one, and the 64 groups move whole. One message that computes for a second
@@ -482,7 +465,7 @@ twice as many as meanwhile in the release before. An actor whose step crashes is
 - `tree.blood`: families: falls, restarts and halts.
 - `sim.blood`: the pool run by one thread in an order that a test draws, so that a failure can be repeated.
 - `node.blood`: the pool, the grid and real sockets together.
-- `system.blood`: a whole system as a library, for `actors run`. `record.blood`: what a program says it is made of, and
+- `system.blood`: a whole system as a program, for `release run`. `record.blood`: what a program says it is made of, and
   `steps.blood`: what a migration is written with.
 - `hosts/region.c`: memory regions, linked into the program, for it and every library that it loads. Blood's own reuse of
   freed blocks has to be off, which the first pool sees to. It ends a program where Blood had threads before that.
