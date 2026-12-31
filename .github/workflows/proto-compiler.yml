@@ -3,6 +3,7 @@ name: proto-compiler
 on:
   push:
     branches: ['actors-proto']
+  workflow_dispatch: {}
 permissions:
   contents: read
 concurrency:
@@ -94,7 +95,7 @@ jobs:
   # Only when the commit message says [checks]: our own packages, and whole programs that are killed, cut short and upgraded.
   checks:
     needs: build
-    if: contains(github.event.head_commit.message, '[checks]')
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[checks]')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
