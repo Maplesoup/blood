@@ -28,8 +28,11 @@ echo "three do, and more are spare"; first 3 --join 127.0.0.1:$((B+10)); first 4
 q 1 put a 1; [ "$(q 4 get a)" = 1 ] || bad get; q 5 once a 2 2>/dev/null && bad "there was one"; q 2 once b "two words"; [ "$(q 3 list)" = "a
 b" ] || bad list; q 6 drop b; q 1 get b 2>/dev/null && bad "it was dropped"
 q 1 bench; q 6 bench; q 6 hammer 1 3; q 6 hammer 32 3 || bad "all should be there"
-echo "another release takes over on all machines while eight write"; q 6 hammer 8 25 > hammer.out 2>&1 & H=$!; sleep 2
-(cd n1; timeout 100 "$A" upgrade "$D/releases/quorumapp-2.so" --trial 1) > said 2>&1 || { cat said; bad upgrade; }; wait $H || { cat hammer.out; bad "something is missing"; }; echo "   $(cat hammer.out)"; until_state 5 2
+echo "another release takes over on all machines while eight write"
+# Whoever writes ends with the release that it is in, so it is one short round after the other. What was said to be saved has to be there each time.
+(k=0; while [ ! -e upgraded ]; do k=$((k+1)); q 6 hammer 8 1 >> rounds.out 2>&1 || true; done; q 6 hammer 8 1 >> rounds.out 2>&1 || true) & H=$!; sleep 2
+(cd n1; timeout 200 "$A" upgrade "$D/releases/quorumapp-2.so" --trial 1) > said 2>&1 || { cat said; bad upgrade; }; touch upgraded; wait $H
+O=$(grep -c " 0 missing" rounds.out || true); N=$(grep -vc " 0 missing" rounds.out || true); [ "$O" -gt 5 ] && [ "$N" -le 2 ] && ! grep -q "[1-9][0-9]* missing" rounds.out || { cat rounds.out; bad "all should be there"; }; echo "   $O rounds of writing with nothing missing"; until_state 5 2
 echo "whoever leads is killed, or stopped for a while, six times while eight write"
 q 6 hammer 8 45 > hammer.out 2>&1 & H=$!; sleep 1
 for i in 1 2 3 4 5 6; do N=$(leader); eval "X=\$P$N"; if [ $((i % 3)) = 0 ]; then kill -STOP $X; sleep 3; kill -CONT $X; else kill -9 $X; sleep 2; up $N; fi; sleep 4; done

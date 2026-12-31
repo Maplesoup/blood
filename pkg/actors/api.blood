@@ -434,11 +434,12 @@ pub fn late_each<R>() -> Vec<Reply<R>> { [] }
 pub fn is_down() -> Answer { .Down }
 
 pub fn opened<R: bind.Pack>(move a: Answer) -> Reply<R> { match move a { .Got { parcel } => .Got(unpack_from<R>(mut parcel)), .Down | .Each { .. } => .Down, .Late => .TooLate } }
-pub fn opened_text(move a: Answer) -> Reply<str> { match move a { .Got { parcel } => .Got(unpack_from_text(mut parcel)), .Down | .Each { .. } => .Down, .Late => .TooLate } }
-pub fn opened_blob(move a: Answer) -> Reply<Vec<u8>> { match move a { .Got { parcel } => .Got(unpack_from_blob(mut parcel)), .Down | .Each { .. } => .Down, .Late => .TooLate } }
+/// These four know a way of their own for what is only a text, bytes, a number or an id. An answer that was owed comes the way of all others.
+pub fn opened_text(move a: Answer) -> Reply<str> { match move a { .Got { parcel } => .Got(if parcel.text is .None { unpack_from<str>(mut parcel) } else { unpack_from_text(mut parcel) }), .Down | .Each { .. } => .Down, .Late => .TooLate } }
+pub fn opened_blob(move a: Answer) -> Reply<Vec<u8>> { match move a { .Got { parcel } => .Got(if parcel.blob is .None { unpack_from<Vec<u8>>(mut parcel) } else { unpack_from_blob(mut parcel) }), .Down | .Each { .. } => .Down, .Late => .TooLate } }
 
-pub fn opened_word(move a: Answer) -> Reply<u64> { match move a { .Got { parcel } => .Got(unpack_from_word(mut parcel)), .Down | .Each { .. } => .Down, .Late => .TooLate } }
-pub fn opened_id<S>(move a: Answer) -> Reply<Id<S>> { match move a { .Got { parcel } => .Got(unpack_from_id<S>(mut parcel)), .Down | .Each { .. } => .Down, .Late => .TooLate } }
+pub fn opened_word(move a: Answer) -> Reply<u64> { match move a { .Got { parcel } => .Got(if parcel.count == 0u64 { unpack_from<u64>(mut parcel) } else { unpack_from_word(mut parcel) }), .Down | .Each { .. } => .Down, .Late => .TooLate } }
+pub fn opened_id<S>(move a: Answer) -> Reply<Id<S>> { match move a { .Got { parcel } => .Got(if parcel.count == 0u64 { unpack_from<Id<S>>(mut parcel) } else { unpack_from_id<S>(mut parcel) }), .Down | .Each { .. } => .Down, .Late => .TooLate } }
 
 pub fn answer_word(x: u64) -> Answer { let p = Parcel {}; pack_in_word(mut p, x); .Got { parcel: p } }
 pub fn answer_id<S>(x: Id<S>) -> Answer { answer_word(key_of(x)) }
