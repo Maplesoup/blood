@@ -15,7 +15,7 @@ pub service Stalls {
 
     fn price(s: Stall, mut ctx: actors.Context<Stall>) -> actors.Later<u64> {
         if s.price > 0 { return actors.now(s.price) }
-        ctx.ask(Growers.id(1), Growers.msg_price(), std.time.seconds(2), Stalls.then_priced())
+        ctx.ask(Growers.at(1, 1), Growers.msg_price(), std.time.seconds(2), Stalls.then_priced())
     }
     fn priced(mut s: Stall, reply: actors.Reply<u64>) -> u64 {
         match reply {
@@ -25,7 +25,7 @@ pub service Stalls {
     }
 
     fn cheapest(_s: Stall, mut ctx: actors.Context<Stall>) -> actors.Later<u64> {
-        let all = [actors.to(Growers.id(n), Growers.msg_price()) for n in 1..6]
+        let all = [actors.to(Growers.at(1, n), Growers.msg_price()) for n in 1..6]
         ctx.ask_all(all, std.time.seconds(2), Stalls.then_compared())
     }
     fn compared(_s: Stall, replies: Vec<actors.Reply<u64>>) -> u64 {
@@ -45,7 +45,7 @@ pub service Boards {
     }
     fn part(s: Board, n: u64, mut ctx: actors.Context<Board>) -> actors.Later<str> {
         if n == 1 { return actors.now("${s.sold} sold") }
-        ctx.ask(Growers.id(4), Growers.msg_price(), std.time.seconds(1), Boards.then_priced())
+        ctx.ask(Growers.at(1, 4), Growers.msg_price(), std.time.seconds(1), Boards.then_priced())
     }
     fn priced(_s: Board, reply: actors.Reply<u64>) -> str { if reply is .Got(n) { "at $n" } else { "no price" } }
     fn joined(_s: Board, replies: Vec<actors.Reply<str>>) -> str { let t = ""; for r in replies { if r is .Got(x) { if t != "" { t.push(", ") }; t.push(x) } }; t }
@@ -55,8 +55,11 @@ pub service Boards {
 
 prop "the guide's stall asks before it answers" {
     let w: actors.World<Fair> = actors.world()
-    assert w.look(Stalls.id(1), Stalls.msg_price()) == 9u64
-    assert w.look(Stalls.id(1), Stalls.msg_price()) == 9u64
-    assert w.look(Stalls.id(1), Stalls.msg_cheapest()) == 5u64
-    assert w.look(Boards.id(1), Boards.msg_text()) == "3 sold, at 6"
+    for n in 1u64..6 { let _ = w.start_as(n, Growers.msg_start()) }
+    let _ = w.start_as(1, Stalls.msg_start())
+    let _ = w.start_as(1, Boards.msg_start())
+    assert w.look(Stalls.at(1, 1), Stalls.msg_price()) == 9u64
+    assert w.look(Stalls.at(1, 1), Stalls.msg_price()) == 9u64
+    assert w.look(Stalls.at(1, 1), Stalls.msg_cheapest()) == 5u64
+    assert w.look(Boards.at(1, 1), Boards.msg_text()) == "3 sold, at 6"
 }

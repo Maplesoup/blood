@@ -45,8 +45,8 @@
 /// `Disk.job_save(..)` names one, for `ctx.run`.
 namespace actors
 
-/// Who an actor with state `S` is: made by `id` of its service. It starts when something is first sent to it, on
-/// whichever node it belongs. Its `number` can be read, and two of them compared.
+/// Who an actor with state `S` is, and on which machine: what `ctx.start` answers, or `at` of its service makes. It is there from its start until its machine is
+/// gone, and whoever asks one that is not there hears `Down`. Its `number` can be read, and two of them compared.
 @derive(Copy, Eq, Ord, Hash) pub struct Id<S> { number: u64, priv kind: u64 }
 
 /// An actor of any kind, made by [[any]].
@@ -64,17 +64,23 @@ impl bind.Pack for AnyId {
 }
 
 // To the pool an actor is one word, its key: 16 bits for the kind, taken from the path of its service, and 48 for the number.
-// An actor that was started has a longer number, which is all of its key (see birth.blood). What kind it is only it knows.
+// Of those the first 7 say on which machine it is. An actor without a chosen number has a longer one, which is all of its key (see birth.blood).
+// What kind it is only it knows. In an `Id` the kind and the machine are together.
 priv const NUMBER: u64 = 0xFFFF_FFFF_FFFFu64
-@inline pub fn key_of<S>(x: Id<S>) -> u64 { (x.kind << 48u64) | x.number }
-pub fn id_at<S>(key: u64) -> Id<S> { Id<S> { number: number_in(key), kind: kind_in(key) } }
-pub fn any_key(x: AnyId) -> u64 { (x.kind << 48u64) | x.number }
-pub fn any_at(key: u64) -> AnyId { AnyId { number: number_in(key), kind: kind_in(key) } }
+priv const NAME: u64 = (1u64 << NAME_BITS) - 1u64
+@inline pub fn key_of<S>(x: Id<S>) -> u64 { (x.kind << NAME_BITS) | x.number }
+pub fn id_at<S>(key: u64) -> Id<S> { Id<S> { number: number_in(key), kind: top_in(key) } }
+pub fn any_key(x: AnyId) -> u64 { (x.kind << NAME_BITS) | x.number }
+pub fn any_at(key: u64) -> AnyId { AnyId { number: number_in(key), kind: top_in(key) } }
 
 @inline pub fn kind_in(key: u64) -> u64 { if is_born(key) { 0u64 } else { key >> 48u64 } }
-@inline pub fn number_in(key: u64) -> u64 { if is_born(key) { key } else { key & NUMBER } }
-/// Ends whoever gives a number of 2^48 or more: it would be another actor.
-pub fn id_new<S>(kind: u64, number: u64) -> Id<S> { if number > NUMBER { corrupt<()>() }; Id<S> { number, kind } }
+@inline pub fn number_in(key: u64) -> u64 { if is_born(key) { key } else { key & NAME } }
+@inline priv fn top_in(key: u64) -> u64 { if is_born(key) { 0u64 } else { key >> NAME_BITS } }
+/// The actor of this kind that was started as `number` on `machine`. Ends whoever gives a number of 2^41 or more, or a machine that is none.
+pub fn id_at_machine<S>(kind: u64, machine: u64, number: u64) -> Id<S> { id_at<S>((kind << 48u64) | numbered(machine, number)) }
+priv fn numbered(machine: u64, number: u64) -> u64 { if machine == 0u64 || machine > 127u64 || number > NAME { corrupt<()>() }; (machine << NAME_BITS) | number }
+/// The machine that an actor is on. That of the one at work is `ctx.me.machine()`, and that of a pool `actors.machine(p)`.
+pub fn Id.machine<S>(x: Id<S>) -> u64 { machine_of(key_of(x)) }
 
 /// The end of a question. `Down` means that the one asked crashed on it or is not running.
 @derive(bind.Pack) pub enum Reply<R> { Got(R), TooLate, Down }
@@ -128,7 +134,7 @@ priv struct Going { data: Parcel = Parcel {}, one: Option<Sent> = .None, two: Op
 /// The answer is apart, so that a message that asks nothing does not carry room for one along.
 pub linear struct RawOut { priv kit: Kit = Kit {}, priv going: Going = Going {}, priv answer: Option<Given> = .None }
 
-@derive(Copy) priv enum Sent { To { key: u64 }, Later { ns: u64 }, Ask { key: u64, ns: u64 }, Run { ns: u64 }, Many { count: u64, enough: u64, ns: u64 }, Member { key: u64 }, JobMember { ns: u64 } }
+@derive(Copy) priv enum Sent { To { key: u64 }, Pay { to: Asker }, Later { ns: u64 }, Ask { key: u64, ns: u64 }, Run { ns: u64 }, Many { count: u64, enough: u64, ns: u64 }, Member { key: u64 }, JobMember { ns: u64 } }
 
 /// Something to tell an actor with state `S`: made by `msg_x`, for a function `x` that returns nothing.
 pub struct Told<S> { priv data: Parcel }
@@ -159,6 +165,8 @@ pub struct Job<R> { priv raw: RawJob }
 /// Whether `job` is one of the service that `like` is of: for a program that does the jobs of several.
 pub fn RawJob.is_like<R>(job: RawJob, move like: Job<R>) -> bool { let Job { raw } = move like; job.service == raw.service }
 pub struct RawJob { service: u64, data: Parcel }
+/// For a program whose actors have no jobs of their own.
+pub fn no_jobs(_job: RawJob) -> Answer { .Down }
 
 /// Sends `m` to `to`, once the function that says so has finished.
 @inline pub fn Context.send<S, T>(mut c: Context<S>, to: Id<T>, move m: Told<T>) {
@@ -177,6 +185,41 @@ pub fn Context.start<S, T>(mut c: Context<S>, move m: Start<T>) -> Id<T> {
     pour(mut c.raw.data, move data)
     id_at<T>(key)
 }
+
+/// Starts an actor that others can find by a number of its own on this machine, `Kind.at(machine, number)`, and answers who it is. If there is one already, it is that one, as it is, and nothing is started.
+pub fn Context.start_as<S, T>(mut c: Context<S>, number: u64, move m: Start<T>) -> Id<T> {
+    let Start { data } = move m
+    let key = (next_kind(data) << 48u64) | numbered(machine_of(key_of(c.me)), number)
+    note(mut c.raw, .To { key })
+    pour(mut c.raw.data, move data)
+    id_at<T>(key)
+}
+
+/// The machines that are there, this one among them, by their numbers. One that has just died may be among them for some seconds.
+pub fn Context.machines<S>(c: Context<S>) -> Vec<u64> { if c.kit.births is .Some(b) { std.sync.Shared.with(b) { b => machines_in(b) } } else { [1u64] } }
+
+/// The answer to one question, that is still to be given: kept in the state, and given with `ctx.pay`.
+@derive(Copy, bind.Pack) pub struct Owed<R> { priv to: Asker }
+/// For an answer that waits for what others do, and not for one question of its own: kept until there is one, while the function returns
+/// `actors.owing(owed)`. Whoever asked waits for it, until their time is up.
+///
+///     fn turn(mut s: Queue, mut ctx: actors.Context<Queue>) -> actors.Later<u64> { let owed: actors.Owed<u64> = ctx.owe(); s.line.push(owed); actors.owing(owed) }
+///     fn next(mut s: Queue, mut ctx: actors.Context<Queue>) { for owed in s.line { ctx.pay(owed, 7) }; s.line = [] }
+pub fn Context.owe<S, R>(mut c: Context<S>) -> Owed<R> { Owed<R> { to: c.kit.asker } }
+pub fn owing<R>(owed: Owed<R>) -> Later<R> { let _ = owed.to.ticket; Later<R> { now: .None } }
+/// Gives the answer that is owed. Only the first one counts.
+pub fn Context.pay<S, R: bind.Pack>(mut c: Context<S>, owed: Owed<R>, x: R) {
+    note(mut c.raw, .Pay { to: owed.to })
+    let bytes: Vec<u8> = []
+    bind.Pack.pack(answer(x), mut bytes.items)
+    pack_in_blob(mut c.raw.data, move bytes)
+}
+priv fn paid_in(mut data: Parcel) -> Answer needs { Room } {
+    let b = unpack_from_blob(mut data)
+    if b.len() > 0u64 { Room.detach(b.view_of()) }
+    answer_read(b)
+}
+priv fn answer_read(b: Vec<u8>) -> Answer { try { let r = bind.reader_with_limit(b.view_of(), 1_073_741_824u64)?; bind.Pack.unpack(b.view_of(), mut r)? } catch { _ => .Down } }
 
 /// Sends `m` to this actor itself, after `delay`.
 pub fn Context.after<S>(mut c: Context<S>, delay: std.time.Duration, move m: Told<S>) {
@@ -244,8 +287,6 @@ pub struct ItGetsAnAnswer { priv why: u64 }
 pub struct ItTakesNoReply { priv why: u64 }
 /// `start` with nothing but `me`, `family` and `child_fell` are called by the pool alone.
 pub struct ThePoolCallsIt { priv why: u64 }
-/// Nobody chooses the number of an actor that is started: `ctx.start(X.msg_start(..))` answers its id.
-pub struct ItsIdComesFromStart { priv why: u64 }
 
 @inline priv fn note(mut o: Going, x: Sent) { if o.one is .None { o.one = .Some(x) } else if o.two is .None { o.two = .Some(x) } else { o.more.push(x) } }
 
@@ -448,6 +489,7 @@ pub fn blob_buffer(b: Vec<u8>) -> [u8] { b.view_of() }
         i += 1u64
         match s {
             .To { key } => { let msg: M = Protocol.read(mut data); if out.step is .None { out.send(key, move msg) } else { out.steps.push(.Mail { mail: Mail<M> { key, msg } }) } }
+            .Pay { to } => { let b = unpack_from_blob(mut data); out.then(.Pay { given: Given { to, answer: answer_read(b) } }) }
             .Later { ns } => out.then(.Ask { ask: Ask<M> { what: .Wait, within: ns, otherwise: Protocol.read(mut data) } })
             .Ask { key, ns } => {
                 let question: M = Protocol.read(mut data)

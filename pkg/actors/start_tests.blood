@@ -23,9 +23,9 @@ pub service Tills4 {
             ctx.ask(v, Vaults.msg_charge(5u64), std.time.seconds(5), Tills4.then_charged())
         }
     }
-    fn hears(_s: Till4, v: Id<Vault>, mut ctx: Context<Till4>) { ctx.ask(v, Vaults.msg_owner(), std.time.seconds(5), Tills4.then_named()) }
+    fn hears(_s: Till4, v: Id<Vault>, mut ctx: Context<Till4>) { ctx.ask(v, Vaults.msg_owner(), std.time.seconds(5), Tills4.then_owned()) }
     fn charged(mut s: Till4, reply: Reply<bool>) { s.log.push(match reply { .Got(true) => "paid", .Got(false) => "refused", .TooLate => "late", .Down => "down" }) }
-    fn named(mut s: Till4, reply: Reply<str>) { s.log.push(match reply { .Got(t) => t.clone(), .TooLate => "late", .Down => "down" }) }
+    fn owned(mut s: Till4, reply: Reply<str>) { s.log.push(match reply { .Got(t) => t.clone(), .TooLate => "late", .Down => "down" }) }
     fn log(s: Till4) -> Vec<str> { s.log.clone() }
     fn mine(s: Till4) -> Vec<Id<Vault>> { s.mine.clone() }
 }
@@ -34,7 +34,7 @@ pub service Tills4 {
 @trials(500)
 prop "start: whoever starts one can use it at once, and so can those told of it" {
     let w: World<Street> = world()
-    let (a, b) = (Tills4.id(1u64), Tills4.id(2u64))
+    let (a, b) = (w.start_as(1u64, Tills4.msg_start()), w.start_as(2u64, Tills4.msg_start()))
     let n = 1u64 + Gen.below(3u64)
     w.send(a, Tills4.msg_opens(n, b)); w.send(b, Tills4.msg_opens(n, a))
     w.run(Trouble { crash: 0u64, slow: 0u64, overtake: 3u64 })
@@ -105,13 +105,13 @@ priv fn first(mut seen: std.Map<u64, bool>, n: u64) -> bool { if seen.contains(n
 test "start: many at once from everywhere are all new" {
     provide { std.sys.Clock.Live, Room.Plain, std.tasks.Tasks = std.tasks.PoolTasks } {
         let n = local(Limits { room: 30_000u64, workers: 4u64 }) { p: Pool<Street> =>
-            for i in 0u64..20u64 { pool_send(p, Tills4.id(i), Tills4.msg_opens(500u64, Tills4.id(i))) }
+            for i in 0u64..20u64 { let _ = pool_start_as(p, i, Tills4.msg_start()); pool_send(p, Tills4.at(1, i), Tills4.msg_opens(500u64, Tills4.at(1, i))) }
             let seen: std.Map<u64, bool> = std.Map.new()
             let twice = 0u64
             for _ in 0u64..500u64 { if !first(mut seen, pool_start(p, Vaults.msg_start("x", 1u64)).number) { twice += 1u64 } }
             settle(p)
             for i in 0u64..20u64 {
-                if pool_ask(p, Tills4.id(i), Tills4.msg_mine(), std.time.seconds(20)) is .Got(all) { for v in all { if !first(mut seen, v.number) { twice += 1u64 } } }
+                if pool_ask(p, Tills4.at(1, i), Tills4.msg_mine(), std.time.seconds(20)) is .Got(all) { for v in all { if !first(mut seen, v.number) { twice += 1u64 } } }
             }
             (seen.len(), twice)
         }
@@ -175,10 +175,11 @@ prop "start: nothing overtakes a start, though shards move meanwhile" {
         let a: Pool<Street> = pool_new<Street>(300u64, 2u64, Limits { batch: some_batch })
         let b: Pool<Street> = pool_new<Street>(300u64, 2u64, Limits { batch: some_batch })
         pool_join(a, 1u64, 1u64); pool_join(b, 2u64, 1u64)
-        let ids = (Tills4.id(1u64), Tills4.id(2u64))
+        let ids = (Tills4.at(1, 1u64), Tills4.at(1, 2u64))
         let homes = (shard_of(key_of(ids.0)), shard_of(key_of(ids.1)))
         // Few shards on each side that new actors can go to, so that those that move are the ones that get some.
         for s in 0u64..SHARDS { if s == homes.0 || s % 16u64 == 1u64 && s != homes.1 { shard_open(a, s, []) } else { shard_open(b, s, []) } }
+        let _ = pool_start_as(a, 1u64, Tills4.msg_start()); let _ = pool_start_as(b, 2u64, Tills4.msg_start())
         for _ in 0u64..1u64 + Gen.below(4u64) { pool_send(a, ids.0, Tills4.msg_opens(1u64 + Gen.below(3u64), ids.1)); pool_send(b, ids.1, Tills4.msg_opens(1u64 + Gen.below(3u64), ids.0)) }
         let (tape, token) = Gen.take_tape()
         let going: Vec<(u64, bool)> = []
@@ -227,8 +228,10 @@ test "start: no start is turned away, though shards close while actors are being
         let n = local(Limits { room: 60_000u64, workers: 4u64 }) { p: Pool<Street> =>
             // Turned away, moves.
             let (starts, moves) = (0u64, 0u64)
+            for i in 0u64..16u64 { let _ = pool_start_as(p, i, Tills4.msg_start()) }
+            settle(p)
             for round in 0u64..40u64 {
-                for i in 0u64..8u64 { pool_send(p, Tills4.id(i), Tills4.msg_opens(100u64, Tills4.id(i + 8u64))) }
+                for i in 0u64..8u64 { pool_send(p, Tills4.at(1, i), Tills4.msg_opens(100u64, Tills4.at(1, i + 8u64))) }
                 for k in 0u64..8u64 {
                     let s = (round * 8u64 + k) % SHARDS
                     shard_close(p, s)
@@ -247,7 +250,7 @@ test "start: no start is turned away, though shards close while actors are being
             }
             let (paid, other) = (0u64, 0u64)
             for i in 0u64..8u64 {
-                if pool_ask(p, Tills4.id(i), Tills4.msg_log(), std.time.seconds(20)) is .Got(log) { for l in log { if l == "paid" { paid += 1u64 } else { other += 1u64 } } }
+                if pool_ask(p, Tills4.at(1, i), Tills4.msg_log(), std.time.seconds(20)) is .Got(log) { for l in log { if l == "paid" { paid += 1u64 } else { other += 1u64 } } }
             }
             (starts, moves, paid, other)
         }

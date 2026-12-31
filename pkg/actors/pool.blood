@@ -16,7 +16,7 @@ pub struct Mail<M> { key: u64, msg: M }
 /// Something an actor waits for: an answer, a job done, or only the time. `otherwise` comes if nothing else does.
 pub struct Ask<M> { what: What<M>, within: u64, otherwise: M }
 /// The first thing that is asked, and all that comes after it, in order.
-pub enum Step<M> { Ask { ask: Ask<M> }, Mail { mail: Mail<M> } }
+pub enum Step<M> { Pay { given: Given }, Ask { ask: Ask<M> }, Mail { mail: Mail<M> } }
 pub enum What<M> { Wait, Actor { key: u64, question: M }, Job, Many { parts: Vec<OneOf<M>>, enough: u64 } }
 /// One question to an actor, or else the next job.
 pub struct OneOf<M> { ask: Option<(u64, M)> }
@@ -161,7 +161,6 @@ pub struct Slot<M> {
     key: std.sync.Atomic<u64>
     shard: std.sync.Atomic<u64>
     owed: std.sync.Atomic<u64>
-    nudge: std.sync.Atomic<u64>
     /// Grows with every change, crashes included.
     version: std.sync.Atomic<u64>
     /// Whether it is live or down, and what it has been told to do about it.
@@ -222,10 +221,6 @@ pub struct Pool<M> {
     left: Vec<std.sync.Atomic<u64>>
     /// 1 while that guest stands in for a sleeping worker.
     tokens: Vec<std.sync.Atomic<u64>>
-    /// Places of actors changed and not copied since, a list per lane, and copies that overdue ones made.
-    changed: Vec<std.sync.Mutex<Vec<u64>>>
-    copies: std.sync.Channel<(u64, Kept)>
-    copying: std.sync.Atomic<u64>
     /// Tickets not ended yet, when each is up, and the thread that sees to that: whether it is awake, and its bell.
     open: Vec<std.sync.Mutex<std.Map<u64, Ticket<M>>>>
     /// Those of `open` that are for many questions, by their ticket.
@@ -234,9 +229,9 @@ pub struct Pool<M> {
     desk_up: std.sync.Atomic<u64>
     desk: std.sync.Channel<u64>
     jobs: std.sync.Channel<Errand>
-    /// The jobs of service `apart` go here instead, once somebody sees to them who needs no thread for each ([[jobs_apart]]).
-    waits: std.sync.Channel<Errand>
-    apart: std.sync.Atomic<u64>
+    /// The jobs of the services in `apart` go here instead, once somebody sees to them who does nothing else ([[jobs_apart]]).
+    waits: Vec<std.sync.Channel<Errand>>
+    apart: Vec<std.sync.Atomic<u64>>
     tickets: std.sync.Atomic<u64>
     /// Timers among them that nobody should wait for: those of more than a second.
     far: std.sync.Atomic<u64>
@@ -250,8 +245,6 @@ pub struct Pool<M> {
     /// Families: calls for actors here and elsewhere, and what is being done about them.
     calls: std.sync.Channel<Call>
     calls_away: std.sync.Channel<Call>
-    /// Calls to make once the state of an actor is safe elsewhere. The node sees to that.
-    vows: std.sync.Channel<(u64, Call)>
     wards: std.sync.Mutex<Wards>
     /// Calls not dealt with, things unfinished, and fallen actors.
     posted: std.sync.Atomic<u64>
@@ -307,7 +300,7 @@ pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
     for _ in 0u64..room {
         slots.push_linear(Slot<M> {
             mail: Mailbox.new<M, Option<Seat<M>>>(.None), book: std.sync.Mutex.new(Book<M> {})
-            key: std.sync.Atomic.new(0u64), shard: std.sync.Atomic.new(0u64), owed: std.sync.Atomic.new(0u64), nudge: std.sync.Atomic.new(0u64)
+            key: std.sync.Atomic.new(0u64), shard: std.sync.Atomic.new(0u64), owed: std.sync.Atomic.new(0u64)
             version: std.sync.Atomic.new(0u64), what: std.sync.Atomic.new(LIVE), order: std.sync.Atomic.new(NONE), asking: std.sync.Atomic.new(0u64), ill: std.sync.Atomic.new(0u64), asking_node: std.sync.Atomic.new(0u64)
         })
     }
@@ -325,15 +318,13 @@ pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
     let halls = Vec.new_linear<std.sync.Channel<Ended>>()
     let free_halls: std.sync.Channel<u64> = std.sync.Channel.new(0u64)
     for i in 0u64..HALLS { halls.push_linear(std.sync.Channel.new(0u64)); let _ = free_halls.try_send(i) }
-    let changed = Vec.new_linear<std.sync.Mutex<Vec<u64>>>()
-    for _ in 0u64..workers + SPARES + 1u64 { changed.push_linear(std.sync.Mutex.new(Vec.new<u64>())) }
     Pool<M> {
         base, slots: move slots, free: std.sync.Mutex.new([room - 1u64 - i for i in 0u64..room]), doors: move doors, busy: atomics(SHARDS)
         gates: atomics(SHARDS), known: atomics((workers + SPARES) * KNOWN * 3u64)
-        away: std.sync.Channel.new(0u64), outs: move outs, left: atomics((workers + SPARES + 1u64 + GUESTS) * STEP), tokens: atomics(GUESTS), changed: move changed, copies: std.sync.Channel.new(0u64), copying: std.sync.Atomic.new(0u64)
-        calls: std.sync.Channel.new(0u64), calls_away: std.sync.Channel.new(0u64), vows: std.sync.Channel.new(0u64), wards: std.sync.Mutex.new(Wards {})
+        away: std.sync.Channel.new(0u64), outs: move outs, left: atomics((workers + SPARES + 1u64 + GUESTS) * STEP), tokens: atomics(GUESTS)
+        calls: std.sync.Channel.new(0u64), calls_away: std.sync.Channel.new(0u64), wards: std.sync.Mutex.new(Wards {})
         posted: std.sync.Atomic.new(0u64), unrest: std.sync.Atomic.new(0u64), held: std.sync.Atomic.new(0u64)
-        open: move open, groups: move groups, dues: std.sync.Mutex.new(std.BinaryHeap.new<Due>()), desk_up: std.sync.Atomic.new(0u64), desk: std.sync.Channel.new(0u64), jobs: std.sync.Channel.new(0u64), waits: std.sync.Channel.new(0u64), apart: std.sync.Atomic.new(0u64)
+        open: move open, groups: move groups, dues: std.sync.Mutex.new(std.BinaryHeap.new<Due>()), desk_up: std.sync.Atomic.new(0u64), desk: std.sync.Channel.new(0u64), jobs: std.sync.Channel.new(0u64), waits: [std.sync.Channel.new(0u64) for _ in 0u64..APARTS], apart: atomics(APARTS)
         halls: move halls, free_halls: move free_halls, outs_back: move outs_back, backs: std.sync.Channel.new(0u64), node: std.sync.Atomic.new(0u64), tickets: std.sync.Atomic.new(0u64), far: std.sync.Atomic.new(0u64), pending: std.sync.Atomic.new(0u64)
         lanes: move lanes, idle: std.sync.Atomic.new(0u64), wake: std.sync.Channel.new(0u64)
         beats: atomics((workers + SPARES + 1u64 + GUESTS) * STEP), tallies: atomics((workers + SPARES + 1u64 + GUESTS) * STEP)
@@ -346,7 +337,7 @@ pub fn pool_new<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
 /// Ends a pool no worker runs any more.
 pub fn pool_drop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(move p: Pool<M>) needs { Room } {
     Room.done(p.base, p.slots.len())
-    let Pool { slots, free, doors, away, outs, changed, copies, calls, calls_away, vows, wards, open, groups, dues, desk, jobs, waits, halls, free_halls, outs_back, backs, lanes, wake, births, lobby, .. } = move p
+    let Pool { slots, free, doors, away, outs, calls, calls_away, wards, open, groups, dues, desk, jobs, waits, halls, free_halls, outs_back, backs, lanes, wake, births, lobby, .. } = move p
     std.sync.Shared.release(move births)
     lobby_leave(move lobby)
     Vec.drain_with(move slots) { move s =>
@@ -357,20 +348,17 @@ pub fn pool_drop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pa
     let _ = std.sync.Mutex.into_inner(move free)
     Vec.drain_with(move doors) { move d => let _ = std.sync.Mutex.into_inner(move d) }
     Vec.drain_with(move lanes) { move l => let _ = std.sync.Mutex.into_inner(move l) }
-    Vec.drain_with(move changed) { move l => let _ = std.sync.Mutex.into_inner(move l) }
     std.sync.Channel.release<Mail<M>>(move away)
     Vec.drain_with(move outs) { move o => let _ = std.sync.Mutex.into_inner(move o) }
-    std.sync.Channel.release<(u64, Kept)>(move copies)
     std.sync.Channel.release<Call>(move calls)
     std.sync.Channel.release<Call>(move calls_away)
-    std.sync.Channel.release<(u64, Call)>(move vows)
     let _ = std.sync.Mutex.into_inner(move wards)
     Vec.drain_with(move open) { move t => let _ = std.sync.Mutex.into_inner(move t) }
     Vec.drain_with(move groups) { move t => let _ = std.sync.Mutex.into_inner(move t) }
     let _ = std.sync.Mutex.into_inner(move dues)
     std.sync.Channel.release<u64>(move desk)
     std.sync.Channel.release<Errand>(move jobs)
-    std.sync.Channel.release<Errand>(move waits)
+    for c in move waits { std.sync.Channel.release<Errand>(move c) }
     Vec.drain_with(move halls) { move h => std.sync.Channel.release<Ended>(move h) }
     std.sync.Channel.release<u64>(move free_halls)
     Vec.drain_with(move outs_back) { move o => let _ = std.sync.Mutex.into_inner(move o) }
@@ -390,7 +378,7 @@ pub fn pool_halt<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pa
     std.sync.Channel.close(p.desk)
     std.sync.Channel.close(p.calls)
     std.sync.Channel.close(p.jobs)
-    std.sync.Channel.close(p.waits)
+    for c in p.waits { std.sync.Channel.close(c) }
     std.sync.Shared.with(p.lobby) { l => std.sync.Channel.close(l.ends) }
     for i in 0u64..HALLS { std.sync.Channel.close(p.halls[i]) }
 }
@@ -499,9 +487,10 @@ priv fn next_slot<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
 /// with the place, 2 with no place left. The start of a new actor gets in all the same (see birth.blood).
 priv fn admit<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, shard: u64, key: u64, new: bool) -> (u64, u64) {
     p.doors[shard].with { mut d =>
-        if !d.open && !new { (0u64, 0u64) } else {
+        // One without a name is made here, whoever has its shard by now.
+        if !d.open && !(new && is_born(key)) { (0u64, 0u64) } else {
             let at = d.map.get(key) ?? NOBODY
-            if at == NOBODY {
+            if at == NOBODY && new {
                 at = p.free.with { mut f => f.pop() ?? NOBODY }
                 if at != NOBODY {
                     put(p.slots[at].key, key)
@@ -540,7 +529,7 @@ priv fn lookup<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack
 /// Delivers one message. The first actor it wakes may stay in `hold` for this worker.
 priv fn deliver<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, lane: u64, key: u64, move msg: M, mut hold: u64, may_hold: bool) {
     let shard = shard_of(key)
-    let (how, i) = lookup(p, lane, shard, key, is_born(key) && Protocol.begins(msg))
+    let (how, i) = if machine_of(key) != 0u64 && machine_of(key) != machine(p) { (0u64, 0u64) } else { lookup(p, lane, shard, key, Protocol.begins(msg)) }
     if how == 0u64 {
         if lane == outside(p) { let _ = p.away.try_send(Mail<M> { key, msg }); return }
         // Swapped in, as a block may not consume what it is given.
@@ -622,6 +611,17 @@ pub fn pool_start<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
     let key = std.sync.Shared.with(p.births) { b => births_first(b, shard) }
     tell(p, key, read_here(mut data))
     std.sync.Shared.with(p.births) { b => lower(b.out[shard], 1u64) }
+    id_at<T>(key)
+}
+/// The machine that this pool is on: 1 for one by itself.
+pub fn machine<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> u64 { machine_of_node(peek(p.node)) }
+/// The machines that are there, that of this pool among them.
+pub fn machines<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> Vec<u64> { std.sync.Shared.with(p.births) { b => machines_in(b) } }
+/// Starts an actor that others can find by its number on this machine, or answers who it is if there is one already.
+pub fn pool_start_as<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack, T>(p: Pool<M>, number: u64, move m: Start<T>) -> Id<T> {
+    let data = start_data(move m)
+    let key = (next_kind(data) << 48u64) | numbered(machine(p), number)
+    tell(p, key, read_here(mut data))
     id_at<T>(key)
 }
 /// A shard that stays here until its `out` goes down again.
@@ -812,18 +812,26 @@ pub fn next_job<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
     loop {
         let j = try { p.jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return .None }
         // Asked for before anybody saw to these apart.
-        if j.raw.service == read(p.apart) { let _ = p.waits.try_send(move j); continue }
+        let k = apart_of(p, j.raw.service)
+        if k != NOBODY { let _ = p.waits[k].try_send(move j); continue }
         if Room.now() < j.at { return .Some(move j) }
     }
 }
 pub fn job_done<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, ticket: u64, move answer: Answer) { let none = NOBODY; finish(p, outside(p), ticket, .Some(move answer), mut none, false) }
 
-/// From now on the jobs of the service that `like` is a job of are for whoever calls [[next_apart]].
-pub fn jobs_apart<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack, R>(p: Pool<M>, move like: Job<R>) { let Job { raw } = move like; set(p.apart, raw.service) }
+/// How many services can have somebody of their own.
+const APARTS: u64 = 4u64
+@inline priv fn apart_of<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, service: u64) -> u64 { for k in 0u64..APARTS { if peek(p.apart[k]) == service { return k } }; NOBODY }
+/// From now on the jobs of the service that `like` is a job of are for whoever calls [[next_apart]] with what this answers.
+pub fn jobs_apart<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack, R>(p: Pool<M>, move like: Job<R>) -> u64 {
+    let Job { raw } = move like
+    for k in 0u64..APARTS { if read(p.apart[k]) == raw.service || turned(p.apart[k], 0u64, raw.service) { return k } }
+    corrupt<u64>()
+}
 /// Waits for the next of those jobs. Its time is up `left` nanoseconds from now.
-pub fn next_apart<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>) -> Option<Apart> needs { Room } {
+pub fn next_apart<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, k: u64) -> Option<Apart> needs { Room } {
     loop {
-        let Errand { ticket, at, raw } = try { p.waits.recv()? } catch { std.sync.ChannelClosed { .. } => return .None }
+        let Errand { ticket, at, raw } = try { p.waits[k].recv()? } catch { std.sync.ChannelClosed { .. } => return .None }
         let now = Room.now()
         if now < at { return .Some(Apart { ticket, left: at - now, job: move raw }) }
     }
@@ -834,7 +842,15 @@ pub struct Apart { pub ticket: u64, pub left: u64, pub job: RawJob }
 /// service whose jobs they are. It may use any service at hand, block or trap: a trap costs that one job, whose
 /// actor hears `Down`. A job still under way when its time is up is cancelled: whatever it waits for ends, a sleep or the network,
 /// but not a loop that waits for nothing.
-pub fn job_run<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, at_once: u64, work: |RawJob| -> Answer from {}) needs { Room, std.tasks.Tasks } {
+pub fn job_run<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, at_once: u64, work: |RawJob| -> Answer from {}) needs { Room, std.tasks.Tasks } { jobs_by(p, NOBODY, at_once, work) }
+/// The same for a library that brings a service of its own, besides the program's: only the jobs of the service that `like` is a job of.
+pub fn job_run_for<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack, R>(p: Pool<M>, at_once: u64, move like: Job<R>, work: |RawJob| -> Answer from {}) needs { Room, std.tasks.Tasks } { let k = jobs_apart(p, like); jobs_by(p, k, at_once, work) }
+priv fn next_of<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, k: u64) -> Option<Errand> needs { Room } {
+    if k == NOBODY { return next_job(p) }
+    if move next_apart(p, k) is .Some(a) { let Apart { ticket, left, job } = move a; return .Some(Errand { ticket, at: Room.now() + left, raw: job }) }
+    .None
+}
+priv fn jobs_by<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, of: u64, at_once: u64, work: |RawJob| -> Answer from {}) needs { Room, std.tasks.Tasks } {
     let _ = std.tasks.thread_tasks_max(THREADS)
     let under = Vec.new_linear<std.sync.Mutex<Under>>()
     for _ in 0u64..at_once { under.push_linear(std.sync.Mutex.new(Under { at: std.u64.MAX, stop: .None })) }
@@ -844,7 +860,7 @@ pub fn job_run<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack
             let ts: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
             for k in 0u64..at_once {
                 ts.push(fork {
-                    while next_job(p) is .Some(j) {
+                    while next_of(p, of) is .Some(j) {
                         let stop = std.tasks.CancelSource.new()
                         put_under(under[k], j.at, .Some(stop.share()))
                         let _ = bell.try_send(true)
@@ -922,15 +938,19 @@ pub fn pool_ask<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
 /// What started the actor in place `i`, or nothing.
 priv fn begun_of<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, i: u64) -> Vec<u8> { p.slots[i].book.with { mut b => b.begun.clone() } }
 
+/// Keeps what is to start the actor in place `i`, unless it was started before.
+priv fn note_start<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, i: u64, msg: M) {
+    let bytes: Vec<u8> = []
+    bind.Pack.pack(msg, mut bytes.items)
+    p.slots[i].book.with { mut b => if b.begun.len() == 0u64 { b.begun = bytes.clone() } }
+}
+
 /// Before an actor that has not been started handles `msg`: has it hear again what started the one before it, or
 /// notes `msg` if it is that.
 priv fn begin_actor<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, i: u64, mut state: M, key: u64, msg: M) needs { Room } {
     let begun = begun_of(p, i)
     if is_born(key) && begun.len() == 0u64 { state = Protocol.start<M>(Protocol.sort(msg) << 48u64, p.code) }
-    if begun.len() == 0u64 {
-        if Protocol.begins(msg) { let bytes: Vec<u8> = []; bind.Pack.pack(msg, mut bytes.items); p.slots[i].book.with { mut b => b.begun = bytes.clone() } }
-        return
-    }
+    if begun.len() == 0u64 { if Protocol.begins(msg) { note_start(p, i, msg) }; return }
     Room.enter(p.base + i)
     let again: Option<M> = try { let r = bind.reader(begun.view_of())?; .Some(bind.Pack.unpack(begun.view_of(), mut r)?) } catch { _ => .None }
     if move again is .Some(m) {
@@ -952,71 +972,6 @@ priv fn pack_state<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
     if seat is .Some(at) { bind.Pack.pack(at.state, mut state.items) } else if what == LIVE { what = BLANK }
     let (begun, safe) = p.slots[i].book.with { mut b => (b.begun.clone(), if b.fell { b.safe.clone() } else { let none: Vec<u8> = []; none }) }
     Kept { version: peek(p.slots[i].version), what, state: move state, begun, safe }
-}
-
-// What a place's `nudge` says: its last change is copied; it is on a list of changed ones; or the copier has
-// come for it, found it at work, and it must copy itself when it is done. Only the copier goes from `LISTED`
-// to `WANTED`, and only the owner of the mailbox back to `COPIED`.
-priv const COPIED: u64 = 0u64
-priv const LISTED: u64 = 1u64
-priv const WANTED: u64 = 2u64
-
-/// Puts a changed actor on a list, once until it is copied, however often it changes.
-priv fn list_change<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, lane: u64, i: u64) {
-    if peek(p.slots[i].nudge) != COPIED { return }
-    if turned(p.slots[i].nudge, COPIED, LISTED) { p.changed[std.num.min(lane, outside(p))].with { mut v => v.push(i) } }
-}
-
-/// After a turn: makes known that the actor changed, and copies it if that is overdue.
-priv fn show<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, i: u64, seat: Option<Seat<M>>) {
-    if peek(p.copying) == 0u64 { return }
-    if read(p.slots[i].nudge) == WANTED {
-        // In this order, so that what counts as copied has at least been handed over.
-        let _ = p.copies.try_send((peek(p.slots[i].key), pack_state(p, i, seat)))
-        set(p.slots[i].nudge, COPIED)
-    } else { list_change(p, me, i) }
-}
-
-/// Copies of the actors that changed since the last call, one each. `late` is the caller's to keep from
-/// call to call: actors that were at work. One thread at a time calls this.
-pub fn pool_changes<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, mut late: Vec<u64>) -> Vec<(u64, Kept)> {
-    let out: Vec<(u64, Kept)> = []
-    let old = std.mem.take(mut late)
-    // One that has copied itself since is not `WANTED` now, and if it changed again it is on a list again.
-    for i in old { if read(p.slots[i].nudge) == WANTED { fetch(p, i, mut late, mut out) } }
-    for lane in 0u64..p.changed.len() {
-        let some = p.changed[lane].with { mut v => std.mem.take(mut v) }
-        for i in some {
-            // Its place may have been emptied and used again, and so be listed twice.
-            if read(p.slots[i].nudge) != LISTED { continue }
-            set(p.slots[i].nudge, WANTED)
-            fetch(p, i, mut late, mut out)
-        }
-    }
-    while p.copies.try_recv() is .Ok(k) { out.push(move k) }
-    out
-}
-
-priv fn fetch<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, i: u64, mut late: Vec<u64>, mut out: Vec<(u64, Kept)>) {
-    if read(p.slots[i].what) == FALLEN {
-        let got: Option<(u64, Kept)> = p.wards.with { mut _w =>
-            if read(p.slots[i].what) != FALLEN { .None } else { set(p.slots[i].nudge, COPIED)
-                let seat = Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, .None)
-                let k = pack_state(p, i, seat)
-                let _ = Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, move seat)
-                .Some((peek(p.slots[i].key), k))
-            }
-        }
-        if move got is .Some(k) { out.push(move k) } else { late.push(i) }
-        return
-    }
-    if !Mailbox.claim<M, Option<Seat<M>>>(p.slots[i].mail) { late.push(i); return }
-    set(p.slots[i].nudge, COPIED)
-    let shard = peek(p.slots[i].shard)
-    let seat = Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, .None)
-    out.push((peek(p.slots[i].key), pack_state(p, i, seat)))
-    let _ = Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, move seat)
-    if !rest(p, i, shard) { enqueue(p, outside(p), i) }
 }
 
 /// Puts the actor back in its place and leaves it, if nothing has come. The shard's `busy` falls only
@@ -1043,6 +998,7 @@ priv fn send_all<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pa
 @inline priv fn send_one<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, key: u64, q: Asker, s: Sent, mut g: Going, mut hold: u64) needs { Room } {
     match s {
         .To { key: to } => { let msg: M = freed(Protocol.read(mut g.data)); deliver(p, me, to, move msg, mut hold, true) }
+        .Pay { to } => give_back(p, me, to, paid_in(mut g.data), mut hold, true)
         .Later { ns } => {
             let far = ns > FAR_NS
             let _ = open_ticket(p, ns, Ticket<M> { key, msg: .Some(freed(Protocol.read(mut g.data))), hall: if far { FAR } else { NOBODY } })
@@ -1090,7 +1046,8 @@ priv fn next_errand<M: Protocol + std.Portable + std.Storable + std.Clone + bind
     g.job_at += 1u64
     let RawJob { service, data } = std.mem.replace(mut g.jobs[at], RawJob { service: 0u64, data: new_parcel() })
     let job = Errand { ticket, at: Room.now() + ns, raw: RawJob { service, data: freed_parcel(move data) } }
-    if service == peek(p.apart) { let _ = p.waits.try_send(move job) } else { let _ = p.jobs.try_send(move job) }
+    let k = apart_of(p, service)
+    if k != NOBODY { let _ = p.waits[k].try_send(move job) } else { let _ = p.jobs.try_send(move job) }
 }
 
 /// One turn of the actor in place `i`; `true` when a test's fault stopped it as a trap would.
@@ -1116,7 +1073,6 @@ priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
             let told = peek(p.slots[i].order) != NONE
             if move got is .Some(m) { Mailbox.put_back<M, Option<Seat<M>>>(p.slots[i].mail, move m) }
             let back: Option<Seat<M>> = .Some(move seat)
-            show(p, me, i, back)
             let _ = Mailbox.swap_own<M, Option<Seat<M>>>(p.slots[i].mail, move back)
             if left > 0u64 && !told { if rest(p, i, shard) { return false } }
             enqueue(p, me, i)
@@ -1130,6 +1086,7 @@ priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
         if q.ticket != 0u64 { put(p.slots[i].asking, q.ticket); put(p.slots[i].asking_node, q.node) }
         // Here and not before, so that a crash in it counts as one on this message.
         if Protocol.is_blank(seat.state) { begin_actor(p, i, mut seat.state, key, msg) }
+        raw.kit.asker = q
         Room.enter(p.base + i)
         Protocol.handle(mut seat.state, key, move msg, mut raw, p.code)
         Room.leave()
@@ -1184,7 +1141,6 @@ priv fn recover<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
     // Where one falling concerns the others, its parent must see every fall.
     if family.parent is .Some(sup) && Protocol.family<M>(any_key(sup), p.code).how != .One { limits.max = 0u64 }
     put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
-    if peek(p.copying) != 0u64 { list_change(p, me, i) }
     p.slots[i].book.with { mut s => if s.safe.len() > 0u64 { s.fell = true } }
     let (again, row) = book_crash(p.slots[i].book, limits, Room.now())
     put(p.slots[i].ill, 1u64)
@@ -1508,7 +1464,6 @@ priv fn empty_out<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
         Room.kill(p.base + i)
         become(p, i, LIVE)
         put(p.slots[i].version, 0u64)
-        put(p.slots[i].nudge, COPIED)
         well_again(p, i)
         clear_book(p.slots[i].book)
         Mailbox.restart<M, Option<Seat<M>>>(p.slots[i].mail)
@@ -1520,12 +1475,6 @@ priv fn empty_out<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
 /// Its crashes no longer count.
 priv fn well_again<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, i: u64) { put(p.slots[i].ill, 0u64); let n = p.slots[i].book.with { mut s => let n = s.crashes; s.crashes = 0u64; n }; if n > p.limits.max && Protocol.family<M>(peek(p.slots[i].key), p.code).parent is .None { drop_one(p.ailing) } }
 priv fn clear_book<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(b: std.sync.Mutex<Book<M>>) { b.with { mut s => s = Book<M> {} } }
-
-/// Has every actor of shard `shard` copied again.
-pub fn shard_recopy<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, shard: u64) {
-    let all = p.doors[shard].with { mut d => d.map.values() }
-    for i in all { list_change(p, outside(p), i) }
-}
 
 /// Adds up `f` over every actor here, or `.None` when one is at work.
 pub fn pool_sum<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, f: fn(M) -> u64) -> Option<u64> {

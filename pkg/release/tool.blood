@@ -177,14 +177,14 @@ priv fn ask(what: str) -> str needs { std.sys.Fs, std.sys.Net } {
 }
 
 /// A line of `status`, see core.blood.
-pub struct Line { role: str, number: u64, ready: bool, settled: bool, shown: u64, holds: u64, empty: bool, how: str }
+pub struct Line { role: str, number: u64, ready: bool, empty: bool, how: str }
 pub fn lines_of(text: str) -> Vec<Line> {
     let out: Vec<Line> = []
     for l in text.lines() {
         let (role, rest) = cut(l, " ")
         if role != "now" && role != "trial" && role != "leaving" { continue }
-        let (a, r1) = cut(rest, " "); let (b, r2) = cut(r1, " "); let (c, r3) = cut(r2, " "); let (d, r4) = cut(r3, " "); let (h, r5) = cut(r4, " "); let (e, how) = cut(r5, " ")
-        out.push(Line { role, number: num(a), ready: b == "1", settled: c == "1", shown: num(d), holds: num(h), empty: e == "1", how })
+        let (a, r1) = cut(rest, " "); let (b, r2) = cut(r1, " "); let (e, how) = cut(r2, " ")
+        out.push(Line { role, number: num(a), ready: b == "1", empty: e == "1", how })
     }
     out
 }

@@ -216,7 +216,7 @@ priv fn World.handle<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, ke
 }
 /// What it sends, and the number that comes after those of the actors it starts.
 priv fn sent_by<M: Protocol + std.Storable + std.Clone>(key: u64, mut state: M, move msg: M, next: u64) -> (Outbox<M>, u64) {
-    let raw = raw_out(Kit { next })
+    let raw = raw_out(Kit { next, asker: Protocol.asker(msg) })
     Protocol.handle(mut state, key, move msg, mut raw, release.no_code())
     let kit = Kit {}
     let out = outbox_of<M>(move raw, mut kit)
@@ -238,6 +238,7 @@ priv fn World.post<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, from
     for s in move all {
         match move s {
             .Mail { mail } => w.letter(from, move mail)
+            .Pay { given } => { let Given { to: who, answer } = move given; w.mail.push(Item<M> { from, to: 0u64, lane: 1u64, load: .Answer { ticket: who.ticket, answer } }) }
             .Ask { ask: a } => {
                 let Ask { what, within, otherwise: plain } = move a
                 let otherwise = if q.ticket != 0u64 { Protocol.asked_by(move plain, q) } else { plain }
@@ -285,6 +286,13 @@ pub fn World.start<M: Protocol + std.Storable + std.Clone, T>(mut w: World<M>, m
     let data = start_data(move m)
     let key = w.born
     w.born += 1u64
+    w.begin(0u64, key, read_here<M>(mut data))
+    id_at<T>(key)
+}
+/// The same for one that others find by its number: `Kind.at(1, number)`, as all of a world are on machine 1.
+pub fn World.start_as<M: Protocol + std.Storable + std.Clone, T>(mut w: World<M>, number: u64, move m: Start<T>) -> Id<T> {
+    let data = start_data(move m)
+    let key = (next_kind(data) << 48u64) | numbered(1u64, number)
     w.begin(0u64, key, read_here<M>(mut data))
     id_at<T>(key)
 }

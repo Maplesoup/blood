@@ -1,0 +1,7 @@
+/// `door`: a command for a program that runs, by way of files in the folder that both are started in.
+Package {
+    name: "door"
+    src: "."
+    caps: [.Clock, .Fs, .Scheduler]
+    test_caps: [.Env, .Random]
+}

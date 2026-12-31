@@ -1,5 +1,5 @@
 /// What actors add to releases. A kind of actor is a part of its program. When a state changes, `history/change.blood` says how the
-/// old one becomes the new one, and back. A new system joins the one that runs as another node, tries those steps on every actor, and
+/// old one becomes the new one, and back. A new release joins the one that runs on the same machine, and
 /// takes over group by group.
 ///
 ///     --for-good KIND        its actors cannot go back once they have changed: there is no rollback
@@ -33,7 +33,7 @@ impl release.Extra for Actors {
     fn packages() -> Vec<str> { ["actors"] }
     fn part_of(name: str) -> str { kind_at(name) }
     fn body_of(names: Vec<str>, part: str, number: u64) -> str { if names.contains("$part.Protocol_for_Msg") { "actors.a_body<$part.Msg>(${number}u64)" } else { "" } }
-    fn face(last: str) -> bool { last == "id" || last.starts_with("msg_") }
+    fn face(last: str) -> bool { last == "at" || last.starts_with("msg_") }
 
     fn set_up(mut p: release.Plan) {
         let lists = lists_in(p.names)
@@ -101,14 +101,12 @@ impl release.Extra for Actors {
         ""
     }
 
-    /// Any step is tried on every actor first.
-    fn looks(text: str) -> bool { read_record(text).steps.len() > 0u64 }
     fn given(p: release.Place) -> Vec<u64> {
         // From `Nodes.join`: its number and address, and a node that ran before it: number, address, port, and the place of its release.
         let w: Vec<u64> = if p.words.len() == 6u64 { p.words.clone() } else { [1u64, 0x7F00_0001u64, 1u64, 0x7F00_0001u64, p.port, 0u64] }
         let (ip, me) = (w[1], node_of(w[0], p.slot))
         let (seed, seed_at) = if p.over != 0u64 { (node_of(w[0], p.over), (ip << 16u64) | (p.port + p.over)) } else if w[5] != 0u64 { (node_of(w[2], w[5]), (w[3] << 16u64) | (w[4] + w[5])) } else { (0u64, 0u64) }
-        [me, p.ms, (ip << 16u64) | (p.port + p.slot), seed, seed_at, if p.look { 1u64 } else { 0u64 }]
+        [me, p.ms, (ip << 16u64) | (p.port + p.slot), seed, seed_at]
     }
 
     fn usage() -> str { "release run [LIBRARY] --at IP [--join IP:PORT]   run a program of actors as a node, at --port\nrelease group                    make what the nodes know each other by\nrelease forget NODE              one that will not come back\nrelease build .. --for-good KIND its actors cannot go back\nrelease build .. --without KIND  it may go, or one message of it, KIND.message" }
@@ -117,10 +115,6 @@ impl release.Extra for Actors {
 
     // See `N_` in `pkg/actors/system.blood`.
     fn ready(s: release.Sight) -> bool { s.n[4] > 0u64 }
-    /// Its steps have been tried on every actor, here or on a copy.
-    fn settled(new: release.Sight, old: release.Sight) -> bool { new.n[5] + new.n[10] >= old.n[5] + new.n[5] }
-    fn shown(s: release.Sight) -> u64 { s.n[5] + s.n[10] }
-    fn holds(s: release.Sight) -> u64 { s.n[5] }
     fn empty(s: release.Sight) -> bool { s.n[4] == 0u64 }
     fn judge(new: release.Sight, old: release.Sight, before: release.Sight) -> str {
         if new.n[11] > 0u64 { "what runs beside its actors crashed" }
@@ -130,5 +124,5 @@ impl release.Extra for Actors {
         else if new.n[12] > 0u64 { "${new.n[12]} actors could not be read, or found no room" }
         else { "" }
     }
-    fn tell(s: release.Sight) -> str { "${s.n[5]} actors in ${s.n[4]} of 64 groups, ${s.n[6]} that crash all the time or are down, ${s.n[7]} messages lost, ${s.n[8]} questions and timers open${if s.n[10] > 0u64 { ", steps tried on ${s.n[10]} more" } else { "" }}" }
+    fn tell(s: release.Sight) -> str { "${s.n[5]} actors in ${s.n[4]} of 64 groups, ${s.n[6]} that crash all the time or are down, ${s.n[7]} messages lost, ${s.n[8]} questions and timers open" }
 }

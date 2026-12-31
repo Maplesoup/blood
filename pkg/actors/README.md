@@ -1,6 +1,6 @@
 # actors
 
-Typed actors for Blood that run on a few workers, survive their crashes, and spread over a cluster.
+Typed actors for Blood that run on a few workers, survive their crashes, and talk to each other across machines.
 A prototype: Linux x86-64 with glibc, not reviewed for production.
 
 An actor is a service whose functions take its state first. There are no messages to declare:
@@ -32,7 +32,8 @@ The derive makes, for a service `Bank` with functions `x`:
 
 | | is |
 |---|---|
-| `Bank.id(7)` | the actor of this kind with that number, an `actors.Id<Account>` |
+| `Bank.msg_start(..)` | what to start one with: what `start` takes after `me` |
+| `Bank.at(machine, 7)` | the actor of this kind that was started as number 7 on that machine, an `actors.Id<Account>` |
 | `Bank.msg_x(..)` | what to tell or ask it, where `x` returns nothing or something |
 | `Bank.then_x(..)` | what to do with an answer, where `x` takes a `Reply` |
 
@@ -40,6 +41,8 @@ And these are used with
 
 | in an actor, with `mut ctx: actors.Context<Account>` | outside actors |
 |---|---|
+| `ctx.start(Bank.msg_start())`, which answers its id | `actors.pool_start(pool, Bank.msg_start())` |
+| `ctx.start_as(7, Bank.msg_start())`: number 7 on this machine | `actors.pool_start_as(pool, 7, Bank.msg_start())` |
 | `ctx.send(to, Bank.msg_pay(5))` | `actors.pool_send(pool, to, Bank.msg_pay(5))` |
 | `ctx.ask(to, Bank.msg_balance(), within, then)` | `actors.pool_ask(pool, to, Bank.msg_balance(), within)`, which waits and returns the `Reply` |
 | `ctx.after(delay, Bank.msg_pay(5))`, to itself | |
@@ -54,8 +57,7 @@ stays with the actor that asks: the other is only told where to send its answer.
 - The state, and every type that is sent, derives `bind.Pack`. `Option`, `Vec` and `Map` of such types will do.
 - The `S` of `actors.Id<S>` and `actors.Context<S>` is the state of the actor that is meant. Every kind of actor has a state
   type of its own, named differently from its service, so that the compiler knows who understands what. A struct that holds an id is cloned, not `Copy`.
-- An actor starts when first used, or by `ctx.start` if its `start` takes more than `me`: see below. Ids compare by number:
-  `a == b`, `a < b`, `a.number`. A number that you choose is below 2^48. An actor may send to and ask itself.
+- **An actor is there once somebody has started it**, and on one machine for good: see below. Ids can be compared: `a == b`, `a < b`. An actor may send to and ask itself.
 - `msg_x`, `job_x` and `then_x` take every `str` and `Vec<u8>` by `move`, also where `x` only reads it: `Bank.msg_label(name.clone())`, or `name` taken by `move`.
 - `ctx` comes last: `fn told(mut s: Account, reply: actors.Reply<u64>, who: u64, mut ctx: ..)`. It is not among the arguments of `msg_x` and `then_x`, nor is the `Reply`: a function can start to send
   without its callers noticing, and one that takes nothing else is `Bank.then_done()`. Every function of the service is a
@@ -81,7 +83,7 @@ stays with the actor that asks: the other is only told where to send its answer.
           }
       }
 
-- **An actor's memory is lost when it crashes.** It starts afresh with the next message, whoever asked hears `Down`, and nobody else is told. What
+- **An actor's memory is lost when it crashes.** It starts afresh with the next message, on the same machine and from what it was started with. Whoever asked hears `Down`, and nobody else is told. What
   it had sent still arrives, answers to what it asked still come, and its timers still ring: `then_x(..)` brings along what it was
   given. What must not be lost is saved: see [What must not be lost](#what-must-not-be-lost).
 - Arithmetic that overflows, an unsigned number that would fall below 0 and an index that is out of range all crash the actor, and end a
@@ -95,12 +97,11 @@ stays with the actor that asks: the other is only told where to send its answer.
 - In Blood `let` can be changed (there is no `let mut`), and a call that changes an argument says so: `tidy(mut s)`.
 - `child_fell(mut s, child: actors.AnyId)` and `family(me) -> actors.Family` are for families, below.
 
-Who an actor is depends on its `start`, and there is one way for each:
+Every actor is started, and never by a message to it:
 
-- `start(me)`: whoever knows the number means that actor, as with customer 7: `Customer.id(7)`. Nobody starts it; it is there at
-  its first message. Anything it needs to know comes in an ordinary message.
-- `start(me, ..)` with more than `me`: each is a new one, and `ctx.start` answers its id. No two in the whole cluster ever get the
-  same, whoever starts them and whenever. There is no `Wallet.id(7)`: the id comes from `ctx.start`, or from whoever has it.
+- `ctx.start(Wallet.msg_start(100))` starts a new one and answers its id. No two in the whole cluster ever get the same. Keep the id, or pass it on.
+- `ctx.start_as(7, Wallet.msg_start(100))` starts the one that others can find by its number: `Wallet.at(machine, 7)`. If this machine has a wallet 7
+  already, it is that one, as it is, and nothing is started. So it does no harm to do it again, and whoever needs number 7 can begin with this.
 
       fn start(_me: actors.Id<Purse>, money: u64) -> Purse { Purse { money } }      // in the service `Wallet`
 
@@ -110,11 +111,14 @@ Who an actor is depends on its `start`, and there is one way for each:
           ctx.ask(wallet, Wallet.msg_charge(5), std.time.seconds(1), Order.then_charged())
       }
 
-The id can be used and passed on at once: nothing reaches the actor before its `start`. Of two new ones that need each other's id, start
-the second with that of the first, and send the first that of the second. If the function that starts it crashes, it
-never was. It lives on the node that started it until the cluster moves it, and after a crash it starts again with what it was
-started with. It cannot be in a `family`. From outside it is `actors.pool_start(p, Wallet.msg_start(100))`, and in a test
-`w.start(Wallet.msg_start(100))`.
+The id can be used and passed on at once: nothing reaches the actor before its `start`. If the function that starts it crashes, it never was.
+
+**It lives on the machine where it was started**, which its id says: `id.machine()`, a number from 1. For the actor at work that is `ctx.me.machine()`, and for a pool
+`actors.machine(pool)`. A program by itself is machine 1. It never moves, so if its machine is gone, so is the actor, and each machine may have a wallet 7 of its own. To have one started
+on another machine, ask an actor there to do it. `ctx.machines()` and `actors.machines(pool)` tell which there are. A number that you choose is below 2^41.
+
+Whoever asks one that is not there hears `Down`, as when it crashed: it was never started, or its machine is gone. What is sent to it is dropped. What should go on
+when a machine is lost is a matter for the program: save what is needed ([What must not be lost](#what-must-not-be-lost)) and start another elsewhere.
 
 Ids are kept in the state as they are, never as plain numbers, which would lose what kind of actor is meant. A room
 that remembers who is inside:
@@ -164,9 +168,10 @@ Running some on one node, as in a test. The pool of one kind is an `actors.Pool<
     test "an account adds up" {
         provide { std.sys.Clock.Live, actors.Room.Plain, std.tasks.Tasks = std.tasks.PoolTasks } {
             let paid = actors.local(actors.Limits {}) { bank: actors.Pool<Bank.Msg> =>
-                actors.pool_send(bank, Bank.id(1), Bank.msg_pay(5))
+                let one = actors.pool_start(bank, Bank.msg_start())
+                actors.pool_send(bank, one, Bank.msg_pay(5))
                 actors.settle(bank)
-                actors.pool_ask(bank, Bank.id(1), Bank.msg_balance(), std.time.seconds(5))
+                actors.pool_ask(bank, one, Bank.msg_balance(), std.time.seconds(5))
             }
             assert paid is .Got(5)
         }
@@ -182,15 +187,16 @@ One rule, and Blood looks for a course of events that breaks it: any order of me
     @trials(1000)
     prop "money adds up" {
         let w: actors.World<Bank.Msg> = actors.world()             // several kinds: actors.World<Town>
+        for n in 0..3 { let _ = w.start_as(n, Bank.msg_start()) }
         let given = 0
         for _ in 0..1 + Gen.below(5) {
             let amount = 1 + Gen.below(100)
             given += amount
-            w.send(Bank.id(Gen.below(3)), Bank.msg_pay(amount))
+            w.send(Bank.at(1, Gen.below(3)), Bank.msg_pay(amount))
         }
         w.run(actors.Trouble { crash: 0 })
         let found = 0
-        for n in 0..3 { found += w.look(Bank.id(n), Bank.msg_balance()) }
+        for n in 0..3 { found += w.look(Bank.at(1, n), Bank.msg_balance()) }
         w.check(found == given, "the money adds up")
     }
 
@@ -202,7 +208,7 @@ command with `--engine vm` in place of `--engine native` looks for a shorter one
 - What several props share goes in a function that says what it needs:
 
       fn rules(trouble: actors.Trouble) needs { std.test.Asserts, std.Gen } { let w: actors.World<Town> = actors.world(); .. }
-      fn total(mut w: actors.World<Town>) -> u64 { w.look(Bank.id(1), Bank.msg_balance()) + w.look(Bank.id(2), Bank.msg_balance()) }
+      fn total(mut w: actors.World<Town>) -> u64 { w.look(Bank.at(1, 1), Bank.msg_balance()) + w.look(Bank.at(1, 2), Bank.msg_balance()) }
 
   and is called as `rules(actors.no_trouble())` and `total(mut w)`. A `Map` is gone through with `for (k, v) in m.entries()`.
 - A counter needs its type: `let done: u64 = 0`, then `done += 1`.
@@ -214,7 +220,7 @@ command with `--engine vm` in place of `--engine native` looks for a shorter one
 - To ask in the midst of trouble, write an actor for the test that asks and notes the replies, and list it with the others in a second enum:
   `@derive(actors.Kinds) pub enum Tried { Bank(Bank.Msg), Probe(Probe.Msg) }`.
 - `Trouble`: `crash` and `slow` happen one time in 10 unless you say otherwise: `crash: 5` is one in 5, and 0 is never. A crashed actor has lost its
-  state, so sums hold only with `crash: 0`, or with those that hold the money `steady: [actors.any(Bank.id(1))]`.
+  state, so sums hold only with `crash: 0`, or with those that hold the money `steady: [actors.any(Bank.at(1, 1))]`.
 - `until: .Some(std.time.seconds(60))` stops a run after a minute, before what comes later: mail is handled, longer timers wait for the next `run`.
 - Time stands still until nothing is left to handle, or until `slow` strikes: then it jumps to the next answer that is due or timer that
   rings, however far off. Longer limits do not help against it.
@@ -237,7 +243,7 @@ function named with `then_`, which returns the `R`. The compiler refuses a way t
 
         fn price(s: Stall, mut ctx: actors.Context<Stall>) -> actors.Later<u64> {
             if s.price > 0 { return actors.now(s.price) }
-            ctx.ask(Growers.id(1), Growers.msg_price(), std.time.seconds(2), Stalls.then_priced())
+            ctx.ask(Growers.at(1, 1), Growers.msg_price(), std.time.seconds(2), Stalls.then_priced())
         }
         fn priced(mut s: Stall, reply: actors.Reply<u64>) -> u64 {
             match reply {
@@ -247,7 +253,7 @@ function named with `then_`, which returns the `R`. The compiler refuses a way t
         }
 
         fn cheapest(_s: Stall, mut ctx: actors.Context<Stall>) -> actors.Later<u64> {
-            let all = [actors.to(Growers.id(n), Growers.msg_price()) for n in 1..6]
+            let all = [actors.to(Growers.at(1, n), Growers.msg_price()) for n in 1..6]
             ctx.ask_all(all, std.time.seconds(2), Stalls.then_compared())
         }
         fn compared(_s: Stall, replies: Vec<actors.Reply<u64>>) -> u64 {
@@ -262,6 +268,8 @@ Whoever asks a stall for its price does so as ever, with `Stalls.msg_price()`, a
 - `priced` may return a `Later`, too, and ask on. If the actor crashes on the way, whoever asked first hears `Down`.
 - Meanwhile the actor goes on with other messages, so look at the state again: two may ask for the price before the first answer is in.
 - Give what is asked on less time than whoever asks has, or the answer comes too late for them.
+- An answer that waits for what others do, and not for a question of its own, is owed: `let owed: actors.Owed<u64> = ctx.owe()`, keep it in the state, and return
+  `actors.owing(owed)`. Whichever function can answer it does so with `ctx.pay(owed, 7)`. Until then whoever asked waits, for as long as they said.
 - One limit for several steps, or parts with limits or types of their own at the same time: ask yourself. Each part is a function of its own
   that returns a `Later`, and `ctx.ask_all([actors.to(ctx.me, Stalls.msg_part(1)), ..], limit, Stalls.then_joined())` joins them.
 - What is asked for once and then known for a while: keep it as an `Option` in the state, and clear it with a timer. While the first
@@ -392,9 +400,9 @@ Fetching a page is a job that is ready to use, and takes no thread while it wait
         }
     }
 
-    web.local(actors.Limits {}, web.Options { port: .Some(8080) }, { job => web.no_jobs(job) }, { req =>
+    web.local(actors.Limits {}, web.Options { port: .Some(8080) }, { job => actors.no_jobs(job) }, { req =>
         let at = req.path()                                          // ["shops", "7"] for /shops/7?sort=up
-        if at.len() == 2 && at[0] == "shops" { web.ask(Shops.id(at[1].parse_u64() ?? 0), Shops.msg_page(req)) }
+        if at.len() == 2 && at[0] == "shops" { web.ask(Shops.at(1, at[1].parse_u64() ?? 0), Shops.msg_page(req)) }
         else { web.show(web.Page.of(404, "nothing here")) }
     }) { shops: actors.Pool<Shops.Msg>, _port => .. }?
 
@@ -403,9 +411,9 @@ Fetching a page is a job that is ready to use, and takes no thread while it wait
   `web.Page.of(status, text)` and `web.Page.json(value)` make one. A body to send is bytes: `body: std.bytes.of_str(text)`.
 - Any page that comes is `Page`, whatever its status. `Failed { why }` is for when none does.
 - `Options` allows the least: `plain` for `http://`, `private` for addresses in your own network, `public` for visitors from elsewhere.
-- A visitor whose actor is late (`within`, 30 s) gets a 504, one whose actor crashed a 500.
+- A visitor whose actor is late (`within`, 30 s) gets a 504, one whose actor crashed or was never started a 500.
 - A page that needs something first returns `actors.Later<web.Page>`: see [Answers that come later](#answers-that-come-later).
-- In a test, `w.look(Shops.id(1), Shops.msg_page(web.Request { url: "/shops/1" }))` needs no network, and
+- In a test, `w.look(Shops.at(1, 1), Shops.msg_page(web.Request { url: "/shops/1" }))` needs no network, and
   `w.run_with(trouble, { job => .Some(web.Web.perform(job)) })`, with a layer for `web.Web` provided, stands in for pages elsewhere.
 - A program that runs a pool or a node itself forks `web.run(pool, options, site)` beside it.
 
@@ -414,32 +422,28 @@ Fetching a page is a job that is ready to use, and takes no thread while it wait
 An actor may say who looks after it and whom it looks after:
 
     fn family(me: actors.Id<Plan>) -> actors.Family {      // in the service `Team`
-        actors.Family { kids: [actors.any(Member.id(1)), actors.any(Member.id(2))], how: .All }
+        actors.Family { kids: [actors.any(Member.at(me.machine(), 1)), actors.any(Member.at(me.machine(), 2))], how: .All }
     }
     fn family(me: actors.Id<Work>) -> actors.Family {      // in the service `Member`
-        actors.Family { parent: .Some(actors.any(Team.id(1))) }
+        actors.Family { parent: .Some(actors.any(Team.at(me.machine(), 1))) }
     }
 
-`actors.any` makes an `actors.AnyId` of the id of any kind of actor.
+`actors.any` makes an `actors.AnyId` of the id of any kind of actor. A family is on one machine. Naming a kid does not start it: whoever looks after them does, with
+`ctx.start_as(1, Member.msg_start())`.
 
 A kid that crashes more than `Limits.max` times in a row within `Limits.window` (at once, where its fall concerns the others) has
 fallen: it is held, and its mailbox kept, until its parent restarts it (`.One`), all its kids (`.All`), or it and those
 after it (`.Rest`), each with its own kids. More than `max` falls within `window`, and the parent falls too. At the
 top everything below is halted, until `pool_revive`. A `child_fell` tells the parent about it.
-It works the same with parent and kids on different nodes, and while they move or a node dies.
 
 - A restarted actor starts at its next message. Nothing runs before that, and kids come back in no set order among themselves.
-- An order given again after a node's death can restart an actor twice.
-- A family restarts whole or not at all though one node dies meanwhile: a fall is told and a restart called done only
-  when another node has the copy, and whoever fell comes back last. If the crash itself was lost with the node,
-  the family goes on as it last was. Two nodes dying at once can still leave one half restarted.
 - Kids come back before their parent.
 - A handler that is running finishes before its actor is restarted or halted.
 
 ## A new release while it runs
 
 `release` changes a program for its next release without a stop: see [`pkg/release`](../release/README.md) for how. With actors, both
-releases run for a moment, and actors move over a group at a time with their mail, state and copies. A program with actors is its
+releases run for a moment, and actors of the old one go over to the new one on the same machine, a group at a time, with their mail and state. Their ids stay the same. A program with actors is its
 actors, the list of their kinds, and `run`. Its `package.blood` is
 `Package { name: "shop", deps: [Dep { name: "release" }, Dep { name: "actors", allow_ffi: true }] }`:
 
@@ -447,13 +451,13 @@ actors, the list of their kinds, and `run`. Its `package.blood` is
 @derive(actors.Kinds) pub enum All { Shop(Shop.Msg), Till(Till.Msg) }
 
 pub fn run(seat: release.Seat) needs { actors.Host } {
-    actors.system<All>(seat, 100_000u64, actors.Limits {}) { p, first =>      // room for that many actors on a node
-        // Beside the actors. `first`: nothing ran before, on any node, so whoever is to start is started here.
-        if first { actors.pool_send(p, Till.id(1), Till.msg_open()) }
+    actors.system<All>(seat, 100_000u64, actors.Limits {}) { p =>             // room for that many actors on a node
+        // Beside the actors, in every release and on every machine: this one's till, whether it is new or from the release before.
+        let till = actors.pool_start_as(p, 1, Till.msg_start())
         // It may go on until the release ends, and do what an actor cannot: wait, or look at files.
         while !actors.pool_over(p) {
-            if std.sys.Fs.exists("close") ?? false { actors.pool_send(p, Till.id(1), Till.msg_shut()) }
-            if actors.pool_ask(p, Till.id(1), Till.msg_sold(), std.time.seconds(5)) is .Got(n) { let _ = try std.sys.write_text("sold", "$n\n") }
+            if std.sys.Fs.exists("close") ?? false { actors.pool_send(p, till, Till.msg_shut()) }
+            if actors.pool_ask(p, till, Till.msg_sold(), std.time.seconds(5)) is .Got(n) { let _ = try std.sys.write_text("sold", "$n\n") }
             std.time.sleep(std.time.seconds(1))
         }
     }
@@ -463,12 +467,12 @@ pub fn run(seat: release.Seat) needs { actors.Host } {
 ```sh
 release build shop                 # makes releases/shop-1.so, or says what is missing
 release run                        # stays, and runs what was in charge here last, else the newest; ctrl-C or `kill` ends it
-release upgrade releases/shop-2.so # a trial of 10 seconds with part of the actors, then the rest
+release upgrade releases/shop-2.so # a trial of 10 seconds, then the old one ends
 release rollback
 ```
 
 `actors.Host` is the machine, as `release.Host` is: files, network, clock and so on. Each kind of actor is a part, in a library of its own that stays the same until its code changes. A kind that the list does
-not have is asked for by name when a release is built. All actors move to the new release, whether it has their code or not.
+not have is asked for by name when a release is built. All actors go over to the new release, whether it has their code or not.
 
 **On several nodes** the same orders are for all of them, given to any one:
 
@@ -483,7 +487,7 @@ release forget 3                   # a node that will not come back
 ```
 
 Every node first gets the release and says whether it can take it: the same Blood, a good signature, memory for both, and able to reach the
-others. If one says no or nothing, nothing changes. Then a changed state is tried on a copy of every actor of all nodes. Then one node after the
+others. If one says no or nothing, nothing changes. Then one node after the
 other has its trial, and if one does badly, or does badly later, all go back. A node that was away gets the release that the others run when it
 starts again. If the node that carries it out dies, a trial under way is taken back; give the order again to any other.
 
@@ -503,26 +507,26 @@ pub fn shelf_up(move s: shop.last.Shelf) -> shop.Shelf {
 }
 ```
 
-Names are written in full there: `shop.Shelf`, `Shop.id` as `shop.Shop.id`. Ids stay as they are, whatever changes in the actors that they are for.
+Names are written in full there: `shop.Shelf`, `Shop.at` as `shop.Shop.at`. Ids stay as they are, whatever changes in the actors that they are for.
 Steps only turn one value into another: they send nothing and ask nothing. `--for-good Shop` writes no way back for that kind,
 and then there is no `rollback`. Never change `past.blood`, `last.blood`, `parts.txt` or `1.txt` and so on there; keep them with the code.
 
 **Messages keep their meaning.** Both releases send them during the change, so what a message takes and answers stays as it
 is: give a changed one a new name, and remove the old one a release later. `release build` refuses anything else, and also a
-kind that is gone. One that only the new release knows waits until its actor has moved. After a rollback nobody is left who knows it, and
+kind that is gone. One that only the new release knows waits until its actor has gone over. After a rollback nobody is left who knows it, and
 it is dropped. A new kind of actor just comes along; a question to one may wait for as long as the change takes, so give it a limit of a minute or so if `TooLate` would do harm.
 
-**What is checked.** `up` and `down` are tried on a copy of every actor before the rest moves. The trial is taken back by
+**What is checked.** The new release gets all actors for its trial, and `up` and `down` are tried on each as it comes. The trial is taken back by
 itself, watched or not, when a step crashes, what runs beside the actors crashes, an actor cannot be read or crashes on message after message, or more than five crash and more than
 twice as many as meanwhile in the release before. An actor whose step crashes is not touched: it goes back as it was. One that crashed on
 trial goes back as it was when the new release got it: it loses what it did during the trial, and nothing from before.
 
 - What `down` leaves out is lost when you go back, and so are actors of a kind that only the new release has.
-- An actor moves between two messages, never during one, and the 64 groups move whole. One message that computes for a second
+- An actor goes over between two messages, never during one, and the 64 groups go whole. One message that computes for a second
   holds up its group for that second. Split long work over several messages.
 - The old release stays until its last question and timer is done, however long that takes.
 - What runs beside the actors goes on in the old release until that has finished, so for a moment both do it, also on a trial.
-- What runs beside the actors is run again a second after it has crashed, with `first` false.
+- What runs beside the actors is run again a second after it has crashed.
 - Each release stays in memory until the program ends: a few megabytes, and more with many actors.
 - Connections of a web server beside the actors do not move: let the old one finish them.
 - What actors on different nodes tell each other is not encrypted, and not proved to come from a node: keep these ports, 7900 to 7904 and up, to a
@@ -533,7 +537,7 @@ trial goes back as it was when the new release got it: it loses what it did duri
 
 - `api.blood`: what a writer of actors uses. `derive.blood`: how a service becomes an actor.
 - `mailbox.blood`: how messages reach an actor. `pool.blood`: workers, crashes, and opening, closing and emptying shards.
-- `cluster.blood`: membership and ordered links. `grid.blood`: which node holds which shard. Neither has
+- `cluster.blood`: membership and ordered links. `grid.blood`: where a message goes, and which of two releases on a machine has which shard. Neither has
   a socket, thread or clock, so their tests run whole clusters on a simulated network.
 - `world.blood`: the pretend world for tests.
 - `birth.blood`: numbers for actors that are started.
@@ -549,8 +553,6 @@ trial goes back as it was when the new release got it: it loses what it did duri
     sh pkg/actors/check.sh 100        # and with a hundred seeds
     blood test pkg/actors/sim_tests.blood --trials 5000
     sh apps/actordemo/hosts/build.sh && sh apps/actordemo/hosts/try_cluster.sh
-    KILL=1 sh apps/actordemo/hosts/try_tree.sh       # families restart while a node dies
-    sh apps/actordemo/hosts/try_asks.sh              # answers follow actors to a node that joins
     bash apps/actordemo/hosts/ask_cluster.sh         # questions between nodes, and that every one is answered
     KILL=1 sh apps/actordemo/hosts/bench_cluster.sh   # what a death under load costs; without KILL, speed
 
@@ -559,18 +561,16 @@ What to know:
 - Actors run on as many threads as there are cores, or `Limits.workers`. These are beside the ones of Blood's own tasks, so a
   handler that takes long keeps no timer or other actor waiting, and `BLOOD_THREADS` need not be set.
 - A message is handled at most once, unless `retry` is set and the actor crashed on it. Messages from one
-  sender can change places while their actor moves.
-- Changed actors are copied to a second node every 5ms, one copy each however often they changed. A node that
-  dies takes with it the changes since, and the messages on their way to it. Those not yet sent go to its heir.
+  sender can change places while their actor goes over to a new release.
+- A node that dies takes with it its actors and the messages on their way to it.
 - One thread of a node watches all that comes in and another does the waiting for what goes out, so a node can talk to every
-  other in the cluster (510). It has about 36 threads in all.
+  other in the cluster (127 machines). It has about 36 threads in all.
 - Messages between nodes that are ready at the same moment share a frame, and none waits for company. A worker with
   nothing else to do writes its own to the connection. While a worker sleeps, the thread that reads a message
   runs the actor it is for, and another goes on reading if that takes more than 10ms or so.
 - `NodeSpec.window` (1,024) is how many may be on their way to one node: more for a longer way, fewer to lose less.
 - `Limits.spin` keeps such a thread awake for so long after a message. 20us halved a lone hop with a core for every
   node (13us to 6.5us), and made it slower with fewer cores than nodes.
-- A crashed actor starts afresh, and stays so when it moves.
 - An actor that sends to a kind which its pool does not list crashes.
 - A job that is too late may have done its work or part of it. Make it safe to do twice before asking for it again.
 - Asks and timers live on the node where they were made, and are lost if it dies.
@@ -584,10 +584,8 @@ Two cores, all nodes on one machine, medians, December 2026. `apps/actordemo/bea
 | a message to a random actor, 100 in flight | 0.23us | 1.15us | 0.53us |
 | the same, 1,000 in flight | 0.24us | 0.68us | 0.20us |
 | 10,000 families of four restarted | 0.14s | 0.57s | |
-| 2M payments over three nodes, no backups | 2.4s | 2.8s | |
-| the same, every state kept on a second node | 2.6s | 6.3s | |
+| 2M payments over three nodes | 2.4s | 2.8s | |
 | one message at a time over three nodes, a hop | 17us | 15us | |
 | one question and answer at a time over three nodes | 33us | | |
 
-Elixir has no backups of its own: here each process sends its state to a twin once it has emptied its mailbox. Its
-restarts run each child's `init`; Blood's wait for the next message. Pony has neither nodes nor restarts.
+Elixir's restarts run each child's `init`; Blood's wait for the next message. Pony has neither nodes nor restarts.

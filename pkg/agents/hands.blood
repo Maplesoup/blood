@@ -12,12 +12,12 @@ pub struct Machine { name: str, folders: Vec<str>, also: Vec<str> = [], commands
     elsewhere: Option<Lends> = .None }
 
 /// What is under way here, by work and item.
-struct Desk { at: std.sync.Mutex<Vec<(u64, u64)>>, todo: std.sync.Channel<Piece> }
+struct Desk { at: std.sync.Mutex<Vec<(u64, u64, u64)>>, todo: std.sync.Channel<Piece> }
 
 const POLL: std.time.Duration = std.time.millis(50)
 
 /// Takes work from the board and does it, until the pool is over. Files have hands of their own: a read is not to wait for long commands.
-pub fn lend<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, m: Machine) needs { actors.Room, sandbox.Jail, std.tasks.Tasks, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Clock } {
+pub fn lend<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, m: Machine) needs { actors.Room, Store, sandbox.Jail, std.tasks.Tasks, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Clock } {
     let folders: Vec<str> = ["folder:$f" for f in m.folders]
     // One that is started again is another: what it was at is not under way any more.
     let start = now_ms()
@@ -38,9 +38,9 @@ pub fn lend<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.
 }
 fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
 
-fn hands<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, name: str, offers: Vec<str>, at_once: u64, claude: Option<ClaudeCode>, lends: Option<(str, Lends)>) needs { actors.Room, sandbox.Jail, std.tasks.Tasks, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Clock } {
+fn hands<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, name: str, offers: Vec<str>, at_once: u64, claude: Option<ClaudeCode>, lends: Option<(str, Lends)>) needs { actors.Room, Store, sandbox.Jail, std.tasks.Tasks, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Clock } {
     if at_once == 0 { return }
-    let at: std.sync.Mutex<Vec<(u64, u64)>> = std.sync.Mutex.new([])
+    let at: std.sync.Mutex<Vec<(u64, u64, u64)>> = std.sync.Mutex.new([])
     let arriving: std.sync.Mutex<u64> = std.sync.Mutex.new(0)
     let todo: std.sync.Channel<Piece> = std.sync.Channel.new(0)
     // Until when Claude Code is of no use here, and whether it has been seen to be since.
@@ -51,17 +51,19 @@ fn hands<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
             ts.push(fork {
                 loop {
                     let piece = todo.recv() catch { _ => break }
-                    if !(actors.pool_ask(p, Works.id(piece.work), Works.msg_may(piece.item), std.time.seconds(5)) is .Got(true)) { at.with { mut v => v.retain { x => x != (piece.work, piece.item) } }; continue }
+                    if !(actors.pool_ask(p, Works.at(piece.home, piece.work), Works.msg_may(piece.item), std.time.seconds(5)) is .Got(true)) { at.with { mut v => v.retain { x => x != (piece.home, piece.work, piece.item) } }; continue }
                     let said: std.sync.Mutex<(bool, str)> = std.sync.Mutex.new((false, "the tool crashed"))
                     let _ = std.tasks.catch_trap { => let r = if piece.what is .Claude { agent, new, all, session, model, system, check } { if claude is .Some(c) { if boxed(c) { run_boxed(p, c, piece, agent, new, all, session, model, system, check) } else { run_claude(c, piece, new, all, session, model, system) } } else { perform(piece) } } else if piece.what is .Away { state, len, command, bring } { if lends is .Some((machine, b)) { run_away(p, machine, b, piece, state, len, command, bring, arriving) } else { perform(piece) } } else { perform(piece) }; said.with { mut s => s = r } }
                     let (ok, text) = std.sync.Mutex.into_inner(move said)
                     if claude is .Some(_) && !ok && text.starts_with(AGAIN) { let until = now_ms() + SPENT; rest.with { mut r => r = (until, true) } }
                     // Until its order has heard, this counts as being at it: so nobody else is given the piece.
                     while !actors.pool_over(p) {
-                        if actors.pool_ask(p, Works.id(piece.work), Works.msg_done(piece.item, ok, text.clone()), std.time.seconds(5)) is .Got(true) { break }
+                        if actors.pool_ask(p, Works.at(piece.home, piece.work), Works.msg_done(piece.item, ok, text.clone()), std.time.seconds(5)) is .Got(true) { break }
+                        // Its order is gone. Whoever has it next finds this.
+                        if Store.keep(piece.work, piece.item, ok, text) { break }
                         std.sys.Clock.sleep(std.time.millis(200))
                     }
-                    at.with { mut v => v.retain { x => x != (piece.work, piece.item) } }
+                    at.with { mut v => v.retain { x => x != (piece.home, piece.work, piece.item) } }
                 }
             })
         }
@@ -69,12 +71,12 @@ fn hands<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
             let busy = at.with { mut v => v.clone() }
             let offered = offers.clone()
             if claude is .Some(c) { match fit(c, rest, busy.is_empty()) { .Ready => offered.push(CLAUDE_CODE.clone()), .Spent => offered.push("~$CLAUDE_CODE"), .Unfit => () } }
-            let more = actors.pool_ask(p, Board.id(1), Board.msg_take(name.clone(), offered, at_once - busy.len(), busy, now_ms()), std.time.seconds(2))
-            if more is .Got(all) { for x in all { at.with { mut v => v.push((x.work, x.item)) }; let _ = todo.try_send(x.clone()) } }
+            let more = actors.pool_ask(p, board(actors.machines(p)), Board.msg_take(name.clone(), offered, at_once - busy.len(), busy, now_ms()), std.time.seconds(2))
+            if more is .Got(all) { for x in all { at.with { mut v => v.push((x.home, x.work, x.item)) }; let _ = todo.try_send(x.clone()) } }
             std.sys.Clock.sleep(POLL)
         }
         // What Claude Code does here ends, as somebody else will be asked to go on with it.
-        if claude is .Some(_) { let left = at.with { mut v => v.clone() }; for (work, _) in left { stop_claude(work) } }
+        if claude is .Some(_) { let left = at.with { mut v => v.clone() }; for (_, work, _) in left { stop_claude(work) } }
         todo.close()
         for t in move ts { std.tasks.Task.join_ok(move t) }
     }

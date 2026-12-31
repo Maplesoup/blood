@@ -75,14 +75,14 @@ priv const BITE: u64 = 65_536u64
 
 /// Runs actors that have to do with the web for as long as `body` takes, which gets the pool and the port visitors come in at.
 /// `jobs` does the other jobs of theirs, as in [[actors.local_with]], and `site` says who answers visitors. Without any of these
-/// they are `{ job => web.no_jobs(job) }` and `{ req => web.no_site(req) }`.
+/// they are `{ job => actors.no_jobs(job) }` and `{ req => web.no_site(req) }`.
 ///
 ///     web.local(actors.Limits {}, web.Options { port: .Some(8080) }, { job => Disk.perform(job) }, { req => web.ask(..) }) { shops: actors.Pool<Shops.Msg>, port => .. }
 pub fn local<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack, R: std.Portable>(limits: actors.Limits, options: Options, jobs: |actors.RawJob| -> actors.Answer from {}, site: |Request| -> Shown from {}, body: |actors.Pool<M>, u16| -> R from {}) -> R needs { actors.Room, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { std.sys.IoError } {
     let (port, door) = open_door(options)?
     let p = actors.pool_new<M>(limits.room, limits.workers, limits)
     actors.pool_open_all(p)
-    apart(p)
+    let _ = apart(p)
     let desk = desk_for(p, move door)
     let (x, r, s) = scope {
         let turns = fork { actors.pool_run(p) }
@@ -104,13 +104,12 @@ pub fn local<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind
     s?
     x
 }
-pub fn no_jobs(_job: actors.RawJob) -> actors.Answer { .Down }
 pub fn no_site(_req: Request) -> Shown { show(Page.of(404, "")) }
 
 /// The web's part of a program that runs a pool or a node itself: forked beside [[actors.pool_run]], until the pool halts.
 pub fn run<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, options: Options, site: |Request| -> Shown from {}) needs { actors.Room, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { std.sys.IoError } {
     let (_, door) = open_door(options)?
-    apart(p)
+    let _ = apart(p)
     let desk = desk_for(p, move door)
     let (r, s) = scope {
         let out = fork { let r = try fetches(p, options); if r is .Err(_) { actors.pool_halt(p) }; r }
@@ -139,7 +138,7 @@ priv fn desk_for<M: actors.Protocol + std.Portable + std.Storable + std.Clone + 
     Desk { door: std.sync.Mutex.new(move door), asks: std.sync.Channel.new(0u64), lobby: actors.pool_lobby(p), open: std.sync.Mutex.new(Open { waiting: Map.new<u64, http.ConnId>() }) }
 }
 
-priv fn apart<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>) { actors.jobs_apart(p, Web.job_fetch(Request { url: "" })) }
+priv fn apart<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>) -> u64 { actors.jobs_apart(p, Web.job_fetch(Request { url: "" })) }
 
 /// Sees to the web requests that the actors in `p` ask for, until the pool halts.
 priv fn fetches<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, options: Options) needs { actors.Room, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { std.sys.IoError } {
@@ -163,7 +162,7 @@ priv fn fetches<M: actors.Protocol + std.Portable + std.Storable + std.Clone + b
                     let ts: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
                     for _ in 0u64..LOOKUPS {
                         ts.push(fork {
-                            while actors.next_apart(p) is .Some(a) {
+                            while actors.next_apart(p, apart(p)) is .Some(a) {
                                 let _ = ready.try_send(look_up(config, options.aliases, roots, a))
                                 std.sys.Waker.wake(bell)
                             }

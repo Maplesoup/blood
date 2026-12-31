@@ -1,8 +1,8 @@
-/// The command `quorum`.
+/// The command `quorum`, and the program that keeps the records: `release` builds and runs that.
 Package {
     name: "quorumapp"
     src: "."
     version: "0.1.0"
     entry: "quorumapp.main"
-    deps: [Dep { name: "quorum", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }]
+    deps: [Dep { name: "door", caps: [.Clock, .Fs, .Scheduler] }, Dep { name: "release" }, Dep { name: "actors", allow_ffi: true }, Dep { name: "quorum", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }]
 }

@@ -14,7 +14,7 @@ test "one that crashes on trial starts afresh, and goes back as it came" {
         for trial in [true, false] {
             let ok = actors.local(actors.Limits { max: 100 }) { p: actors.Pool<Tills6.Msg> =>
                 let long = std.time.seconds(20)
-                let (a, b) = (Tills6.id(1), Tills6.id(2))
+                let (a, b) = (actors.pool_start_as(p, 1, Tills6.msg_start()), actors.pool_start_as(p, 2, Tills6.msg_start()))
                 let _ = actors.pool_ask(p, a, Tills6.msg_put(7), long)
                 let _ = actors.pool_ask(p, b, Tills6.msg_put(9), long)
                 actors.pool_trial(p, trial)
@@ -68,10 +68,10 @@ pub service Shows {
 @derive(actors.Actor)
 pub service Fans {
     fn start(_me: actors.Id<Fan>) -> Fan { Fan {} }
-    fn want(mut _s: Fan, seat: u64, mut ctx: actors.Context<Fan>) { ctx.ask(Shows.id(1), Shows.msg_buy(seat, ctx.me.number), std.time.seconds(20), Fans.then_told(seat, 3)) }
+    fn want(mut _s: Fan, seat: u64, mut ctx: actors.Context<Fan>) { ctx.ask(Shows.at(1, 1), Shows.msg_buy(seat, ctx.me.number), std.time.seconds(20), Fans.then_told(seat, 3)) }
     fn told(mut s: Fan, reply: actors.Reply<bool>, seat: u64, tries: u64, mut ctx: actors.Context<Fan>) {
         if reply is .Got(true) { if !s.has.contains(seat) { s.has.push(seat) } }
-        else if tries > 0 { ctx.ask(Shows.id(1), Shows.msg_buy(seat, ctx.me.number), std.time.seconds(20), Fans.then_told(seat, tries - 1)) }
+        else if tries > 0 { ctx.ask(Shows.at(1, 1), Shows.msg_buy(seat, ctx.me.number), std.time.seconds(20), Fans.then_told(seat, tries - 1)) }
     }
     fn has(s: Fan) -> Vec<u64> { s.has.clone() }
 }
@@ -86,11 +86,12 @@ prop "no seat is sold twice, though the show crashes and forgets" {
     let all = std.sync.Shared.new(std.sync.Mutex.new(Map.new<u64, u64>()))
     let w: actors.World<House> = actors.world()
     provide { Books.Fake(std.sync.Shared.share(all)) } {
-        for f in 1u64..5 { for _ in 0u64..3 { w.send(Fans.id(f), Fans.msg_want(1 + Gen.below(5))) } }
-        w.run_with(actors.Trouble { crash: 4, steady: [actors.any(Fans.id(f)) for f in 1u64..5] }, { job => .Some(Books.perform(job)) })
+        let _ = w.start_as(1, Shows.msg_start())
+        for f in 1u64..5 { let _ = w.start_as(f, Fans.msg_start()); for _ in 0u64..3 { w.send(Fans.at(1, f), Fans.msg_want(1 + Gen.below(5))) } }
+        w.run_with(actors.Trouble { crash: 4, steady: [actors.any(Fans.at(1, f)) for f in 1u64..5] }, { job => .Some(Books.perform(job)) })
     }
     let seen: Vec<u64> = []
-    for f in 1u64..5 { for seat in w.look(Fans.id(f), Fans.msg_has()) {
+    for f in 1u64..5 { for seat in w.look(Fans.at(1, f), Fans.msg_has()) {
         w.check(!seen.contains(seat), "one owner for each seat")
         seen.push(seat)
         w.check(std.sync.Shared.with(all) { a => a.with { mut m => (m.lookup(seat) ?? 0) == f } }, "whoever was told so has it")

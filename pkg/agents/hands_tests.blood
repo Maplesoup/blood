@@ -1,8 +1,8 @@
 /// The tools on real files, what is saved in real files, and how Anthropic's format is written and read.
 namespace agents
 
-fn on_file(folder: str, tool: str, input: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process } { perform(Piece { work: 1, item: 0, name: "", what: .File { tool: tool.clone(), input: input.clone() }, folder: folder.clone(), needs: [], limit: 5_000, repeat: true }) }
-fn on_shell(folder: str, command: str, name: str, limit: u64) -> (bool, str) needs { std.sys.Fs, std.sys.Process } { perform(Piece { work: 1, item: 0, name: name.clone(), what: .Shell { command: command.clone() }, folder: folder.clone(), needs: [], limit, repeat: true }) }
+fn on_file(folder: str, tool: str, input: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process } { perform(Piece { work: 1, home: 1, item: 0, name: "", what: .File { tool: tool.clone(), input: input.clone() }, folder: folder.clone(), needs: [], limit: 5_000, repeat: true }) }
+fn on_shell(folder: str, command: str, name: str, limit: u64) -> (bool, str) needs { std.sys.Fs, std.sys.Process } { perform(Piece { work: 1, home: 1, item: 0, name: name.clone(), what: .Shell { command: command.clone() }, folder: folder.clone(), needs: [], limit, repeat: true }) }
 
 test "files are written, read, edited and found" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live } {
@@ -56,27 +56,30 @@ test "commands: output, exit code, an item with quotes, and one that takes too l
         assert long.ends_with("99999\n100000\n") && long.len() <= MOST_BYTES && cut_short(long) == long
     }
 }
-test "what is saved in files is there again, and an entry is never replaced" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
-        let td = std.test.TempDir.with_prefix("agents")?
-        defer std.test.TempDir.close_quiet(move td)
-        let f = std.test.TempDir.join(td, "in")?
-        std.sys.Fs.make_dir_all(f)?
-        provide { Store.Files(f) } {
-            let i = Input { key: "a", text: "hello" }
-            assert Store.busy().is_empty()
-            assert Store.put(7, i) && Store.put(7, i) && Store.put(7, Input { key: "b", text: "more" })
-            assert Store.append(7, 0, [.Over { why: "x" }]) == .Ok
-            assert Store.append(7, 0, [.Over { why: "x" }]) == .Ok
-            assert Store.append(7, 0, [.Over { why: "y" }]) == .Other
-            assert Store.append(7, 1, [.Over { why: "z" }]) == .Ok
-            let s = Store.read(7) ?? Saved {}
-            assert s.log.len() == 2 && s.log[0] == [.Over { why: "x" }] && s.inputs.len() == 2 && s.inputs[0].text == "hello"
-            assert Store.busy().len() == 1 && Store.busy()[0].1.len() == 2
-            assert Store.settle(7, ["a"]) && Store.busy()[0].1 == [key_name("b")]
-            assert Store.settle(7, ["b"]) && Store.busy().is_empty()
-        }
-    }
+test "what is saved is there again, and an entry is never replaced" {
+    let all: std.sync.Shared<std.sync.Mutex<Map<str, Vec<u8>>>> = std.sync.Shared.new(std.sync.Mutex.new(Map.new()))
+    let bell: std.sync.Channel<u64> = std.sync.Channel.new(0)
+    provide { quorum.Quorum.Pretend(std.sync.Shared.share(all)) } { provide { Store.Records(bell) } {
+        let i = Input { key: "a", text: "hello" }
+        assert Store.busy().is_empty()
+        assert Store.put(7, i) && Store.put(7, i) && Store.put(7, Input { key: "b", text: "more" })
+        assert Store.append(7, 0, [.Over { why: "x" }]) == .Ok
+        assert Store.append(7, 0, [.Over { why: "x" }]) == .Ok
+        assert Store.append(7, 0, [.Over { why: "y" }]) == .Other
+        assert Store.append(7, 1, [.Over { why: "z" }]) == .Ok
+        let s = Store.read(7) ?? Saved {}
+        assert s.log.len() == 2 && s.log[0] == [.Over { why: "x" }] && s.inputs.len() == 2 && s.inputs[0].text == "hello"
+        assert Store.busy().len() == 1 && Store.busy()[0].1.len() == 2
+        assert Store.settle(7, ["a"]) && Store.busy()[0].1 == [key_name("b")]
+        assert Store.settle(7, ["b"]) && Store.busy().is_empty()
+        // It lives nowhere, then on 3, and of two that take it over from there one gets it.
+        assert Store.home(7) == .Some((0, 0)) && Store.move_to(7, 3, 0) && Store.home(7) == .Some((3, 1))
+        assert Store.move_to(7, 1, 1) && !Store.move_to(7, 2, 1) && Store.home(7) == .Some((1, 2))
+        for i in 0u64..130u64 { assert Store.keep(9, i, true, "$i") }
+        assert (Store.kept(9) ?? []).len() == 130 && bell.try_recv() is .Ok(7)
+    } }
+    std.sync.Shared.release_with(move all) { move a => let _ = std.sync.Mutex.into_inner(move a) }
+    std.sync.Channel.release<u64>(move bell)
 }
 
 fn page(status: u64, body: str) -> web.Fetched { .Page(web.Page { status, body: std.bytes.of_str(body).view_of().to_vec() }) }

@@ -1,4 +1,4 @@
-/// An agent as an actor. It never waits: the model, its tools and its files are asked, and what comes of it is a message like any other, so
+/// An agent as an actor, on the machine that [[Store]] says it lives on. It never waits: the model, its tools and its files are asked, and what comes of it is a message like any other, so
 /// that it can be spoken to at any time.
 ///
 /// Everything is saved before it is acted on. One that crashed, or whose node went away, reads what it saved and goes on; whatever it had asked for is
@@ -37,8 +37,6 @@ pub service Agents {
         if !(reply is .Got(true)) { return false }
         if s.known {
             let _ = s.talk.hear(i)
-            // Asked again about something that is over.
-            if i.back != 0 { if s.talk.ended(i.key) is .Some(end) { ctx.send(ctx.me, Agents.msg_owe(i.back, i.call.clone(), end, 0)) } }
         }
         go(mut s, mut ctx)
         true
@@ -81,8 +79,8 @@ pub service Agents {
         if !s.known || s.saving.is_empty() || seq != s.seq { return }
         match reply {
             .Got(.Ok) => ()
-            // An entry of an earlier life got there after all.
-            .Got(.Other) => { forget(mut s); go(mut s, mut ctx); return }
+            // An entry of an earlier life got there after all, or it lives on another machine by now. The next `wake` tells: only its own machine sends any.
+            .Got(.Other) => { forget(mut s); return }
             .Got(.No) | .TooLate | .Down => { ctx.after(std.time.seconds(1), Agents.msg_save_again(seq)); return }
         }
         let events = std.mem.take(mut s.saving)
@@ -92,7 +90,7 @@ pub service Agents {
             s.talk.take(e)
             if e is .Began { calls } { s.fresh = calls.clone() }
             if e is .Step { .. } { s.fresh = [think_call(s.talk.steps)] }
-            if e is .Over { .. } { for i in owed { if i.back != 0 { ctx.send(ctx.me, Agents.msg_owe(i.back, i.call.clone(), s.talk.ended(i.key) ?? "", 0)) } } }
+            if e is .Over { .. } { for i in owed { if i.back != 0 { ctx.send(ctx.me, Agents.msg_owe(i.back, i.call.clone(), s.talk.ended(i.key) ?? "")) } } }
         }
         go(mut s, mut ctx)
     }
@@ -144,14 +142,19 @@ pub service Agents {
         false
     }
     fn handed(mut s: Mind, reply: actors.Reply<bool>, call: str, mut ctx: actors.Context<Mind>) { if reply is .Got(true) { return }; s.sent.retain { c => c != call }; ctx.after(std.time.seconds(1), Agents.msg_poke()) }
-    /// Another agent has heard what this one told it.
+    /// Another agent has been told to do this, or has done it.
+    fn helped(mut s: Mind, reply: actors.Reply<Option<str>>, call: str, mut ctx: actors.Context<Mind>) {
+        let .Got(end) = reply else { s.sent.retain { c => c != call }; ctx.after(std.time.seconds(1), Agents.msg_poke()); return }
+        if end is .Some(text) { if s.known { end_call(mut s, call, text, false); go(mut s, mut ctx) } }
+    }
+    /// Another agent will hear what this one told it.
     fn told(mut s: Mind, reply: actors.Reply<bool>, call: str, mut ctx: actors.Context<Mind>) {
         if !(reply is .Got(true)) { s.sent.retain { c => c != call }; ctx.after(std.time.seconds(1), Agents.msg_poke()); return }
         if s.known { end_call(mut s, call, "It has been told.", false); go(mut s, mut ctx) }
     }
-    /// Tells agent `to` how its call ended, until that has saved it. After a while that one asks by itself.
-    fn owe(_s: Mind, to: u64, call: str, end: str, tries: u64, mut ctx: actors.Context<Mind>) { ctx.ask(Agents.id(to), Agents.msg_ended(call.clone(), end.clone(), false), std.time.seconds(10), Agents.then_owed(to, call.clone(), end.clone(), tries)) }
-    fn owed(_s: Mind, reply: actors.Reply<bool>, to: u64, call: str, end: str, tries: u64, mut ctx: actors.Context<Mind>) { if !(reply is .Got(true)) && tries < 10 { ctx.after(std.time.millis(250), Agents.msg_owe(to, call.clone(), end.clone(), tries + 1)) } }
+    /// Has it saved how the call of agent `to` ended, which finds it there.
+    fn owe(_s: Mind, to: u64, call: str, end: str, mut ctx: actors.Context<Mind>) { ctx.run(Outside.job_end(to, call.clone(), end.clone()), SAVE, Agents.then_owed(to, call.clone(), end.clone())) }
+    fn owed(_s: Mind, reply: actors.Reply<bool>, to: u64, call: str, end: str, mut ctx: actors.Context<Mind>) { if !(reply is .Got(true)) { ctx.after(std.time.seconds(1), Agents.msg_owe(to, call.clone(), end.clone())) } }
     fn settled(mut s: Mind, reply: actors.Reply<bool>, keys: Vec<str>) { if reply is .Got(true) { for k in keys { if !s.settled.contains(k) { s.settled.push(k.clone()) } } } }
 
     /// What it has been through, or nothing if it has yet to read that.
@@ -186,7 +189,7 @@ fn go(mut s: Mind, mut ctx: actors.Context<Mind>) {
                     let c = think_call(s.talk.steps)
                     if s.sent.contains(c) { return }
                     s.sent = [c.clone()]
-                    ctx.ask(Works.id(number_for(ctx.me.number, c)), Works.msg_begin(order_for_claude(s.talk, ctx.me.number), !s.fresh.contains(c)), std.time.seconds(20), Agents.then_handed(c.clone()))
+                    ctx.ask(ctx.start_as(number_for(ctx.me.number, c), Works.msg_start()), Works.msg_begin(order_for_claude(s.talk, ctx.me.number), !s.fresh.contains(c)), std.time.seconds(20), Agents.then_handed(c.clone()))
                     s.fresh = []
                     return
                 }
@@ -210,12 +213,12 @@ fn go(mut s: Mind, mut ctx: actors.Context<Mind>) {
 fn hand_out(mut s: Mind, c: Call, mut ctx: actors.Context<Mind>) {
     let me = ctx.me.number
     match order_for(c, s.talk.settings, me) {
-        .Order { order } => ctx.ask(Works.id(number_for(me, c.id)), Works.msg_begin(order, !s.fresh.contains(c.id)), std.time.seconds(20), Agents.then_handed(c.id.clone()))
-        .Tell { to, text } => ctx.ask(Agents.id(to), Agents.msg_say(Input { key: "$me/${c.id}", text: "Agent $me says: $text", steer: true }), std.time.seconds(20), Agents.then_told(c.id.clone()))
-        .Helper { text, settings } => ctx.ask(Agents.id(number_for(me, c.id)), Agents.msg_say(Input { key: "$me/${c.id}", text, back: me, call: c.id.clone(), settings: .Some(settings) }), std.time.seconds(20), Agents.then_handed(c.id.clone()))
+        .Order { order } => ctx.ask(ctx.start_as(number_for(me, c.id), Works.msg_start()), Works.msg_begin(order, !s.fresh.contains(c.id)), std.time.seconds(20), Agents.then_handed(c.id.clone()))
+        .Tell { to, text } => ctx.run(Outside.job_put(to, Input { key: "$me/${c.id}", text: "Agent $me says: $text", steer: true }), SAVE, Agents.then_told(c.id.clone()))
+        .Helper { text, settings } => ctx.run(Outside.job_help(number_for(me, c.id), Input { key: "$me/${c.id}", text, back: me, call: c.id.clone(), settings: .Some(settings) }), SAVE, Agents.then_helped(c.id.clone()))
         .Bad { why } => { end_call(mut s, c.id, why, true) }
     }
     s.fresh.retain { f => f != c.id }
 }
 /// The same for the same call, however often it is worked out.
-pub fn number_for(agent: u64, call: str) -> u64 { let h = std.hash.blake3(std.bytes.of_str("$agent/$call")); let n: u64 = 0; for i in 0u64..6u64 { n = (n << 8) | h[i].to_u64() }; n }
+pub fn number_for(agent: u64, call: str) -> u64 { let h = std.hash.blake3(std.bytes.of_str("$agent/$call")); let n: u64 = 0; for i in 0u64..5u64 { n = (n << 8) | h[i].to_u64() }; n }

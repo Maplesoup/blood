@@ -28,14 +28,15 @@ prop "sim: money is kept and every question ends once, though answers are late" 
     provide { Room = Room.Simulated(dials) } {
         let p: Pool<Tallies.Msg> = pool_new<Tallies.Msg>(20u64, 2u64, batch())
         pool_open_all(p)
+        for i in [0u64, 1, 2, 100] { let _ = pool_start_as(p, i, Tallies.msg_start()) }
         let n = 1u64 + Gen.below(8u64)
-        for _ in 0u64..n { pool_send(p, Tallies.id(Gen.below(3u64)), Tallies.msg_give(Tallies.id(Gen.below(3u64)), 1u64 + Gen.below(9u64))) }
+        for _ in 0u64..n { pool_send(p, Tallies.at(1, Gen.below(3u64)), Tallies.msg_give(Tallies.at(1, Gen.below(3u64)), 1u64 + Gen.below(9u64))) }
         let rests = sim_run(p, dials, Trouble { crash: 0u64, slow: 4u64 })
         assert rests && pool_quiet(p) && pool_pending(p) == 0u64
         let (sum, ended): (u64, u64) = (0u64, 0u64)
         for i in 0u64..3u64 {
-            if sim_ask(p, dials, Tallies.id(i), Tallies.msg_money()) is .Got(m) { sum += m }
-            if sim_ask(p, dials, Tallies.id(i), Tallies.msg_ended()) is .Got(e) { ended += e.0 }
+            if sim_ask(p, dials, Tallies.at(1, i), Tallies.msg_money()) is .Got(m) { sum += m }
+            if sim_ask(p, dials, Tallies.at(1, i), Tallies.msg_ended()) is .Got(e) { ended += e.0 }
         }
         assert sum == 60u64 && ended <= n
         pool_drop(move p)
@@ -49,10 +50,11 @@ prop "sim: whoever asks hears of it once, though those asked crash" {
     provide { Room = Room.Simulated(dials) } {
         let p: Pool<Tallies.Msg> = pool_new<Tallies.Msg>(20u64, 2u64, batch())
         pool_open_all(p)
+        for i in [0u64, 1, 2, 100] { let _ = pool_start_as(p, i, Tallies.msg_start()) }
         let n = 1u64 + Gen.below(10u64)
-        for _ in 0u64..n { pool_send(p, Tallies.id(100u64), Tallies.msg_give(Tallies.id(Gen.below(3u64)), 1u64)) }
+        for _ in 0u64..n { pool_send(p, Tallies.at(1, 100u64), Tallies.msg_give(Tallies.at(1, Gen.below(3u64)), 1u64)) }
         assert sim_run(p, dials, Trouble { crash: 3u64, slow: 10u64 })
-        assert sim_ask(p, dials, Tallies.id(100u64), Tallies.msg_ended()) is .Got(e) && e.0 == n
+        assert sim_ask(p, dials, Tallies.at(1, 100u64), Tallies.msg_ended()) is .Got(e) && e.0 == n
         pool_drop(move p)
     }
 }
@@ -63,11 +65,11 @@ prop "sim: a family is all up or all down, whoever falls when" {
     provide { Room = Room.Simulated(dials) } {
         let p: Pool<Folk.Msg> = pool_new<Folk.Msg>(100u64, 2u64, Limits { max: Gen.below(2u64), batch: if Gen.bool() { 1u64 } else { 64u64 } })
         pool_open_all(p)
+        folk_start(p)
         for _ in 0u64..Gen.below(30u64) { tell(p, key_in(1000u64 * (1u64 + Gen.below(3u64)) + Gen.below(5u64)), .add {}) }
         assert sim_run(p, dials, Trouble { crash: 4u64, slow: 0u64 })
         let (fallen, halted) = pool_down(p)
         assert fallen == 0u64
-        // Those with no mail yet have no place, so down is down for all who have one.
         assert halted == 0u64 || halted == pool_actors(p)
         for sup in [1000u64, 2000u64, 3000u64] { add_all(p, sup) }
         assert sim_run(p, dials, no_trouble())
@@ -95,11 +97,12 @@ prop "sim: actors move between nodes while mail and questions are on their way" 
         let a: Pool<Tallies.Msg> = pool_new<Tallies.Msg>(20u64, 2u64, batch())
         let b: Pool<Tallies.Msg> = pool_new<Tallies.Msg>(20u64, 2u64, batch())
         pool_join(a, 1u64, 1u64); pool_join(b, 2u64, 1u64)
-        let homes: Vec<u64> = [shard_of(key_of(Tallies.id(0u64))), shard_of(key_of(Tallies.id(1u64))), shard_of(key_of(Tallies.id(2u64)))]
+        let homes: Vec<u64> = [shard_of(key_of(Tallies.at(1, 0u64))), shard_of(key_of(Tallies.at(1, 1u64))), shard_of(key_of(Tallies.at(1, 2u64)))]
         pool_open_all(a)
+        for i in 0u64..3u64 { let _ = pool_start_as(a, i, Tallies.msg_start()) }
         let n = 1u64 + Gen.below(6u64)
-        for _ in 0u64..n { pool_send(a, Tallies.id(Gen.below(3u64)), Tallies.msg_give(Tallies.id(Gen.below(3u64)), 1u64 + Gen.below(9u64))) }
-        pool_send(a, Tallies.id(1u64), Tallies.msg_begin(Tallies.id(2u64), 5u64))
+        for _ in 0u64..n { pool_send(a, Tallies.at(1, Gen.below(3u64)), Tallies.msg_give(Tallies.at(1, Gen.below(3u64)), 1u64 + Gen.below(9u64))) }
+        pool_send(a, Tallies.at(1, 1u64), Tallies.msg_begin(Tallies.at(1, 2u64), 5u64))
         // Which shard is on its way out of which pool.
         let going: Option<(u64, bool)> = .None
         let at_b: Vec<bool> = [false for _ in 0u64..SHARDS]
@@ -128,11 +131,11 @@ prop "sim: actors move between nodes while mail and questions are on their way" 
         assert done
         let sum = 0u64
         for i in 0u64..3u64 {
-            let r = if at_b[homes[i]] { sim_ask(b, dials, Tallies.id(i), Tallies.msg_money()) } else { sim_ask(a, dials, Tallies.id(i), Tallies.msg_money()) }
+            let r = if at_b[homes[i]] { sim_ask(b, dials, Tallies.at(1, i), Tallies.msg_money()) } else { sim_ask(a, dials, Tallies.at(1, i), Tallies.msg_money()) }
             if r is .Got(m) { sum += m }
         }
         assert sum == 60u64
-        let seen = if at_b[homes[2u64]] { sim_ask(b, dials, Tallies.id(2u64), Tallies.msg_seen()) } else { sim_ask(a, dials, Tallies.id(2u64), Tallies.msg_seen()) }
+        let seen = if at_b[homes[2u64]] { sim_ask(b, dials, Tallies.at(1, 2u64), Tallies.msg_seen()) } else { sim_ask(a, dials, Tallies.at(1, 2u64), Tallies.msg_seen()) }
         let all: Vec<u64> = match seen { .Got(v) => v.clone(), _ => [] }
         all.sort()
         assert all == [0u64, 1u64, 2u64, 3u64, 4u64]

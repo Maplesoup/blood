@@ -17,7 +17,7 @@ const SITES: u64 = 5
 fn roll(mut w: Ring, n: u64) -> u64 { w.dice = shifted(w.dice); (w.dice >> 11) % n }
 fn sim_rules(copies: u64) -> Rules { Rules { copies, gone: 5_000, stay: 15, compare: 1_500 } }
 fn place_of(i: u64) -> str { "p${i % 4}" }
-fn as_member(i: u64, id: u64, votes: bool) -> Member { Member { id, addr: "a$i", place: place_of(i), votes } }
+fn as_member(i: u64, id: u64, votes: bool) -> Member { Member { id, machine: i + 1, place: place_of(i), votes } }
 
 fn ring(seed: u64) -> Ring {
     let w = Ring { copies_wanted: if seed % 3 == 0 { 5 } else { 3 }, reading: seed % 4 != 1, sites: [], nodes: [], writers: [], dice: seed * 7_919 + 1, tags: Map.new(), chiefs: Map.new(), list: Map.new(), won: Map.new() }

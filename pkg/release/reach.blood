@@ -33,18 +33,15 @@ pub layer release.Alone: release.Reach needs { std.sys.Clock, std.sys.Net } {
     fn door() -> Option<std.sys.SocketAddr> { .None }
     fn attend(c: std.os.Fd, here: |str| -> Reply) { let _ = std.sys.Net.shutdown_write(c) catch { _ => () }; if false { let _ = here("who") } }
     fn carry_out(w: Wish, here: |str| -> Reply, say: |str| -> (), off: || -> bool) -> str {
-        if w.verb == "rollback" { return turn(here, say, off, "", "back", 0u64, true, 20u64) }
+        if w.verb == "rollback" { return turn(here, say, off, "", "back", 0u64, 20u64) }
         let no = here("can ${w.path}").no
         if no != "" || w.verb == "check" { return no }
-        let why = look_first(here, say, off, w.path)
-        if why != "" { why } else { turn(here, say, off, "", "load ${w.path}", w.trial, false, 20u64) }
+        turn(here, say, off, "", "load ${w.path}", w.trial, 20u64)
     }
     fn status(own: str) -> str { own.clone() }
     fn order(verb: str, more: str) -> Option<Reply> { let _ = verb; let _ = more; .None }
 }
 
-/// How much there is on a system for a release to look at, from what it answers to `who`.
-pub fn holds_in(who: str) -> u64 { if line_of(who, "now") is .Some(l) { l.holds } else { 0u64 } }
 /// The number of the release in charge.
 pub fn number_now(who: str) -> u64 { if line_of(who, "now") is .Some(l) { l.number } else { 0u64 } }
 
@@ -58,10 +55,10 @@ priv fn when_free(ask: |str| -> Reply, off: || -> bool, order: str) -> Reply nee
 /// Has one system begin with order `first`, `load LIBRARY` or `back`, looks on for `trial` milliseconds, and lets the new release have the rest. That
 /// system takes it back by itself if it does badly, or if it hears nothing more from here. `ask` reaches it, and to `others` it
 /// answers with why this must not go on although it does well, if so. `name` goes before what is said.
-pub fn turn(ask: |str| -> Reply, say: |str| -> (), off: || -> bool, name: str, first: str, trial: u64, back: bool, pause: u64) -> str needs { std.sys.Clock } {
+pub fn turn(ask: |str| -> Reply, say: |str| -> (), off: || -> bool, name: str, first: str, trial: u64, pause: u64) -> str needs { std.sys.Clock } {
     let r = when_free(ask, off, first)
     if r.no != "" { return r.no.clone() }
-    let (waited, left, most, same, looked) = (0u64, trial, 0u64, 0u64, 0u64)
+    let (waited, left, looked) = (0u64, trial, 0u64)
     let shown = false
     while true {
         let r = ask("who")
@@ -74,9 +71,7 @@ pub fn turn(ask: |str| -> Reply, say: |str| -> (), off: || -> bool, name: str, f
         else {
             if !shown { shown = true; say("${name}release ${t.number} is on trial: ${t.how}") }
             left -= std.num.min(left, pause)
-            // Until it has shown all it can, or nothing more comes of waiting.
-            if t.shown > most { most = t.shown; same = 0u64 } else { same += pause }
-            if left == 0u64 && (back || t.settled || same >= 3_000u64) { break }
+            if left == 0u64 { break }
         }
         std.sys.Clock.sleep(std.time.nanos(pause * 1_000_000u64))
     }
@@ -97,26 +92,4 @@ pub fn turn(ask: |str| -> Reply, say: |str| -> (), off: || -> bool, name: str, f
     // It is in charge all the same, and catches up.
     say("${name}it is in charge, but does not have everything yet: see `release status`")
     ""
-}
-
-/// Has the release at `path` look at all that the program holds before anything changes, if its extras ask for that: to `total` it answers how
-/// much that is.
-pub fn look_first(here: |str| -> Reply, say: |str| -> (), off: || -> bool, path: str) -> str needs { std.sys.Clock } {
-    let r = when_free(here, off, "look $path")
-    if r.no != "" { return r.no.clone() }
-    if r.text == "no need" { return "" }
-    let (most, same) = (0u64, 0u64)
-    let why = ""
-    while true {
-        let total = num(here("total").text)
-        let r = here("looked")
-        let seen = num(r.text)
-        if r.no != "" { why = r.no.clone(); break }
-        if off() { why = "it was called off"; break }
-        if seen > most { most = seen; same = 0u64 } else { same += 50u64 }
-        if seen >= total || same >= 5_000u64 { say("its steps work for ${std.num.min(seen, total)} of $total, there and back"); break }
-        std.sys.Clock.sleep(std.time.millis(50))
-    }
-    let _ = here("unlook")
-    if why == "" { "" } else { "nothing has been changed: $why" }
 }

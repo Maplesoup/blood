@@ -7,7 +7,7 @@ if [ -n "$OLD" ]; then cp -r "$OLD/bin" "$OLD/release" "$OLD/agents" "$OLD/relea
   blood build releasectl.main --release --export-rt -o "$D/release" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
   blood build agentsapp.main --release -o "$D/agents" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
   mkdir "$D/bin"; blood build sandboxapp.main --release -o "$D/bin/sandbox" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
-  cd "$D"; mkdir -p src/pkg src/apps; cp -r "$R/std" src/; for p in agents actors sandbox walk git release web http tls html diff schedule verify; do cp -r "$R/pkg/$p" src/pkg/; done; cp -r "$R/apps/agents" src/apps/
+  cd "$D"; mkdir -p src/pkg src/apps; cp -r "$R/std" src/; for p in agents quorum bsqlite door actors sandbox walk git release web http tls html diff schedule verify; do cp -r "$R/pkg/$p" src/pkg/; done; cp -r "$R/apps/agents" src/apps/
   cd src; echo 'Workspace { members: ["std", "pkg/*", "pkg/tls/io", "pkg/git/config", "apps/*"] }' > workspace.blood
   "$D/release" key > ../said; "$D/release" group > ../said; "$D/release" build apps/agents > ../said 2>&1 || { cat ../said; exit 1; }
   cp -r releases release.pub .release ../; cd ..; fi
@@ -18,11 +18,11 @@ node() { i=$1; shift; cd "$D/n$i"; SANDBOX_HOME="$W/store$i" FAKE="$W/fake" "$A"
 show() { (cd "$D/n1"; "$D/agents" show "$1"); }
 say() { (cd n1; "$D/agents" say "$1" "$2") || bad say; }
 rested() { (cd n1; timeout ${2:-60} "$D/agents" wait "$1") || bad "agent $1 should be at rest"; show "$1" > "$W/shown$1"; ! grep -q "did not finish\|not applied" "$W/shown$1" || { cat "$W/shown$1"; bad "agent $1 should have finished"; }; }
-mkdir -p "$P/many" "$P/empty" "$P/.git" "$W/talks" "$W/fake/t1"; echo code > "$P/code"; echo secret > "$P/.git/config"; printf '#!/bin/sh\necho runs\n' > "$P/run.sh"; chmod 755 "$P/run.sh"; echo x > "$P/locked"; chmod 444 "$P/locked"; ln -s code "$P/link"; : > "$P/nothing"
+mkdir -p "$P/many" "$P/empty" "$P/.git" "$W/fake/t1"; echo code > "$P/code"; echo secret > "$P/.git/config"; printf '#!/bin/sh\necho runs\n' > "$P/run.sh"; chmod 755 "$P/run.sh"; echo x > "$P/locked"; chmod 444 "$P/locked"; ln -s code "$P/link"; : > "$P/nothing"
 head -c 30000000 /dev/urandom > "$P/big"; python3 -c "
 for i in range(3000): open('$P/many/%d' % i, 'w').write('file %d ' % i * 200)"; echo ignored/ > "$P/.gitignore"; mkdir "$P/ignored"; echo i > "$P/ignored/i"
-printf t1 > n1/token; echo "{\"name\":\"m1\",\"talks\":\"$W/talks\",\"folders\":[\"$P\"],\"model\":\"claude-code\",\"check\":\"elsewhere './run.sh && ! grep bug code'\",\"claude\":{\"program\":\"$R/apps/agents/claude.py\",\"token\":\"$D/n1/token\",\"at_once\":2,\"may\":{\"write\":[\"$W/fake\"],\"env\":[\"FAKE=$W/fake\"]}}}" > n1/agents.json
-for i in 2 3; do echo "{\"name\":\"m$i\",\"talks\":\"$W/talks\",\"folders\":[],\"also\":[\"tag$i\"],\"elsewhere\":{\"at_once\":2,\"may\":{\"env\":[\"MACHINE=m$i\"]}}}" > n$i/agents.json; done
+printf t1 > n1/token; echo "{\"name\":\"m1\",\"records\":\"$W/m1.db\",\"copies\":3,\"folders\":[\"$P\"],\"model\":\"claude-code\",\"check\":\"elsewhere './run.sh && ! grep bug code'\",\"claude\":{\"program\":\"$R/apps/agents/claude.py\",\"token\":\"$D/n1/token\",\"at_once\":2,\"may\":{\"write\":[\"$W/fake\"],\"env\":[\"FAKE=$W/fake\"]}}}" > n1/agents.json
+for i in 2 3; do echo "{\"name\":\"m$i\",\"records\":\"$W/m$i.db\",\"copies\":3,\"folders\":[],\"also\":[\"tag$i\"],\"elsewhere\":{\"at_once\":2,\"may\":{\"env\":[\"MACHINE=m$i\"]}}}" > n$i/agents.json; done
 node 1 "$L" --port 8400; P1=$Q; node 2 --port 8500 --join 127.0.0.1:8400; P2=$Q; node 3 --port 8600 --join 127.0.0.1:8500; P3=$Q; sleep 3
 cat > "$W/fake/list.sh" <<'X'
 find . -mindepth 1 ! -name '*.txt' ! -path './.git*' -printf '%P %y %m %l\n' | sort; find . -type f ! -name '*.txt' ! -path './.git/*' -printf '%P %T@\n' | sort; find . -type f ! -name '*.txt' ! -path './.git/*' -print0 | sort -z | xargs -0 sha256sum
@@ -32,7 +32,7 @@ echo "the same files, whatever was done to them"
 say 7 "do: echo more >> code; rm many/7; mv many/8 many/eight; chmod 600 many/9; echo new > new; mkdir a; ln -s ../code a/l; echo i >> ignored/i; touch -d 2001-01-01 many/10
 do: sh list.sh > /tmp/here; date +%s%N > /tmp/1; elsewhere 'sh list.sh | sha256sum' > /tmp/there; date +%s%N > /tmp/2; elsewhere 'sh list.sh | sha256sum' >> /tmp/there; date +%s%N > /tmp/3; sha256sum < /tmp/here > mine.txt; cat /tmp/there > there.txt
 do: echo \$(( (\$(cat /tmp/2) - \$(cat /tmp/1)) / 1000000 )) \$(( (\$(cat /tmp/3) - \$(cat /tmp/2)) / 1000000 )) > took.txt
-do: elsewhere 'ls -a .git 2>&1; ls $W/app/../talks 2>&1; echo \$MACHINE' > secret.txt; elsewhere 'exit 3' > three.txt; echo \$? >> three.txt"
+do: elsewhere 'ls -a .git 2>&1; ls $W/app/../m1.db 2>&1; echo \$MACHINE' > secret.txt; elsewhere 'exit 3' > three.txt; echo \$? >> three.txt"
 rested 7; [ "$(sort -u "$P/there.txt")" = "$(cat "$P/mine.txt")" ] && [ "$(wc -l < "$P/there.txt")" = 2 ] || bad "it should be the same there"; echo "   ms, the first time and the second: $(cat "$P/took.txt")"
 ! grep -q "config" "$P/secret.txt" && grep -q "^m[23]" "$P/secret.txt" || bad "nothing but the files should be there"; [ "$(tail -1 "$P/three.txt")" = 1 ] && grep -q "Exit code: 3" "$P/three.txt" || bad "how it ended should be known"
 grep -q "knows of others" "$W/fake/log" || bad "it should have been told"

@@ -1,42 +1,54 @@
 #!/bin/sh
-# Five machines, each a process with a folder of its own, that keep three copies: they find each other, lose their leader again and again while eight write, lose a
-# disk, have one that rots, and are made anew from a backup.   sh apps/quorum/check.sh [FOLDER WITH quorum]
-set -eu; cd "$(dirname "$0")/../.."; D=$(mktemp -d /tmp/quorum.XXXXXX); echo "in $D"; mkdir "$D/bin"
-if [ -n "${1:-}" ]; then cp "$1/quorum" "$D/bin/"; else blood build quorumapp.main --release -o "$D/bin/quorum" > "$D/build.log" 2>&1 || { tail -5 "$D/build.log"; exit 1; }; fi
-cd "$D"; Q="$D/bin/quorum"; echo "something only we know" > key; echo other > nokey; P0=""; P1=""; P2=""; P3=""; P4=""
-trap 'kill -9 $P0 $P1 $P2 $P3 $P4 2>/dev/null || true' EXIT
-B=${BASE:-7710}; NEAR="127.0.0.1:$B,127.0.0.1:$((B+1)),127.0.0.1:$((B+2)),127.0.0.1:$((B+3)),127.0.0.1:$((B+4))"
-bad() { echo "FAILED: $1"; q state || true; tail -n 3 n*.log; exit 1; }
-q() { "$Q" "$@" --near "$NEAR" --key key; }
-up() { "$Q" serve --file "n$1.db" --addr "127.0.0.1:$((B+$1))" --near "$NEAR" --key key --place "rack$(($1 % 4))" --gone 4 --compare 60 --backup backup --backup-every 5 >> "n$1.log" 2>&1 & eval "P$1=$!"; }
-leader() { q state | sed -n 's/^127.0.0.1:\([0-9]*\).*leads.*/\1/p'; }
+# Five machines, each a process with a folder of its own, that keep three copies: they find each other, lose their leader again and again while a sixth has eight
+# write, lose a disk, have one that rots, and are made anew from a backup.   sh apps/quorum/check.sh [FOLDER OF AN EARLIER CHECK]
+set -eu; OLD=${1:-}; cd "$(dirname "$0")/../.."; R=$PWD; D=$(mktemp -d /tmp/quorum.XXXXXX); echo "in $D"
+P1=""; P2=""; P3=""; P4=""; P5=""; P6=""; trap 'kill -9 $P1 $P2 $P3 $P4 $P5 $P6 2>/dev/null || true' EXIT
+if [ -n "$OLD" ]; then cp -r "$OLD/release" "$OLD/quorum" "$OLD/releases" "$OLD/release.pub" "$OLD/.release" "$D/"; cd "$D"; else
+  blood build releasectl.main --release --export-rt -o "$D/release" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
+  blood build quorumapp.main --release -o "$D/quorum" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
+  cd "$D"; mkdir -p src/pkg src/apps; cp -r "$R/std" src/; for p in quorum actors release bsqlite door; do cp -r "$R/pkg/$p" src/pkg/; done; cp -r "$R/apps/quorum" src/apps/
+  cd src; echo 'Workspace { members: ["std", "pkg/*", "apps/*"] }' > workspace.blood; "$D/release" key > ../said; "$D/release" group > ../said; "$D/release" build apps/quorum > ../said 2>&1 || { cat ../said; exit 1; }
+  # Another release, in which the actor remembers one thing more.
+  sed -i 's/^    ticking: bool = false,/    mood: u64 = 0\n&/' pkg/quorum/records.blood; if "$D/release" build apps/quorum > ../said 2>&1; then echo "a step has to be written"; exit 1; fi
+  sed -i 's/fill_in()/0/' apps/quorum/history/change.blood; "$D/release" build apps/quorum > ../said 2>&1 || { cat ../said; exit 1; }
+  cp -r releases release.pub .release ../; cd ..; fi
+A="$D/release"; B=${BASE:-7710}; L1="$D/releases/quorumapp-1.so"
+bad() { echo "FAILED: $1"; q 6 state || true; tail -n 3 n*/run.log; exit 1; }
+q() { n=$1; shift; (cd "$D/n$n" && timeout 120 "$D/quorum" "$@"); }
+up() { (cd "$D/n$1"; exec "$A" run >> run.log 2>&1) & eval "P$1=$!"; }
+first() { i=$1; shift; (cd "$D/n$i"; exec "$A" run "$L1" --at 127.0.0.1 --port $((B+10*i)) "$@" > run.log 2>&1) & eval "P$i=$!"; sleep 1.5; }
+for i in 1 2 3 4 5 6; do mkdir -p n$i/.release; cp release.pub n$i/; cp .release/group n$i/.release/
+  echo "{\"file\":\"records.db\",\"place\":\"rack$((i % 4))\",\"gone\":4,\"compare\":60,\"backup\":\"$D/backup\",\"backup_every\":5}" > n$i/quorum.json; done; echo '{}' > n6/quorum.json
+leader() { q 6 state | sed -n 's/^machine \([0-9]*\).*leads.*/\1/p'; }
 # So many of all are there, and so many of them are spare.
-until_state() { t=0; until S=$(q state 2>/dev/null) && [ "$(echo "$S" | grep -c '^127')" = "$1" ] && [ "$(echo "$S" | grep -c spare)" = "$2" ] && ! echo "$S" | grep -q 'SILENT'; do sleep 0.3; t=$((t+1)); [ $t -lt ${3:-150} ] || bad "there should be $1, $2 of them spare"; done; }
-echo "one or two alone begin nothing"; up 0; up 1; sleep 3; [ ! -e n0.db ] || [ "$(python3 -c "import sqlite3;print(sqlite3.connect('n0.db').execute('select count(*) from facts').fetchone()[0])")" = 0 ] || bad "it should wait for the third"
-echo "three do, and more are spare"; up 2; until_state 3 0; up 3; up 4; until_state 5 2
-q put a 1; [ "$(q get a)" = 1 ]; q once a 2 2>/dev/null && bad "there was one"; q once b "two words"; [ "$(q list)" = "a
-b" ] || bad list; q drop b; q get b 2>/dev/null && bad "it was dropped"
-if "$Q" get a --near "$NEAR" --key nokey 2> /dev/null; then bad "with another key nobody gets in"; fi
-q bench; q hammer --writers 1 --seconds 3; q hammer --writers 32 --seconds 3 || bad "all should be there"
+until_state() { t=0; until S=$(q 6 state 2>/dev/null) && [ "$(echo "$S" | grep -c '^machine')" = "$1" ] && [ "$(echo "$S" | grep -c spare)" = "$2" ] && ! echo "$S" | grep -q 'SILENT'; do sleep 0.3; t=$((t+1)); [ $t -lt ${3:-150} ] || bad "there should be $1, $2 of them spare"; done; }
+sq() { python3 -I -c "import sqlite3,sys;print(sqlite3.connect(sys.argv[1]).execute(sys.argv[2]).fetchone()[0])" "$@"; }
+echo "one or two alone begin nothing"; first 1; first 2 --join 127.0.0.1:$((B+10)); sleep 3; [ "$(sq n1/records.db 'select count(*) from facts')" = 0 ] || bad "it should wait for the third"
+echo "three do, and more are spare"; first 3 --join 127.0.0.1:$((B+10)); first 4 --join 127.0.0.1:$((B+10)); first 5 --join 127.0.0.1:$((B+10)); first 6 --join 127.0.0.1:$((B+10)); until_state 5 2
+q 1 put a 1; [ "$(q 4 get a)" = 1 ] || bad get; q 5 once a 2 2>/dev/null && bad "there was one"; q 2 once b "two words"; [ "$(q 3 list)" = "a
+b" ] || bad list; q 6 drop b; q 1 get b 2>/dev/null && bad "it was dropped"
+q 1 bench; q 6 bench; q 6 hammer 1 3; q 6 hammer 32 3 || bad "all should be there"
+echo "another release takes over on all machines while eight write"; q 6 hammer 8 25 > hammer.out 2>&1 & H=$!; sleep 2
+(cd n1; timeout 100 "$A" upgrade "$D/releases/quorumapp-2.so" --trial 1) > said 2>&1 || { cat said; bad upgrade; }; wait $H || { cat hammer.out; bad "something is missing"; }; echo "   $(cat hammer.out)"; until_state 5 2
 echo "whoever leads is killed, or stopped for a while, six times while eight write"
-q hammer --writers 8 --seconds 45 > hammer.out 2>&1 & H=$!; sleep 1
-for i in 1 2 3 4 5 6; do L=$(leader); N=$((L-B)); eval "X=\$P$N"; if [ $((i % 3)) = 0 ]; then kill -STOP $X; sleep 3; kill -CONT $X; else kill -9 $X; sleep 2; up $N; fi; sleep 4; done
+q 6 hammer 8 45 > hammer.out 2>&1 & H=$!; sleep 1
+for i in 1 2 3 4 5 6; do N=$(leader); eval "X=\$P$N"; if [ $((i % 3)) = 0 ]; then kill -STOP $X; sleep 3; kill -CONT $X; else kill -9 $X; sleep 2; up $N; fi; sleep 4; done
 wait $H || { cat hammer.out; bad "something is missing"; }; echo "   $(cat hammer.out)"; until_state 5 2
 echo "a disk is lost, and later that of whoever leads"
-for w in other leads; do L=$(leader); N=$((L-B)); [ $w = leads ] || N=$(( (N+1) % 5 )); eval "kill -9 \$P$N"; rm -f n$N.db n$N.db-wal n$N.db-shm; sleep 1; up $N; sleep 3; until_state 5 2; [ "$(q get a)" = 1 ] || bad "a should be there"; done
-echo "one has a record that is not what was written"; L=$(leader); N=$(( (L-B+1) % 5 )); eval "kill -9 \$P$N"; sleep 0.5
-python3 - "n$N.db" <<'X'
+for w in other leads; do N=$(leader); [ $w = leads ] || N=$(( N % 5 + 1 )); eval "kill -9 \$P$N"; rm -f n$N/records.db n$N/records.db-wal n$N/records.db-shm; sleep 1; up $N; sleep 3; until_state 5 2; [ "$(q 6 get a)" = 1 ] || bad "a should be there"; done
+echo "one has a record that is not what was written"; N=$(( $(leader) % 5 + 1 )); eval "kill -9 \$P$N"; sleep 0.5
+python3 -I - "n$N/records.db" <<'X'
 import sqlite3,sys
 c=sqlite3.connect(sys.argv[1]); c.execute("update records set value=x'39' where key='a'"); assert c.total_changes>0; c.commit(); c.execute('pragma wal_checkpoint(truncate)'); c.close()
 X
-up $N; t=0; until ls n$N.db.bad-* > /dev/null 2>&1; do sleep 0.5; t=$((t+1)); [ $t -lt 80 ] || bad "it should have been found"; done; until_state 5 2; [ "$(q get a)" = 1 ] || bad "a should be 1"
-sleep 3; python3 - "$B" <<'X' || bad "all should have the same"
+up $N; t=0; until ls n$N/records.db.bad-* > /dev/null 2>&1; do sleep 0.5; t=$((t+1)); [ $t -lt 80 ] || bad "it should have been found"; done; until_state 5 2; [ "$(q 6 get a)" = 1 ] || bad "a should be 1"
+sleep 3; python3 -I - <<'X' || bad "all should have the same"
 import sqlite3,glob
-r={f:sqlite3.connect(f).execute("select key,value from records where gen=(select value from facts where name='gen') order by key").fetchall() for f in sorted(glob.glob('n?.db'))}
+r={f:sqlite3.connect(f).execute("select key,value from records where gen=(select value from facts where name='gen') order by key").fetchall() for f in sorted(glob.glob('n?/records.db'))}
 v=list(r.values()); assert len(v)==5 and all(x==v[0] for x in v), [(f,len(x)) for f,x in r.items()]
 print('   the same',len(v[0]),'records in five files, which SQLite itself can read')
 X
-echo "all are gone, and it begins again from a backup"; sleep 6; for i in 0 1 2 3 4; do eval "kill -9 \$P$i"; done; sleep 0.5; mkdir old; mv n*.db* old/
-Z=$(ls backup/*.db | tail -1); q restore "$Z" --file n0.db --addr "127.0.0.1:$B" --place rack0 || bad restore; for i in 0 1 2 3 4; do up $i; done; until_state 5 2; [ "$(q get a)" = 1 ] || bad "a should be there again"
-echo "all stop at once and start again"; for i in 0 1 2 3 4; do eval "kill -9 \$P$i"; done; sleep 1; for i in 0 1 2 3 4; do up $i; done; until_state 5 2; [ "$(q get a)" = 1 ] || bad "a should still be there"
-q state; echo "quorum: ok"
+echo "all are gone, and it begins again from a backup"; sleep 6; for i in 1 2 3 4 5; do eval "kill -9 \$P$i"; done; sleep 0.5; mkdir old; for i in 1 2 3 4 5; do mkdir old/n$i; mv n$i/records.db* old/n$i/; done
+Z=$(ls backup/*.db | tail -1); "$D/quorum" restore "$Z" n1/records.db 1 rack1 || bad restore; for i in 1 2 3 4 5; do up $i; sleep 0.5; done; until_state 5 2; [ "$(q 6 get a)" = 1 ] || bad "a should be there again"
+echo "all stop at once and start again"; for i in 1 2 3 4 5; do eval "kill -9 \$P$i"; done; sleep 1; for i in 1 2 3 4 5; do up $i; sleep 0.3; done; until_state 5 2; [ "$(q 6 get a)" = 1 ] || bad "a should still be there"
+q 6 state; echo "quorum: ok"

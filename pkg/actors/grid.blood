@@ -1,19 +1,11 @@
-/// Actors with a home in the cluster. A key hashes to one of `SHARDS` shards, and each shard belongs to
-/// the live node that ranks highest for it, so every node with the same view agrees without asking and
-/// a node that joins or leaves moves only its share.
+/// Where messages go. An actor belongs to one machine, whose number is in its own ([[machine_of]]), and never leaves it: if that machine is gone, so is the actor.
 ///
-/// This decides where actors live and never runs one. It hands `Task`s to whatever does: open this shard
-/// with these actors, deliver this, let nothing more in. It hears back when a closed shard has gone
-/// quiet, with its actors, and when an actor has changed. States and messages are bytes to it.
+/// On one machine there may be two nodes for a while, that of a release and of the one after it. Their actors are divided into `SHARDS` shards, which all belong to
+/// the latest that is not on its way out. So the older one gives its shards away one by one: it lets nothing more in, lets its actors finish, and hands them over with what waits.
+/// A shard has one holder at a time, as a new owner asks the other node first.
 ///
-/// A shard has one holder at a time. A new owner asks every live node first; the holder closes the shard,
-/// lets its actors finish, and answers with them. Messages that come meanwhile wait. An actor that
-/// has changed is copied to the node ranked second, which is the one that takes over if the holder dies.
-///
-/// When the network splits, both sides carry on (`quorum` 0) and the states that met again under one key
-/// are counted in `clashes`; or only a side that sees `quorum` nodes does. That choice rests on timing: a
-/// side that loses its majority lets nothing new in after about a second and a half, and the other waits
-/// `GRACE` more, in which time the first must have finished what it had begun.
+/// This never runs an actor. It hands `Task`s to whatever does: open this shard with these actors, deliver this, let nothing more in. It hears back when a closed
+/// shard has gone quiet, with its actors. States and messages are bytes to it.
 namespace actors
 
 pub const SHARDS: u64 = 64u64
@@ -21,10 +13,6 @@ pub const SHARDS: u64 = 64u64
 priv const SETTLE: u64 = 500u64
 /// And for how long at most, when more keep turning up or one does not answer.
 priv const PATIENCE: u64 = 3000u64
-/// How long a majority waits, once a node is dead, before it takes over that node's shards.
-pub const GRACE: u64 = 2500u64
-/// A node that has not run for this long may have been replaced meanwhile.
-priv const NAP: u64 = 400u64
 /// The address on every node that placement messages go to. Any other belongs to an actor there.
 priv const GRID_AT: u64 = 0xFFFF_FFFFu64
 /// How often a message is passed on before it rests, and for how long.
@@ -56,8 +44,6 @@ priv const REST: u64 = 100u64
     Part { shard: u64, actors: Vec<(u64, Kept)> },
     /// It is yours, with all its actors.
     Take { shard: u64, actors: Vec<(u64, Kept)> },
-    /// Keep these in case I die.
-    Copies { actors: Vec<(u64, Kept)> },
 }
 
 /// `Closing` lets its actors finish and nothing new in.
@@ -69,8 +55,6 @@ pub enum Task {
     Deliver { shard: u64, key: u64, body: Vec<u8> },
     /// Then call [[drained]] once every actor of it rests.
     Close { shard: u64 },
-    /// Report every actor of it to [[changed]] again: its copies have a new keeper.
-    Recopy { shard: u64 },
 }
 
 pub struct Waiting { key: u64, body: Vec<u8>, hops: u64 }
@@ -88,20 +72,16 @@ pub struct Shard {
     asks: Vec<u64> = []
     actors: std.Map<u64, Kept> = std.Map.new()
     queue: Vec<Waiting> = []
-    /// Copies kept for another holder.
-    spare: std.Map<u64, Kept> = std.Map.new()
-    backup: u64 = 0u64
+    /// Those that came ahead of the rest, see `Part`.
+    ahead: std.Map<u64, Kept> = std.Map.new()
 }
 
 pub struct Grid {
     net: Cluster
-    quorum: u64
     shards: Vec<Shard>
     dirty: bool = true
     /// Set once this node has heard enough of the others to act, or has none to hear of.
     ready_at: u64 = 0u64
-    not_before: u64 = 0u64
-    ran_at: u64 = 0u64
     tasks: Vec<Task> = []
     /// Messages at rest until the time given.
     later: Vec<(u64, Waiting)> = []
@@ -117,9 +97,8 @@ pub struct Grid {
     lost: u64 = 0u64
     /// Actors that this program could not turn into its own, or not back.
     stuck: u64 = 0u64
-    /// Copies that came and have not been tried, and those that have: whether this program can read what is yet to come.
-    untried: Vec<u64> = []
-    tried: std.Map<u64, bool> = std.Map.new()
+    /// Messages for machines that are not there.
+    nobody: Vec<Vec<u8>> = []
     clashes: u64 = 0u64
     moved: u64 = 0u64
 }
@@ -137,12 +116,10 @@ pub fn refused(mut g: Grid, s: u64, move actors: Vec<(u64, Kept)>) {
     g.dirty = true
 }
 
-/// Has this node only look: it gets a copy of every actor, and holds none.
-pub fn grid_look(mut g: Grid) { g.away = true; cluster_looks(mut g.net); g.dirty = true }
-pub fn grid_new(move net: Cluster, quorum: u64, now: u64) -> Grid {
+pub fn grid_new(move net: Cluster) -> Grid {
     let c = move net
     c.me.away = true
-    Grid { net: move c, quorum, shards: [Shard {} for _ in 0u64..SHARDS], ran_at: now }
+    Grid { net: move c, shards: [Shard {} for _ in 0u64..SHARDS] }
 }
 
 @overflow(wrap)
@@ -155,33 +132,26 @@ priv fn blend(a: u64) -> u64 {
 /// An actor that was started has its shard in its number.
 pub fn shard_of(key: u64) -> u64 { if is_born(key) { born_shard(key) } else { blend(key ^ 0x5EED_0001u64) % SHARDS } }
 
-@overflow(wrap)
-priv fn rank_of(node: u64, shard: u64) -> u64 { blend(node * 0x9E37_79B9_7F4A_7C15u64 + shard) }
+/// Nodes that a machine can have at a time, as `SLOTS` in `pkg/release`. Those of machine 1 are 1 to 4, those of machine 2 are 5 to 8.
+pub const PLACES: u64 = 4u64
+@inline pub fn machine_of_node(node: u64) -> u64 { if node == 0u64 { 1u64 } else { (node - 1u64) / PLACES + 1u64 } }
 
-/// The two live nodes that rank highest for `shard`, `0` where there is none. One that is away does not count.
-pub fn homes(g: Grid, shard: u64) -> (u64, u64) {
-    let best = (g.net.me.node, 0u64)
-    let score = (rank_of(g.net.me.node, shard), 0u64)
-    let look = 0u64
-    if g.net.me.away { best = (0u64, 0u64); score = (0u64, 0u64) }
+/// The node of `machine` that has its actors, `0` where there is none: of those that live the latest. One that is away does not count.
+pub fn home(g: Grid, machine: u64) -> u64 {
+    let (best, since) = if g.net.me.away || machine_of_node(g.net.me.node) != machine { (0u64, 0u64) } else { (g.net.me.node, g.net.me.epoch) }
     for m in g.net.members {
-        // One that only looks gets the copies while it is there.
-        if m.is.health == .Alive && m.is.looks { look = m.is.node }
-        if m.is.health == .Dead || m.is.away { continue }
-        let r = rank_of(m.is.node, shard)
-        if r > score.0 { best = (m.is.node, best.0); score = (r, score.0) }
-        else if r > score.1 { best = (best.0, m.is.node); score = (score.0, r) }
+        if m.is.health == .Dead || m.is.away || machine_of_node(m.is.node) != machine { continue }
+        if best == 0u64 || m.is.epoch > since || (m.is.epoch == since && m.is.node > best) { best = m.is.node; since = m.is.epoch }
     }
-    if look != 0u64 && best.0 != 0u64 { (best.0, look) } else { best }
+    best
 }
-
-/// Whether this node sees enough of the cluster to act for it.
-priv fn may_act(g: Grid) -> bool {
-    if g.quorum == 0u64 { return true }
-    let n = 1u64
-    for m in g.net.members { if m.is.health == .Alive { n += 1u64 } }
-    n >= g.quorum
+/// The machines that have actors, a bit each.
+pub fn machines_of(g: Grid) -> (u64, u64) {
+    let (a, b) = (0u64, 0u64)
+    for m in g.net.members { if m.is.health != .Dead && !m.is.away { let k = machine_of_node(m.is.node); if k < 64u64 { a = a | (1u64 << k) } else { b = b | (1u64 << (k - 64u64)) } } }
+    (a, b)
 }
+priv fn near(g: Grid, node: u64) -> bool { machine_of_node(node) == machine_of_node(g.net.me.node) }
 
 /// A letter begins with its kind, and the oldest release of the program that can read it.
 pub const LETTER: u8 = 0u8
@@ -202,16 +172,19 @@ priv fn wire_out(mut g: Grid, now: u64, node: u64, m: GridMsg) -> bool {
 }
 
 /// Sends a message to the actor `key`, wherever it lives.
-pub fn cast(mut g: Grid, now: u64, key: u64, move body: Vec<u8>) { awake(mut g, now); route(mut g, now, key, move body, 0u64) }
+pub fn cast(mut g: Grid, now: u64, key: u64, move body: Vec<u8>) { route(mut g, now, key, move body, 0u64) }
 
 priv fn route(mut g: Grid, now: u64, key: u64, move body: Vec<u8>, hops: u64) {
     let shard = shard_of(key)
-    if g.shards[shard].hold == .Held && may_act(g) { g.tasks.push(.Deliver { shard, key, body }); return }
-    let (own, _) = homes(g, shard)
-    if own == g.net.me.node || g.shards[shard].hold != .None { g.shards[shard].queue.push(Waiting { key, body, hops }); g.dirty = true; return }
+    let mine = machine_of_node(g.net.me.node)
+    let machine = if machine_of(key) == 0u64 { mine } else { machine_of(key) }
+    let here = machine == mine
+    if here && g.shards[shard].hold == .Held { g.tasks.push(.Deliver { shard, key, body }); return }
+    let own = home(g, machine)
+    if here && (own == g.net.me.node || g.shards[shard].hold != .None) { g.shards[shard].queue.push(Waiting { key, body, hops }); g.dirty = true; return }
     // Nodes that do not see alike yet pass it round. It rests here until they do.
-    // Nobody wants any yet.
-    if own == 0u64 { g.later.push((now + REST, Waiting { key, body, hops: 0u64 })); return }
+    // It has not heard of all yet. Later that means that the machine is gone.
+    if own == 0u64 { if here || g.ready_at == 0u64 || now < g.ready_at + PATIENCE { g.later.push((now + REST, Waiting { key, body, hops: 0u64 })) } else { g.nobody.push(move body) }; return }
     // An older program lives there that has no words for this. It waits until its actor has moved.
     // With that program taken back nobody ever will have any, and whatever comes after it could not read this either.
     if g.net.me.release != 0u64 && letter_needs(body) > release_at(g.net, own) { if !anyone_reads(g.net, letter_needs(body)) { g.lost += 1u64; return }; g.held += 1u64; g.later.push((now + REST, Waiting { key, body, hops: 0u64 })); return }
@@ -219,55 +192,9 @@ priv fn route(mut g: Grid, now: u64, key: u64, move body: Vec<u8>, hops: u64) {
     if !wire_out(mut g, now, own, .Cast { key, body, hops: hops + 1u64 }) { g.lost += 1u64 }
 }
 
-/// The bytes of copies that go in one message, and what each adds to its state.
-priv const PARCEL: u64 = 32_768u64
 priv const LABEL: u64 = 24u64
 /// And of actors that change hands. A frame may not be longer than 16 MiB.
 priv const PART: u64 = 4_194_304u64
-
-/// These actors, held here, have changed: their keepers get copies, many in one message.
-pub fn changed(mut g: Grid, now: u64, move actors: Vec<(u64, Kept)>) {
-    let parcels: Vec<(u64, u64, Vec<(u64, Kept)>)> = []
-    for (key, state) in move actors {
-        let shard = shard_of(key)
-        if g.shards[shard].hold != .Held && g.shards[shard].hold != .Closing { continue }
-        let to = g.shards[shard].backup
-        if to == 0u64 { continue }
-        let at = parcels.len()
-        for i in 0u64..parcels.len() { if parcels[i].0 == to { at = i } }
-        if at == parcels.len() { parcels.push((to, 0u64, [])) }
-        parcels[at].1 += state.state.len() + LABEL
-        parcels[at].2.push((key, move state))
-        if parcels[at].1 >= PARCEL {
-            parcels[at].1 = 0u64
-            let full = std.mem.take(mut parcels[at].2)
-            let _ = wire_out(mut g, now, to, .Copies { actors: move full })
-            hasten(mut g.net, to)
-        }
-    }
-    for (to, _, some) in move parcels { if some.len() > 0u64 { let _ = wire_out(mut g, now, to, .Copies { actors: move some }); hasten(mut g.net, to) } }
-}
-
-/// How far the link to the node that keeps the copies of `key` had got.
-@derive(Copy) pub struct Mark { node: u64, session: u64, seq: u64 }
-
-/// Where the copy of `key` made last is on its way, or `.None` when nobody is to keep it.
-pub fn mark_of(g: Grid, key: u64) -> Option<Mark> {
-    let shard = shard_of(key)
-    if g.shards[shard].hold != .Held && g.shards[shard].hold != .Closing { return .None }
-    let node = g.shards[shard].backup
-    if node == 0u64 { return .None }
-    let .Some(i) = index_of(g.net, node) else { return .None }
-    .Some(Mark { node, session: g.net.members[i].link.session, seq: g.net.members[i].link.next - 1u64 })
-}
-
-/// Whether everything up to `m` has arrived. `.None` when that node will not keep `key` after all.
-pub fn mark_passed(g: Grid, key: u64, m: Mark) -> Option<bool> {
-    if g.shards[shard_of(key)].backup != m.node { return .None }
-    let .Some(i) = index_of(g.net, m.node) else { return .None }
-    if g.net.members[i].link.session != m.session { return .None }
-    .Some(if g.net.members[i].link.waiting.front() is .Some(p) { p.seq > m.seq } else { true })
-}
 
 /// A shard told to close has gone quiet, and these were its actors.
 pub fn drained(mut g: Grid, shard: u64, move actors: Vec<(u64, Kept)>) {
@@ -325,53 +252,27 @@ priv fn let_go(mut g: Grid, now: u64, s: u64) {
     g.shards[s].dropping = false
     g.shards[s].stuck = false
     g.shards[s].wait.clear()
-    g.shards[s].backup = 0u64
     let queue = std.mem.take(mut g.shards[s].queue)
     for w in move queue { let Waiting { key, body, hops } = move w; route(mut g, now, key, move body, hops) }
 }
 
-/// A node that slept through its own funeral must not go on as if nothing had happened.
-priv fn awake(mut g: Grid, now: u64) {
-    if g.quorum != 0u64 && now - g.ran_at > NAP { g.not_before = now + GRACE; doubt(mut g) }
-    g.ran_at = now
-}
-
 priv fn shut(mut g: Grid, s: u64) { g.shards[s].hold = .Closing; g.tasks.push(.Close { shard: s }) }
 
-/// Goes back to asking about every shard held.
-priv fn doubt(mut g: Grid) {
-    for s in 0u64..SHARDS {
-        if g.shards[s].hold == .Held { shut(mut g, s) }
-        if g.shards[s].hold == .Claim && !g.shards[s].dropping { g.shards[s].asked = false; g.shards[s].wait.clear() }
-    }
-    g.dirty = true
-}
-
 pub fn grid_frame(mut g: Grid, now: u64, move f: Frame) {
-    awake(mut g, now)
     on_frame(mut g.net, now, move f)
     heed(mut g, now)
 }
 
 pub fn grid_tick(mut g: Grid, now: u64) {
-    awake(mut g, now)
     cluster_tick(mut g.net, now)
     heed(mut g, now)
     if g.ready_at == 0u64 {
         if g.net.seeds.len() == 0u64 { g.ready_at = now + 1u64 } else if g.net.members.len() > 0u64 { g.ready_at = now + SETTLE; g.met_at = now }
-        // It may have missed a death that others know of.
-        if g.quorum != 0u64 { g.not_before = now + GRACE }
     }
     if g.ready_at == 0u64 || now < g.ready_at { return }
     // One it has not heard of may hold what it is about to claim: it waits for all it was sent to, within reason.
     if g.joining && now < g.met_at + PATIENCE { for n in g.net.seeds { if index_of(g.net, n) is .None { return } } }
     if g.joining { g.joining = false; g.dirty = true; if !g.away { cluster_away(mut g.net, false) } }
-    if !may_act(g) {
-        // What it knows of the others is getting old: back in a majority, it waits like anyone else.
-        g.not_before = now + GRACE
-        doubt(mut g)
-        return
-    }
     if g.later.len() > 0u64 {
         let later = std.mem.take(mut g.later)
         for (at, w) in move later { if at <= now { let Waiting { key, body, hops } = move w; route(mut g, now, key, move body, hops) } else { g.later.push((at, move w)) } }
@@ -391,17 +292,16 @@ priv fn heed(mut g: Grid, now: u64) {
                     g.dirty = true
                     if g.joining && g.ready_at != 0u64 && now < g.met_at + PATIENCE { g.ready_at = now + SETTLE }
                     // It may hold what is being claimed: ask it too. The others' word still counts.
-                    for s in 0u64..SHARDS {
+                    if near(g, node) { for s in 0u64..SHARDS {
                         if g.shards[s].hold != .Claim || !g.shards[s].asked || g.shards[s].dropping { continue }
                         g.shards[s].wait.retain { w => w != node }
                         g.shards[s].wait.push(node)
                         if !wire_out(mut g, now, node, .Ask { shard: s }) { g.shards[s].asked = false }
-                    }
+                    } }
                 }
                 .Down { node, epoch } => {
                     g.others.push(.Down { node, epoch })
                     g.dirty = true
-                    g.not_before = now + (if g.quorum == 0u64 { 0u64 } else { GRACE })
                     for s in 0u64..SHARDS {
                         g.shards[s].wait.retain { w => w != node }
                     }
@@ -444,8 +344,7 @@ priv fn take_in(mut g: Grid, s: u64, from: u64, move actors: Vec<(u64, Kept)>) {
 priv fn on_grid(mut g: Grid, now: u64, from: u64, move m: GridMsg) {
     match move m {
         .Cast { key, body, hops } => route(mut g, now, key, move body, hops)
-        .Copies { actors } => for (key, state) in move actors { if state.release < g.net.me.release && !g.tried.contains(key) { g.untried.push(key) }; let _ = keep_newer(mut g.shards[shard_of(key)].spare, key, move state) }
-        .Part { shard, actors } => if shard < SHARDS { for (key, state) in move actors { let _ = keep_newer(mut g.shards[shard].spare, key, move state) } }
+        .Part { shard, actors } => if shard < SHARDS { for (key, state) in move actors { let _ = keep_newer(mut g.shards[shard].ahead, key, move state) } }
         .Take { shard, actors } => if shard < SHARDS { take_in(mut g, shard, from, move actors) }
         .Nope { shard } => if shard < SHARDS { g.shards[shard].wait.retain { w => w != from } }
         .Drop { shard } => if shard < SHARDS { g.shards[shard].asks.retain { a => a != from }; let _ = wire_out(mut g, now, from, .Passed { shard }) }
@@ -466,7 +365,7 @@ priv fn arrange(mut g: Grid, now: u64) {
     g.dirty = false
     let me = g.net.me.node
     for s in 0u64..SHARDS {
-        let (own, second) = homes(g, s)
+        let own = home(g, machine_of_node(me))
         if own != me && g.shards[s].hold != .None {
             // A claim that has nothing yet simply ends, one with actors gives them to the owner, and a
             // shard in use must fall quiet first.
@@ -490,7 +389,7 @@ priv fn arrange(mut g: Grid, now: u64) {
         if g.shards[s].hold == .Claim {
             for m in 0u64..g.net.members.len() {
                 let is = g.net.members[m].is
-                if is.health == .Dead { continue }
+                if is.health == .Dead || !near(g, is.node) { continue }
                 let had = g.shards[s].asked
                 if had { continue }
                 g.shards[s].wait.push(is.node)
@@ -498,19 +397,12 @@ priv fn arrange(mut g: Grid, now: u64) {
             }
             g.shards[s].asked = true
         }
-        if g.shards[s].hold == .Held && g.shards[s].backup != second { back_up(mut g, now, s, second) }
         // Whoever asked and is the owner in this view too hears that nothing is left here.
         if g.shards[s].hold == .None {
             let asks = std.mem.take(mut g.shards[s].asks)
             for a in asks { if a != own || !wire_out(mut g, now, a, .Nope { shard: s }) { g.shards[s].asks.push(a) } }
         }
     }
-}
-
-priv fn back_up(mut g: Grid, now: u64, s: u64, to: u64) {
-    let _ = now
-    g.shards[s].backup = to
-    if to != 0u64 { g.tasks.push(.Recopy { shard: s }) }
 }
 
 /// Starts holding a claimed shard once everyone has answered.
@@ -520,14 +412,12 @@ priv fn begin(mut g: Grid, now: u64, s: u64) {
     if g.shards[s].hold == .Claim {
         if g.shards[s].stuck { return }
         if g.shards[s].dropping { g.dirty = true; return }
-        if !g.shards[s].asked || g.shards[s].wait.len() != 0u64 || now < g.not_before { return }
-        let spare = std.mem.take(mut g.shards[s].spare)
+        if !g.shards[s].asked || g.shards[s].wait.len() != 0u64 { return }
+        let spare = std.mem.take(mut g.shards[s].ahead)
         for (key, st) in move spare.into_entries() { let _ = keep_newer(mut g.shards[s].actors, key, move st) }
         let actors = std.mem.take(mut g.shards[s].actors).into_entries()
         g.tasks.push(.Open { shard: s, actors: move actors })
         g.shards[s].hold = .Held
-        let (_, second) = homes(g, s)
-        back_up(mut g, now, s, second)
     }
     let queue = std.mem.take(mut g.shards[s].queue)
     for w in move queue { let Waiting { key, body, hops } = move w; route(mut g, now, key, move body, hops) }

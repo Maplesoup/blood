@@ -6,12 +6,12 @@ namespace actors
     actors.derive_actor,
     outputs: [
         "enum {T}.Msg", "layer {T}.Bodies", "impl bind.Pack for {T}.Msg", "impl actors.Protocol for {T}.Msg",
-        "fn {T}.id", "fn {T}.msg_{op}", "fn {T}.then_{op}",
+        "fn {T}.at", "fn {T}.msg_{op}", "fn {T}.then_{op}",
     ],
     uses: [
-        Protocol, bind.Pack, std.Vec, std.Malformed, std.Option, Id, Asker, Context, RawOut, Told, Asked, Then, Reply, Answer, Parcel, Family, id_new, id_at, any_at, knows_only,
+        Protocol, bind.Pack, std.Vec, std.Malformed, std.Option, Id, Asker, Context, RawOut, Told, Asked, Then, Reply, Answer, Parcel, Family, id_at_machine, id_at, any_at, knows_only,
         pack_in, pack_in_text, pack_in_blob, pack_in_word, pack_in_id, pack_in_tag, unpack_from, unpack_from_text, unpack_from_blob, unpack_from_word, unpack_from_id, unpack_from_tag, new_context, told_of, asked_of, then_of, new_parcel,
-        nobody, late, late_each, opened_each, tale_each, Later, later_of, give_later, give_later_text, give_later_blob, give_later_word, give_later_id, is_down, Start, start_of, ItsIdComesFromStart, never_begins, opened, opened_text, opened_blob, opened_word, opened_id, answer, answer_text, answer_blob, answer_word, answer_id, no_buffer, text_buffer, blob_buffer, close_context, give_answer,
+        nobody, late, late_each, opened_each, tale_each, Later, later_of, give_later, give_later_text, give_later_blob, give_later_word, give_later_id, is_down, Start, start_of, never_begins, opened, opened_text, opened_blob, opened_word, opened_id, answer, answer_text, answer_blob, answer_word, answer_id, no_buffer, text_buffer, blob_buffer, close_context, give_answer,
         no_family, swap_state, a_body, fits_none, state_of, state_in, not_a_message, pack_tag, unpack_tag, tale_begin, tale_word, tale_id, tale_text, tale_flag, tale_other, tale_reply, tale_reply_word, tale_reply_flag, tale_end, unnamed, ItGetsAnAnswer, ItTakesNoReply, ThePoolCallsIt,
     ],
 )
@@ -143,7 +143,7 @@ priv fn plan_actor(s: std.meta.Schema) -> (std.meta.Ty, Vec<Op>) fails { std.met
         let ps = o.sig.params
         if name == "start" || name == "family" {
             if ps.len() == 0u64 || !is_own_id(s, ps[0].ty, st) || (name == "family" && ps.len() != 1u64) { fail no(name, "`$name` takes `me: actors.Id<State>` first, where `State` is what `start` returns, and only `start` may take more") }
-            if ps.len() > 1u64 {
+            if name == "start" {
                 let parts: Vec<Part> = []
                 let args: Vec<(u64, std.meta.Convention)> = []
                 for i in 1u64..ps.len() {
@@ -156,7 +156,7 @@ priv fn plan_actor(s: std.meta.Schema) -> (std.meta.Ty, Vec<Op>) fails { std.met
                 continue
             }
             if name == "family" && !is_named(s, o.sig.return_type, "actors.Family") { fail no(name, "`family` returns `actors.Family`") }
-            out.push(Op { name: name.clone(), role: if name == "start" { .Start } else { .Family }, parts: [], args: [], ret: o.sig.return_type, ret_kind: .Packed, state: .Read })
+            out.push(Op { name: name.clone(), role: .Family, parts: [], args: [], ret: o.sig.return_type, ret_kind: .Packed, state: .Read })
             continue
         }
         if ps.len() == 0u64 || !same_ty(s, ps[0].ty, st) || !(std.meta.is_inout(ps[0].convention) || std.meta.is_read(ps[0].convention)) {
@@ -294,7 +294,6 @@ priv fn write_actor(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     let msg = std.meta.emitted_def(0u64)
     let msg_ty = std.meta.push_ty(mut b, .Emitted { item: 0u64 })
     let info = std.meta.def_info(s, s.target)
-    if must_begin(ops) { for o in ops { if o.role == .Family { fail no("family", "actors of this kind are started one by one, since `start` takes more than `me`, so none of them can be named in a family: give it `start(me)` or no `family`") } } }
     let u = U { begins: must_begin(ops), s: s.clone(), name: info.name.clone(), kind: kind_number(info.path), state, msg, msg_ty }
     let items: Vec<std.meta.Item> = []
     items.push(message_type(mut b, u, ops)?)
@@ -303,7 +302,7 @@ priv fn write_actor(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.
     items.push(protocol_impl(mut b, u, ops)?)
     items.push(id_fn(mut b, u)?)
     for o in ops {
-        if o.name == "id" { fail no("id", "`${u.name}.id` makes the id of an actor, so no function can have that name") }
+        if o.name == "at" { fail no("at", "`${u.name}.at` makes the id of an actor, so no function can have that name") }
         items.push(if o.role == .Told || o.role == .Asked || o.role == .Begin { msg_fn(mut b, u, o)? } else { misfit(mut b, u, o, "msg", if o.role == .Answer { "ItGetsAnAnswer" } else { "ThePoolCallsIt" })? })
         items.push(if o.role == .Answer { then_fn(mut b, u, o)? } else { misfit(mut b, u, o, "then", if o.role == .Told || o.role == .Asked { "ItTakesNoReply" } else { "ThePoolCallsIt" })? })
     }
@@ -700,19 +699,14 @@ priv fn before_start(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.Ex
 
 priv fn a_fn(name: str, move params: Vec<std.meta.ParamSig>, ret: std.meta.Ty, body: std.meta.Expr) -> std.meta.Item { .Fn { name: name.clone(), params, return_type: ret, needs: [], overflow: .Default, body } }
 
-/// `id(number) -> Id<State>`.
+/// `at(machine, number) -> Id<State>`.
 priv fn id_fn(mut b: std.meta.Builder, u: U) -> std.meta.Item fails { std.meta.Refused } {
     let word = std.meta.push_ty(mut b, .Scalar { kind: .U64 })
-    if u.begins {
-        let none = std.meta.push_ty(mut b, .Unit)
-        let nothing = unit(mut b)
-        return a_fn("${u.name}.id", [param("see", ty(mut b, use_of(u.s, "actors.ItsIdComesFromStart")?, []), .Read)], none, nothing)
-    }
     let ret = ty(mut b, use_of(u.s, "actors.Id")?, [u.state])
     let k = number(mut b, u.kind)
-    let n = std.meta.param(mut b, 0u32)
-    let body = run_fn(mut b, u.s, "actors.id_new", [u.state], [rd(k), rd(n)])?
-    a_fn("${u.name}.id", [param("number", word, .Read)], ret, body)
+    let (m, n) = (std.meta.param(mut b, 0u32), std.meta.param(mut b, 1u32))
+    let body = run_fn(mut b, u.s, "actors.id_at_machine", [u.state], [rd(k), rd(m), rd(n)])?
+    a_fn("${u.name}.at", [param("machine", word, .Read), param("number", word, .Read)], ret, body)
 }
 
 /// A function that puts message `o` in a parcel, all but its first `skip` parts, and makes something of that.

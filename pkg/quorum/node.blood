@@ -126,7 +126,7 @@ fn follow(mut n: Node, term: u64, leader: u64, now: u64) needs { Disk } fails { 
     if term > n.term { n.term = term; n.vote = 0; Disk.vote(term, 0)? }
     if n.role is .Leads {
         for w in n.wants { n.done.push((w.tag, .Unsure)) }
-        for g in n.glances { n.done.push((g.tag, .Not { leader: "" })) }
+        for g in n.glances { n.done.push((g.tag, .Not { leader: 0 })) }
         for p in n.peers { if p.copy is .Some(c) { Disk.copy_close(c.copy) } }
         n.wants = []
         n.glances = []
@@ -254,15 +254,15 @@ fn add(mut n: Node, move what: What, now: u64) needs { Disk } fails { Broken } {
 
 /// Something is to be written. The answer to `tag` comes in `done`.
 pub fn want(mut n: Node, tag: u64, id: u64, move ops: Vec<Op>) needs { Disk } fails { Broken } {
-    if !(n.role is .Leads) { n.done.push((tag, .Not { leader: address(n, n.leader) })); return }
+    if !(n.role is .Leads) { n.done.push((tag, .Not { leader: machine_in(n, n.leader) })); return }
     put(mut n, [Entry { term: n.term, what: .Write { id, ops: move ops } }])?
     n.wants.push(Want { tag, at: n.last, term: n.term })
 }
 /// Something is to be looked up, as it is now or later.
 pub fn ask(mut n: Node, tag: u64, move what: Look) {
-    if n.role is .Leads { n.glances.push(Glance { tag, what: move what, round: 0, at: 0 }) } else { n.done.push((tag, .Not { leader: address(n, n.leader) })) }
+    if n.role is .Leads { n.glances.push(Glance { tag, what: move what, round: 0, at: 0 }) } else { n.done.push((tag, .Not { leader: machine_in(n, n.leader) })) }
 }
-pub fn address(n: Node, id: u64) -> str { for m in members_of(n) { if m.id == id { return m.addr.clone() } }; "" }
+fn machine_in(n: Node, id: u64) -> u64 { for m in members_of(n) { if m.id == id { return m.machine } }; 0 }
 
 /// Gives member `i` what it lacks.
 fn feed(mut n: Node, i: u64, now: u64, beat: bool) needs { Disk } fails { Broken } {

@@ -21,7 +21,7 @@ void demo_tree(uint64_t);
 static uint64_t me; static double t0;
 static double wall(void){struct timespec t;clock_gettime(CLOCK_REALTIME,&t);return (t.tv_sec%100000)+t.tv_nsec/1e9;}
 uint64_t actors_now(void);
-uint64_t demo_knob(uint64_t k){const char*n[]={"SPIN","TOKENS","GRIND","KEY","POLL","HOW"},*s=getenv(n[k]);return s?strtoull(s,0,10):0;}
+uint64_t demo_knob(uint64_t k){const char*n[]={"SPIN","TOKENS","GRIND","KEY","POLL","HOW","ON","ACCOUNTS"},*s=getenv(n[k]);return s?strtoull(s,0,10):0;}
 void demo_say(uint64_t k,uint64_t a,uint64_t b){
   const char*w[]={"","up","down","connected to","connection ended to"};
   if(k==10)printf("  %lu hops in %.1fms: %.3f us each\n",b,a/1e6,a/1e3/b);

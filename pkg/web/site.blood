@@ -6,7 +6,7 @@
 ///
 ///     { req =>
 ///         let at = req.path()
-///         if at.len() == 2 && at[0] == "shops" { web.ask(Shops.id(at[1].parse_u64() ?? 0), Shops.msg_page(req)) }
+///         if at.len() == 2 && at[0] == "shops" { web.ask(Shops.at(1, at[1].parse_u64() ?? 0), Shops.msg_page(req)) }
 ///         else { web.show(web.Page.of(404, "nothing here")) }
 ///     }
 ///

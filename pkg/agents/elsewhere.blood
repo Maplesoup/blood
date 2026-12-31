@@ -192,6 +192,7 @@ struct Going { id: str, work: u64, order: Order, asked: u64, brings: bool, back:
 
 /// Sees to what is asked for in `dir`, until `over`. What lies there may be anything: contents are only passed on if they are what they are called.
 fn serve<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, name: str, folder: str, dir: str, over: std.sync.Mutex<bool>) needs { actors.Room, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let home = actors.machine(p)
     let going: Vec<Going> = []
     let c = Contents { snap: "", base: Map.new(), hash: "", bytes: [] }
     let (looked, moved): (u64, u64) = (0, 0)
@@ -210,23 +211,24 @@ fn serve<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
             }
             let _ = try std.sys.Fs.remove("$dir/${e.name}")
         }
+        for g in going { if g.asked == 0 { let _ = actors.pool_start_as(p, g.work, Works.msg_start()); for n in [g.work, back_of(g.work)] { let _ = actors.pool_start_as(p, n, Parcels.msg_start()) } } }
         for i in 0..going.len() {
             let w = going[i].work
-            if actors.pool_ask(p, Parcels.id(w), Parcels.msg_asked(""), std.time.seconds(5)) is .Got(all) {
-                for (who, needs) in all { busy = true; of_sandbox(name, mut c); hand_over(p, w, who, needs, dir, mut c) }
+            if actors.pool_ask(p, Parcels.at(home, w), Parcels.msg_asked(""), std.time.seconds(5)) is .Got(all) {
+                for (who, needs) in all { busy = true; of_sandbox(name, mut c); hand_over(p, home, w, who, needs, dir, mut c) }
             }
-            if going[i].brings { if actors.pool_ask(p, Parcels.id(back_of(w)), Parcels.msg_offered(), std.time.seconds(5)) is .Got(all) { for (who, state, len) in all {
+            if going[i].brings { if actors.pool_ask(p, Parcels.at(home, back_of(w)), Parcels.msg_offered(), std.time.seconds(5)) is .Got(all) { for (who, state, len) in all {
                 busy = true
-                if try { fetch_all(p, back_of(w), who, state, len, dir)?; true } catch { _ => false } { going[i].back.retain { b => b.0 != who }; going[i].back.push((who.clone(), state.clone())); actors.pool_send(p, Parcels.id(back_of(w)), Parcels.msg_got(who.clone(), state.clone())) }
+                if try { fetch_all(p, home, back_of(w), who, state, len, dir)?; true } catch { _ => false } { going[i].back.retain { b => b.0 != who }; going[i].back.push((who.clone(), state.clone())); actors.pool_send(p, Parcels.at(home, back_of(w)), Parcels.msg_got(who.clone(), state.clone())) }
             } } }
             // It may have been forgotten with the node that it was on.
-            if now - going[i].asked > 2_000 { let _ = actors.pool_ask(p, Works.id(w), Works.msg_begin(going[i].order, going[i].asked != 0), std.time.seconds(5)); going[i].asked = now }
+            if now - going[i].asked > 2_000 { let _ = actors.pool_ask(p, Works.at(home, w), Works.msg_begin(going[i].order, going[i].asked != 0), std.time.seconds(5)); going[i].asked = now }
         }
         if now - looked > 100 {
             looked = now
             let done: Vec<str> = []
             for g in going {
-                if actors.pool_ask(p, Works.id(g.work), Works.msg_outcome(), std.time.seconds(5)) is .Got(.Some(x)) {
+                if actors.pool_ask(p, Works.at(home, g.work), Works.msg_outcome(), std.time.seconds(5)) is .Got(.Some(x)) {
                     let (ok, text) = x
                     let back: Vec<str> = [s.clone() for (_, s) in g.back]
                     if try { std.sys.Fs.write_atomic("$dir/${g.id}.done", packed((ok, text, back)))?; true } catch { _ => false } { done.push(g.id.clone()) }
@@ -240,16 +242,16 @@ fn serve<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
     }
 }
 fn back_of(work: u64) -> u64 { number_for(work, "back") }
-fn fetch_all<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, at: u64, who: str, state: str, len: u64, dir: str) needs { actors.Room, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sandbox.Refused, std.sys.IoError } {
-    fetch(p, at, who, [(state.clone(), len)], dir, BACK)?
+fn fetch_all<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, home: u64, at: u64, who: str, state: str, len: u64, dir: str) needs { actors.Room, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sandbox.Refused, std.sys.IoError } {
+    fetch(p, home, at, who, [(state.clone(), len)], dir, BACK)?
     let all: Map<str, u64> = Map.new()
     for i in sandbox.items_in(std.sys.Fs.read("$dir/$state")?.view_of()) ?? [] { if i.is_file() && !(std.sys.Fs.exists("$dir/${i.hash}")?) { all.insert(i.hash.clone(), i.len) } }
-    fetch(p, at, who, [(h.clone(), n) for (h, n) in all.entries()], dir, BACK)?
+    fetch(p, home, at, who, [(h.clone(), n) for (h, n) in all.entries()], dir, BACK)?
 }
 fn of_sandbox(name: str, mut c: Contents) needs { std.sys.Fs } {
     if (try sandbox.find(name)) is .Ok(b) { if b.snap != c.snap { c.snap = b.snap.clone(); c.base = Map.new(); for i in sandbox.base(b) ?? [] { if i.is_file() { c.base.insert(i.hash.clone(), sandbox.base_file(b, i.path) ?? "") } } } }
 }
-fn hand_over<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, work: u64, who: str, needs: Vec<Need>, dir: str, mut c: Contents) needs { actors.Room, std.sys.Fs } {
+fn hand_over<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, home: u64, work: u64, who: str, needs: Vec<Need>, dir: str, mut c: Contents) needs { actors.Room, std.sys.Fs } {
     let (parts, size): (Vec<Part>, u64) = ([], 0)
     for n in needs {
         if c.hash != n.hash {
@@ -260,11 +262,11 @@ fn hand_over<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind
             c.bytes = bytes
         }
         if n.from + n.len > c.bytes.len() { continue }
-        if size > 0 && size + n.len > PART { actors.pool_send(p, Parcels.id(work), Parcels.msg_put(who.clone(), parts)); parts = []; size = 0 }
+        if size > 0 && size + n.len > PART { actors.pool_send(p, Parcels.at(home, work), Parcels.msg_put(who.clone(), parts)); parts = []; size = 0 }
         parts.push(Part { need: n.clone(), bytes: c.bytes[n.from..n.from + n.len].to_vec() })
         size += n.len
     }
-    if !parts.is_empty() { actors.pool_send(p, Parcels.id(work), Parcels.msg_put(who.clone(), parts)) }
+    if !parts.is_empty() { actors.pool_send(p, Parcels.at(home, work), Parcels.msg_put(who.clone(), parts)) }
 }
 
 // ---- On the machine that runs it ----
@@ -312,8 +314,8 @@ fn give_back<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind
     loop {
         let now = now_ms()
         if actors.pool_over(p) || now - heard > GONE { fail sandbox.Refused { why: "interrupted: nobody took what it made" } }
-        if now - told > 200 { told = now; if actors.pool_ask(p, Parcels.id(at), Parcels.msg_offer(who.clone(), state.clone(), len), std.time.seconds(5)) is .Got(true) { return said } }
-        if actors.pool_ask(p, Parcels.id(at), Parcels.msg_asked(who.clone()), std.time.seconds(5)) is .Got(asks) { for (w, needs) in asks { heard = now; hand_over(p, at, w, needs, "", mut c) } }
+        if now - told > 200 { told = now; if actors.pool_ask(p, Parcels.at(piece.home, at), Parcels.msg_offer(who.clone(), state.clone(), len), std.time.seconds(5)) is .Got(true) { return said } }
+        if actors.pool_ask(p, Parcels.at(piece.home, at), Parcels.msg_asked(who.clone()), std.time.seconds(5)) is .Got(asks) { for (w, needs) in asks { heard = now; hand_over(p, piece.home, at, w, needs, "", mut c) } }
         std.sys.Clock.sleep(std.time.millis(10))
     }
 }
@@ -321,17 +323,17 @@ fn slim(p: str) -> str { let x = if p.starts_with("./") { p[2..p.len()].clone() 
 fn landed<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, piece: Piece, who: str, state: str, len: u64, name: str, rules: sandbox.Rules) -> sandbox.Box
     needs { actors.Room, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sandbox.Refused } {
     let list = sandbox.blob(state)
-    if list is .None { fetch(p, piece.work, who, [(state.clone(), len)], "", GONE)?; list = sandbox.blob(state) }
+    if list is .None { fetch(p, piece.home, piece.work, who, [(state.clone(), len)], "", GONE)?; list = sandbox.blob(state) }
     let bytes = list ?? { fail sandbox.Refused { why: "the list of files did not get here" } }
     let items = sandbox.items_in(bytes.view_of()) ?? { fail sandbox.Refused { why: "the list of files can not be read" } }
     for _ in 0..3 {
-        fetch(p, piece.work, who, [(i.hash.clone(), i.len) for i in sandbox.lacking(piece.folder, items)?], "", GONE)?
+        fetch(p, piece.home, piece.work, who, [(i.hash.clone(), i.len) for i in sandbox.lacking(piece.folder, items)?], "", GONE)?
         match try sandbox.open_items(piece.folder, piece.folder, items, name, rules) { .Ok(b) => return b, .Err(e) => if e.cause != .Lacking { fail e } }
     }
     fail sandbox.Refused { why: "files that were sent are gone again" }
 }
 /// Gets contents, by hash and length, into the folder `into`, or to where sandboxes are kept if that is "".
-fn fetch<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, work: u64, who: str, all: Vec<(str, u64)>, into: str, gone: u64) needs { actors.Room, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sandbox.Refused } {
+fn fetch<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, home: u64, work: u64, who: str, all: Vec<(str, u64)>, into: str, gone: u64) needs { actors.Room, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { sandbox.Refused } {
     let todo: Vec<Need> = []
     let long: Map<str, u64> = Map.new()
     for (hash, len) in all {
@@ -354,8 +356,8 @@ fn fetch<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
             if actors.pool_over(p) { fail sandbox.Refused { why: "interrupted: the machine stopped" } }
             let now = now_ms()
             if now - began > gone { fail sandbox.Refused { why: "interrupted: the files did not come, as whoever has them may be gone" } }
-            if now - asked > ANEW { asked = now; let rest: Vec<Need> = []; for n in needs { if left.contains("${n.hash}/${n.from}") { rest.push(n.clone()) } }; let _ = actors.pool_ask(p, Parcels.id(work), Parcels.msg_want(who.clone(), rest), std.time.seconds(5)) }
-            if actors.pool_ask(p, Parcels.id(work), Parcels.msg_take(who.clone()), std.time.seconds(5)) is .Got(parts) {
+            if now - asked > ANEW { asked = now; let rest: Vec<Need> = []; for n in needs { if left.contains("${n.hash}/${n.from}") { rest.push(n.clone()) } }; let _ = actors.pool_ask(p, Parcels.at(home, work), Parcels.msg_want(who.clone(), rest), std.time.seconds(5)) }
+            if actors.pool_ask(p, Parcels.at(home, work), Parcels.msg_take(who.clone()), std.time.seconds(5)) is .Got(parts) {
                 for x in parts { let k = "${x.need.hash}/${x.need.from}"; if left.contains(k) && x.bytes.len() == x.need.len { let _ = left.remove(k); got.insert(k, x.bytes.clone()); began = now; asked = now } }
                 if parts.is_empty() { std.sys.Clock.sleep(std.time.millis(5)) }
             }

@@ -12,7 +12,7 @@ pub fn run_boxed<M: actors.Protocol + std.Portable + std.Storable + std.Clone + 
     try { std.sys.Fs.make_dir_all("$ask/elsewhere")?; std.sys.Fs.make_dir_all("$ask/bin")?; std.sys.Fs.make_dir_all(own)?; std.sys.Fs.write("$ask/said", [])? } catch { e => return (false, "what is said to Claude Code could not be written: $e") }
     let name = "${box_prefix(c)}${w.work}"
     let prompt = system.clone()
-    if actors.pool_ask(p, Board.id(1), Board.msg_has(ELSEWHERE.clone()), std.time.seconds(5)) is .Got(true) { prompt.push(if prompt == "" { TELL.clone() } else { "\n\n$TELL" }) }
+    if actors.pool_ask(p, board(actors.machines(p)), Board.msg_has(ELSEWHERE.clone()), std.time.seconds(5)) is .Got(true) { prompt.push(if prompt == "" { TELL.clone() } else { "\n\n$TELL" }) }
     let over: std.sync.Mutex<bool> = std.sync.Mutex.new(false)
     let r = scope {
         let t = fork { serve(p, name, w.folder, "$ask/elsewhere", over) }

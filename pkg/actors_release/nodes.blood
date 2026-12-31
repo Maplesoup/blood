@@ -2,9 +2,8 @@
 /// all. The node that gets it carries it out:
 ///
 /// 1. every node gets the libraries, and says whether it can take the release. One no, and nothing changes anywhere;
-/// 2. the release looks at every actor of all nodes, and tries its steps on a copy;
-/// 3. each node in turn has its trial, while those that have changed are looked after;
-/// 4. if anything goes wrong, all that have changed go back.
+/// 2. each node in turn has its trial, while those that have changed are looked after;
+/// 3. if anything goes wrong, all that have changed go back.
 ///
 /// Orders that a node gets twice do no harm, so a change that was cut short can simply be asked for again. A node belongs to a group once it
 /// is started with `--at IP`; the first is alone in it, and the others `--join IP:PORT` any that runs. They get their number from there, and the
@@ -274,10 +273,6 @@ fn for_all(g: std.sync.Mutex<Group>, w: release.Wish, here: |str| -> release.Rep
     if no.len() > 0u64 { let out = if several { "nothing has been changed, since not every node can:" } else { "" }; for x in no { if out != "" { out.push("\n") }; out.push(x) }; return out }
     if w.verb == "check" { return "" }
     if going.len() == 0u64 { return "all nodes run release $target already" }
-    if !back && going.len() == nodes.len() {
-        let why = release.look_first({ line => if line == "total" { let all = 0u64; for n in nodes { all += release.holds_in(to_node(g, v, n, here, "who", []).text) }; release.Reply { text: "$all" } } else { here(line) } }, say, off, w.path)
-        if why != "" { return why }
-    }
     let Round { why, done } = move one_by_one(g, v, here, say, off, w, going, name, several)
     if why != "" {
         if done.len() == 0u64 { return why }
@@ -300,7 +295,7 @@ fn one_by_one(g: std.sync.Mutex<Group>, v: View, here: |str| -> release.Reply, s
         let path = path_at(v, n, w.path, name)
         let why = if back || !several { "" } else { to_node(g, v, n, here, "can $path", []).no.clone() }
         let pause = if n.number == v.me { 20u64 } else { 100u64 }
-        if why == "" { why = release.turn({ line => if line == "others" { release.Reply { no: sour(g, v, here, done) } } else { to_node(g, v, n, here, line, []) } }, say, off, whose(n, several), if back { "back" } else { "load $path" }, if back { 0u64 } else { w.trial }, back, pause) }
+        if why == "" { why = release.turn({ line => if line == "others" { release.Reply { no: sour(g, v, here, done) } } else { to_node(g, v, n, here, line, []) } }, say, off, whose(n, several), if back { "back" } else { "load $path" }, if back { 0u64 } else { w.trial }, pause) }
         if why != "" {
             let what = "${whose(n, several)}$why"
             return Round { why: what, done: move done }
@@ -353,7 +348,7 @@ fn undo(g: std.sync.Mutex<Group>, v: View, here: |str| -> release.Reply, say: |s
     let bad = 0u64
     for i in 0u64..done.len() {
         let n = done[done.len() - 1u64 - i]
-        let w = release.turn({ line => if line == "others" { release.Reply {} } else { to_node(g, v, n, here, line, []) } }, say, { => false }, whose(n, true), "back", 0u64, true, 100u64)
+        let w = release.turn({ line => if line == "others" { release.Reply {} } else { to_node(g, v, n, here, line, []) } }, say, { => false }, whose(n, true), "back", 0u64, 100u64)
         if w != "" { bad += 1u64; say("node ${n.number}: it could not go back: $w") }
     }
     if bad == 0u64 { "$why\nall nodes are back on the release before" } else { "$why\n$bad nodes could not go back: see `release status`" }

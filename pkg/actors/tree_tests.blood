@@ -22,8 +22,10 @@ pub service Folk {
 }
 
 /// To the pool, the actor with this number.
-fn key_in(n: u64) -> u64 { key_of(Folk.id(n)) }
-fn fo(n: u64) -> AnyId { any(Folk.id(n)) }
+fn key_in(n: u64) -> u64 { key_of(Folk.at(1, n)) }
+/// Everybody there is, parents first.
+fn folk_start(p: Pool<Folk.Msg>) { for n in [BOSS, 1000u64, 2000, 3000] { let _ = pool_start_as(p, n, Folk.msg_start()) }; for sup in [1000u64, 2000, 3000] { for k in 1u64..5u64 { let _ = pool_start_as(p, sup + k, Folk.msg_start()) } } }
+fn fo(n: u64) -> AnyId { any(Folk.at(1, n)) }
 
 fn step_up(a: std.sync.Atomic<u64>) -> u64 { a.fetch_add(1u64, std.sync.Ordering.Relaxed) }
 
@@ -74,6 +76,7 @@ test "each parent restarts the kids it should, and no other" (seed: u64) {
     provide { std.sys.Clock.Live, Room.Sick(ill, 0u64), std.tasks.Tasks = std.tasks.PoolTasks } {
         scope {
             let r = fork { pool_run(p) }
+            folk_start(p)
             for sup in [1000u64, 2000u64, 3000u64] { add_all(p, sup); add_all(p, sup) }
             calm(p)
             // One crash is a kid's own business where only it is restarted.
@@ -108,6 +111,7 @@ test "falls that come too often go up, to the top if need be, and it can all be 
     provide { std.sys.Clock.Live, Room.Sick(ill, 0u64), std.tasks.Tasks = std.tasks.PoolTasks } {
         scope {
             let r = fork { pool_run(p) }
+            folk_start(p)
             for sup in [1000u64, 2000u64, 3000u64] { add_all(p, sup) }
             calm(p)
             for turn in 0u64..3u64 {
@@ -167,6 +171,7 @@ test "through crashes, moves and lost calls every family comes to rest whole" (s
         scope {
             let ra = fork { pool_run(a) }
             let rb = fork { pool_run(b) }
+            folk_start(a)
             set(ill[0u64], 1u64)
             let place: Vec<u64> = [0u64 for _ in 0u64..SHARDS]
             let calm = 0u64
@@ -237,6 +242,10 @@ test "a fall nobody heard of is told again" (seed: u64) {
         scope {
             let ra = fork { pool_run(a) }
             let rb = fork { pool_run(b) }
+            folk_start(a)
+            let z = 1u64
+            let _ = ferry_kin(a, b, mut z, 0u64)
+            while !pool_quiet(a) { nap(20_000u64) }
             set(ill[1001u64], 1u64)
             for _ in 0u64..3u64 { tell(a, key_in(1001u64), .add {}) }
             // Its report is lost, however long it takes to come.
@@ -265,17 +274,19 @@ test "whoever asks one that crashes, or that is down, hears so at once" (seed: u
     provide { std.sys.Clock.Live, Room.Sick(ill, 0u64), std.tasks.Tasks = std.tasks.PoolTasks } {
         scope {
             let r = fork { pool_run(p) }
+            for n in [7u64, 8] { let _ = pool_start_as(p, n, Folk.msg_start()) }
+            while !pool_quiet(p) { nap(20_000u64) }
             let from = std.sys.Clock.now()
             set(ill[7u64], 1u64)
             // Without a parent it counts as ailing until it gets through a message.
-            assert pool_ask(p, Folk.id(7u64), Folk.msg_count(), std.time.seconds(1_000)) is .Down
+            assert pool_ask(p, Folk.at(1, 7u64), Folk.msg_count(), std.time.seconds(1_000)) is .Down
             assert pool_ailing(p) == 1u64
-            assert pool_ask(p, Folk.id(7u64), Folk.msg_count(), std.time.seconds(1_000)) is .Got(0)
+            assert pool_ask(p, Folk.at(1, 7u64), Folk.msg_count(), std.time.seconds(1_000)) is .Got(0)
             assert pool_ailing(p) == 0u64
-            p.wards.with { mut w => give_order(p, mut w, key_of(Folk.id(7u64)), NOBODY, new_id(p), HALT) }
+            p.wards.with { mut w => give_order(p, mut w, key_of(Folk.at(1, 7u64)), NOBODY, new_id(p), HALT) }
             calm(p)
-            assert pool_ask(p, Folk.id(7u64), Folk.msg_count(), std.time.seconds(1_000)) is .Down
-            assert pool_ask(p, Folk.id(8u64), Folk.msg_count(), std.time.seconds(1_000)) is .Got(0)
+            assert pool_ask(p, Folk.at(1, 7u64), Folk.msg_count(), std.time.seconds(1_000)) is .Down
+            assert pool_ask(p, Folk.at(1, 8u64), Folk.msg_count(), std.time.seconds(1_000)) is .Got(0)
             assert std.sys.Clock.now() - from < 5_000_000_000u64
             pool_halt(p)
             std.tasks.Task.join_ok(move r)

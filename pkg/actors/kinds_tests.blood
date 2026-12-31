@@ -8,7 +8,7 @@ namespace actors
 @derive(Actor)
 pub service Outlet {
     fn start(me: Id<Store>) -> Store { Store { price: 5u64, count: me.number % 10u64, waiting: [], note: "" } }
-    fn family(me: Id<Store>) -> Family { if me.number < 50u64 { Family {} } else { Family { parent: .Some(any(Union.id(1u64))) } } }
+    fn family(me: Id<Store>) -> Family { if me.number < 50u64 { Family {} } else { Family { parent: .Some(any(Union.at(1, 1u64))) } } }
     fn supply(mut s: Store, count: u64, mut ctx: Context<Store>) {
         s.count += count
         for w in s.waiting { ctx.send(w, Client.msg_come("there is more of what you wanted, come and see")) }
@@ -40,7 +40,7 @@ pub service Client {
 @derive(Actor)
 pub service Union {
     fn start(_me: Id<Guild>) -> Guild { Guild { fell: [] } }
-    fn family(_me: Id<Guild>) -> Family { Family { kids: [any(Outlet.id(51u64)), any(Outlet.id(52u64))], how: .All } }
+    fn family(_me: Id<Guild>) -> Family { Family { kids: [any(Outlet.at(1, 51u64)), any(Outlet.at(1, 52u64))], how: .All } }
     fn child_fell(mut s: Guild, child: AnyId) { s.fell.push(child) }
     fn fell(s: Guild) -> Vec<AnyId> { s.fell.clone() }
 }
@@ -66,13 +66,15 @@ const SOON: std.time.Duration = std.time.seconds(5)
 test "actors of different kinds ask and tell each other, and may share a number" {
     provide { std.sys.Clock.Live, Room.Plain, std.tasks.Tasks = std.tasks.PoolTasks } {
         let (look, last, left) = local(Limits {}) { town: Pool<Square> =>
-            pool_send(town, Client.id(10u64), Client.msg_buy(Outlet.id(10u64)))
+            let _ = pool_start_as(town, 10u64, Outlet.msg_start())
+            let _ = pool_start_as(town, 10u64, Client.msg_start())
+            pool_send(town, Client.at(1, 10u64), Client.msg_buy(Outlet.at(1, 10u64)))
             settle(town)
-            pool_send(town, Outlet.id(10u64), Outlet.msg_supply(3u64))
+            pool_send(town, Outlet.at(1, 10u64), Outlet.msg_supply(3u64))
             settle(town)
-            pool_send(town, Client.id(10u64), Client.msg_buy(Outlet.id(10u64)))
+            pool_send(town, Client.at(1, 10u64), Client.msg_buy(Outlet.at(1, 10u64)))
             settle(town)
-            (pool_ask(town, Client.id(10u64), Client.msg_look(), SOON), pool_ask(town, Client.id(10u64), Client.msg_last(), SOON), pool_ask(town, Outlet.id(10u64), Outlet.msg_left(), SOON))
+            (pool_ask(town, Client.at(1, 10u64), Client.msg_look(), SOON), pool_ask(town, Client.at(1, 10u64), Client.msg_last(), SOON), pool_ask(town, Outlet.at(1, 10u64), Outlet.msg_left(), SOON))
         }
         assert look is .Got((95, 1, 1)) && left is .Got(2)
         assert last is .Got(t) && t == "there is more of what you wanted, come and see"
@@ -83,15 +85,16 @@ test "a parent of one kind restarts kids of another" {
     let ill = atomics(1u64)
     provide { std.sys.Clock.Live, Room.Once(ill), std.tasks.Tasks = std.tasks.PoolTasks } {
         let (before, after_it, fell) = local(Limits {}) { town: Pool<Square> =>
-            for n in [51u64, 52u64] { pool_send(town, Outlet.id(n), Outlet.msg_supply(100u64)) }
-            let before = pool_ask(town, Outlet.id(52u64), Outlet.msg_left(), SOON)
+            let _ = pool_start_as(town, 1u64, Union.msg_start())
+            for n in [51u64, 52u64] { let _ = pool_start_as(town, n, Outlet.msg_start()); pool_send(town, Outlet.at(1, n), Outlet.msg_supply(100u64)) }
+            let before = pool_ask(town, Outlet.at(1, 52u64), Outlet.msg_left(), SOON)
             set(ill[0u64], 1u64)
-            pool_send(town, Outlet.id(51u64), Outlet.msg_crash())
+            pool_send(town, Outlet.at(1, 51u64), Outlet.msg_crash())
             settle(town)
-            (before, pool_ask(town, Outlet.id(52u64), Outlet.msg_left(), SOON), pool_ask(town, Union.id(1u64), Union.msg_fell(), SOON))
+            (before, pool_ask(town, Outlet.at(1, 52u64), Outlet.msg_left(), SOON), pool_ask(town, Union.at(1, 1u64), Union.msg_fell(), SOON))
         }
         assert before is .Got(102) && after_it is .Got(2)
-        assert fell is .Got(l) && l.len() == 1u64 && l[0u64] == any(Outlet.id(51u64))
+        assert fell is .Got(l) && l.len() == 1u64 && l[0u64] == any(Outlet.at(1, 51u64))
     }
 }
 
@@ -99,7 +102,8 @@ test "messages and states of every kind survive being packed" {
     let m: Square = .Client { it: .come { text: "a text that is too long to be kept inside of its message" } }
     let bytes: Vec<u8> = []
     bind.Pack.pack(m, mut bytes.items)
-    bind.Pack.pack(Protocol.start<Square>(key_of(Outlet.id(7u64)), release.no_code()), mut bytes.items)
+    let s: Square = .Outlet(.state__ { it: [Store { price: 5u64, count: 7u64, waiting: [], note: "" }] })
+    bind.Pack.pack(s, mut bytes.items)
     let r = bind.reader(bytes.view_of())?
     let one: Square = bind.Pack.unpack(bytes.view_of(), mut r)?
     let two: Square = bind.Pack.unpack(bytes.view_of(), mut r)?

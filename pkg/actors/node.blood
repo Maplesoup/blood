@@ -52,9 +52,9 @@ pub struct Pen { fd: Option<std.os.Fd> = .None, rest: Vec<u8> = [], broken: bool
 @derive(Copy) priv struct Marks { bits: [u64; 8] = [0u64; 8] }
 
 /// `epoch` must grow with every start of the same node, as the time does. `addr` is `ipv4 << 16 | port`.
-/// `quorum` 0 lets both sides of a split carry on. `schema` names the types: only like joins like. `window` is how
+/// `schema` names the types: only like joins like. `window` is how
 /// many messages may be on their way to one node: a longer way needs more, and a death can cost as many.
-@derive(Copy) pub struct NodeSpec { node: u64, epoch: u64, addr: u64, seed_node: u64 = 0u64, seed_addr: u64 = 0u64, quorum: u64 = 0u64, schema: u64 = 1u64, window: u64 = WINDOW }
+@derive(Copy) pub struct NodeSpec { node: u64, epoch: u64, addr: u64, seed_node: u64 = 0u64, seed_addr: u64 = 0u64, schema: u64 = 1u64, window: u64 = WINDOW }
 
 /// What a node tells of itself.
 pub shareable service Watch { fn note(what: Notice) }
@@ -106,23 +106,16 @@ priv fn safely_mine(k: Kept) -> Option<Kept> needs { Past } {
     move out
 }
 
-/// Tries this program's steps, there and back, on copies of actors that are still elsewhere.
-priv fn rehearse(mut c: Grid) needs { Past } {
-    if c.untried.len() == 0u64 { return }
-    let old = oldest_release(c.net)
-    // A few at a time: actors here wait meanwhile.
-    for _ in 0u64..std.num.min(c.untried.len(), 64u64) {
-        let key = c.untried.pop() ?? 0u64
-        if c.tried.contains(key) { continue }
-        let copy = c.shards[shard_of(key)].spare.get(key) ?? { continue }
-        let _ = c.tried.insert(key, true)
-        let .Some(mine) = safely_mine(copy) else { c.stuck += 1u64; continue }
-        let _ = for_all([(key, mine)], old, mut c.stuck)
-    }
-}
-
 /// Whether what a kind of actor became can be taken back.
 priv fn returns(state: Vec<u8>) -> bool needs { Past } { let (kind, _) = parted(state.view_of()) ?? { return true }; for (k, back) in Past.steps() { if k == kind { return back } }; true }
+
+/// Whether what `n` was made of could be had back, as far as that is promised: tried before anything depends on it.
+priv fn goes_back(k: Kept, n: Kept) -> bool needs { Past } {
+    if k.release >= n.release || n.state.len() == 0u64 || !returns(n.state) { return true }
+    let ok = false
+    let _ = std.tasks.catch_trap({ => ok = turned_or_none(n.release, k.release, n.state) is .Some(_) && turned_or_none(n.release, k.release, n.begun) is .Some(_) })
+    ok
+}
 
 /// Whether it is of a kind that the release before does not have. There it is left out.
 priv fn is_fresh(k: Kept) -> bool needs { Past } { let of = if k.state.len() > 0u64 { k.state } else { k.begun }; let (kind, _) = parted(of.view_of()) ?? { return false }; Past.fresh().contains(kind) }
@@ -185,27 +178,25 @@ priv fn letter_read<M: bind.Pack>(body: [u8]) -> Option<M> needs { Past } {
     } catch { _ => .None }
 }
 
-/// Has this node only look at the actors of all others: see [[wire_stuck]] for what it finds.
-pub fn wire_look(w: Wire) { w.core.with { mut c => grid_look(mut c) } }
 /// Has this node give away all it holds, or take its share again.
 pub fn wire_away(w: Wire, away: bool) { w.core.with { mut c => grid_away(mut c, away) } }
 /// Whether this node still has work: groups it holds or has yet to pass on, and messages that wait for others.
 pub fn wire_empty(w: Wire) -> bool { w.core.with { mut c => let n = c.later.len(); for s in 0u64..SHARDS { if c.shards[s].hold != .None { n += 1u64 }; n += c.shards[s].queue.len() }; n == 0u64 } }
 /// Messages and actors that this node lost, and how often it put a message off until an older program had gone.
-/// Actors that this program could not read or write for the release before it, and how many it has tried that are elsewhere.
-pub fn wire_stuck(w: Wire) -> (u64, u64) { w.core.with { mut c => (c.stuck, c.tried.len()) } }
+/// Actors that this program could not read or write for the release before it.
+pub fn wire_stuck(w: Wire) -> u64 { w.core.with { mut c => c.stuck } }
 pub fn wire_lost(w: Wire) -> (u64, u64) { w.core.with { mut c => (c.lost, c.held) } }
 /// Tells the others that this node goes for good. Give it a moment before [[wire_stop]].
 pub fn wire_bye(w: Wire) { w.core.with { mut c => cluster_bye(mut c.net) } }
 /// Ends [[serve]].
 pub fn wire_stop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, w: Wire) {
     pool_halt(p)
-    std.sync.Channel.close(p.away); std.sync.Channel.close(p.backs); std.sync.Channel.close(p.calls_away); std.sync.Channel.close(p.vows)
+    std.sync.Channel.close(p.away); std.sync.Channel.close(p.backs); std.sync.Channel.close(p.calls_away)
     std.sync.Channel.close(w.guests); std.sync.Channel.close(w.bells)
     w.dialer.with { mut o => if o is .Some(b) { b.wake() } }
 }
 
-pub fn wire_new(spec: NodeSpec, now: u64) -> Wire {
+pub fn wire_new(spec: NodeSpec) -> Wire {
     let core = cluster_new(spec.node, spec.epoch, spec.addr, spec.schema, spec.epoch + spec.node)
     core.window = spec.window
     if spec.seed_node != 0u64 { greet(mut core, spec.seed_node) }
@@ -218,7 +209,7 @@ pub fn wire_new(spec: NodeSpec, now: u64) -> Wire {
     let guests: std.sync.Channel<u64> = std.sync.Channel.new(0u64)
     let _ = guests.try_send(0u64)
     Wire {
-        core: std.sync.Mutex.new(grid_new(move core, spec.quorum, now / 1_000_000u64)), at: atomics(LANES), lanes: move lanes, pens: move pens
+        core: std.sync.Mutex.new(grid_new(move core)), at: atomics(LANES), lanes: move lanes, pens: move pens
         bells: std.sync.Channel.new(0u64), dialer: std.sync.Mutex.new(Option<std.sys.Waker>.None), chairs: move chairs, free: move free
         watch: std.sync.Atomic.new(0u64), guests: move guests, spare: std.sync.Atomic.new(0u64), oldest: std.sync.Atomic.new(0u64), seed: (spec.seed_node, spec.seed_addr)
     }
@@ -285,7 +276,9 @@ priv fn flush_here<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
             _ => ()
         }
     }
-    rehearse(mut c)
+    // Whoever asked somebody there hears that it is down.
+    let nobody = std.mem.take(mut c.nobody)
+    for body in nobody { if body.len() > 0u64 && body[0] != CALL { let m: Option<M> = letter_read(body.view_of()); if move m is .Some(msg) { bump(p.dead, 1u64); drop_message(p, move msg) } } }
     let tasks = std.mem.take(mut c.tasks)
     for t in move tasks {
         match move t {
@@ -294,13 +287,12 @@ priv fn flush_here<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
                 let without = 0u64
                 // Before they come in, so that what they were is kept.
                 if oldest_release(c.net) < Past.release() { pool_trial(p, true) }
-                for (key, k) in actors { if left_out(k) { without += 1u64 } else if safely_mine(k) is .Some(n) { mine.push((key, n)) } }
+                for (key, k) in actors { if left_out(k) { without += 1u64 } else if safely_mine(k) is .Some(n) { if goes_back(k, n) { mine.push((key, n)) } } }
                 if mine.len() + without == actors.len() { shard_open(p, shard, mine) } else { c.stuck += actors.len() - without - mine.len(); refused(mut c, shard, move actors) }
             }
             // What came for a group that stayed shut waits with it.
             .Deliver { shard, key, body } if c.shards[shard].stuck => c.shards[shard].queue.push(Waiting { key, body, hops: 0u64 })
             .Close { shard } => shard_close(p, shard)
-            .Recopy { shard } => if !c.shards[shard].stuck { shard_recopy(p, shard) }
             // The first byte tells a letter from a call.
             .Deliver { body, .. } if body.len() > 0u64 && body[0] == CALL => {
                 let r: Option<Call> = try { let at = bind.reader(body.view_of()[1u64..body.len()])?; .Some(bind.Pack.unpack(body.view_of()[1u64..body.len()], mut at)?) } catch { _ => .None }
@@ -400,11 +392,11 @@ priv fn tick_loop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
         if read(p.halted) != 0u64 { return }
         let lanes = w.core.with { mut c =>
             grid_tick(mut c, Room.now() / 1_000_000u64)
+            let there = machines_of(c)
+            std.sync.Shared.with(p.births) { b => machines_note(b, there) }
             let old = oldest_release(c.net)
             set(w.oldest, old)
             pool_trial(p, old < Past.release())
-            // Changes are only listed while there is somebody to keep copies, and before a new keeper gets all.
-            put(p.copying, std.num.min(alive_in(c) - 1u64, 1u64))
             flush(w, mut c, udp, p)
         }
         write_out(w, lanes)
@@ -681,89 +673,6 @@ priv fn call_loop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
     }
 }
 
-/// How often changed actors are copied: what may be lost with this node, and how much one copy saves.
-priv const COPY_EVERY_NS: u64 = 5_000_000u64
-
-/// How often to look while somebody waits for a copy to arrive.
-priv const VOW_NS: u64 = 300_000u64
-
-/// A call to make once `key` is safe: when a copy has been sent, and what then has to have arrived.
-@derive(Copy) priv struct Vow { key: u64, call: Call, sent: bool, mark: Option<Mark> }
-
-/// Copies changed actors for their keepers. While the links are behind it waits, and an actor that goes on
-/// changing still takes one copy.
-priv fn copy_loop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, udp: std.os.Fd, p: Pool<M>) needs { Room, Watch, Past, std.sys.Net, std.tasks.Tasks } {
-    let late: Vec<u64> = []
-    let vows: Vec<Vow> = []
-    let last = 0u64
-    loop {
-        if read(p.halted) != 0u64 { return }
-        let fresh = false
-        let first: Option<(u64, Call)> = .None
-        if vows.len() == 0u64 { if p.vows.recv_timeout(COPY_EVERY_NS) is .Ok(v) { first = .Some(v) } }
-        if vows.len() > 0u64 || first is .Some(_) { try { std.tasks.sleep(std.time.nanos(VOW_NS))? } catch { std.tasks.Cancelled { .. } => return } }
-        loop {
-            let v = if first is .Some(f) { first = .None; f } else if p.vows.try_recv() is .Ok(n) { n } else { break }
-            let (key, c) = v
-            // Not on a list means that its copy was taken in an earlier round, or waits among `copies`.
-            let i = place_of(p, key)
-            vows.push(Vow { key, call: c, sent: i == NOBODY || read(p.slots[i].nudge) == COPIED, mark: .None })
-            fresh = true
-        }
-        for v in vows { if !v.sent { fresh = true } }
-        let now = Room.now()
-        let some: Vec<(u64, Kept)> = []
-        if (fresh || now - last >= COPY_EVERY_NS) && jam(w) <= FULL + 1024u64 {
-            last = now
-            // Letters alone fill a link up to `FULL`. Beyond that it is copies that pile up.
-            some = pool_changes(p, mut late)
-            if vows.len() > 0u64 {
-                let had: std.Map<u64, bool> = std.Map.new()
-                for (key, _) in some { let _ = had.insert(key, true) }
-                for k in 0u64..vows.len() { if had.contains(vows[k].key) { vows[k].sent = true } }
-            }
-        }
-        if some.len() == 0u64 && vows.len() == 0u64 { continue }
-        let old = std.mem.take(mut vows)
-        let lanes = w.core.with { mut c =>
-            changed(mut c, now / 1_000_000u64, for_all(some, oldest_release(c.net), mut c.stuck))
-            let l = flush(w, mut c, udp, p)
-            settle_vows(p, c, old, mut vows)
-            l
-        }
-        write_out(w, lanes)
-    }
-}
-
-/// Makes the calls whose time has come, and keeps the others in `on`.
-priv fn settle_vows<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, c: Grid, old: Vec<Vow>, mut on: Vec<Vow>) {
-    for v in old {
-        if !v.sent {
-            // Its place may have been emptied since. Then it has gone where its shard went.
-            if place_of(p, v.key) == NOBODY { keep_vow(p, v) } else { on.push(v) }
-            continue
-        }
-        let .Some(m) = v.mark else {
-            let m = mark_of(c, v.key)
-            if m is .None { keep_vow(p, v) } else { on.push(Vow { key: v.key, call: v.call, sent: true, mark: m }) }
-            continue
-        }
-        match mark_passed(c, v.key, m) {
-            .Some(true) => keep_vow(p, v)
-            .Some(false) => on.push(v)
-            .None => {
-                // It has another keeper now, or none: once more.
-                let i = place_of(p, v.key)
-                if i == NOBODY { keep_vow(p, v); continue }
-                list_change(p, outside(p), i)
-                on.push(Vow { key: v.key, call: v.call, sent: false, mark: .None })
-            }
-        }
-    }
-}
-
-priv fn keep_vow<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, v: Vow) { call(p, v.call); lower(p.posted, 1u64) }
-
 priv const FULL: u64 = 16_384u64
 /// The most that waits on any one link.
 priv fn jam(w: Wire) -> u64 { w.core.with { mut c => let n = 0u64; for m in c.net.members { n = std.num.max(n, m.link.waiting.len()) }; n } }
@@ -796,7 +705,6 @@ pub fn serve<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
         ts.push(fork { tick_loop(w, udp, p) })
         ts.push(fork { away_loop(w, udp, p) })
         ts.push(fork { back_loop(w, udp, p) })
-        ts.push(fork { copy_loop(w, udp, p) })
         ts.push(fork { call_loop(w, udp, p) })
         for g in 0u64..GUESTS { ts.push(fork { guest_loop(w, g, queue, udp, tcp, p) }) }
         dial_loop(w, mut go, udp, p)

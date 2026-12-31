@@ -31,7 +31,7 @@ kind: ConfigMap
 metadata: { name: agents }
 data:
   agents.json: |
-    {"talks": "/shared/talks", "folders": ["/shared/work"], "model": "claude-code", "check": "true", "claude": {"token": "/claude/token"}}
+    {"records": "/records/agents.db", "copies": 3, "folders": ["/shared/work"], "model": "claude-code", "check": "true", "claude": {"token": "/claude/token"}}
 ---
 # All pods work on the same files, so this has to be storage that many can write to at once (NFS, EFS, Filestore, Azure Files).
 apiVersion: v1
@@ -72,9 +72,13 @@ spec:
             - { name: claude, mountPath: /claude, readOnly: true }      # a folder and not a subPath, or another token would not get here
             - { name: group, mountPath: /secrets, readOnly: true }
             - { name: shared, mountPath: /shared }
+            - { name: records, mountPath: /records }      # a disk for each pod, that is there again when the pod is
       volumes:
         - { name: node, emptyDir: {} }
         - { name: config, configMap: { name: agents } }
         - { name: claude, secret: { secretName: claude, defaultMode: 0440 } }
         - { name: group, secret: { secretName: agents-group, defaultMode: 0440 } }
         - { name: shared, persistentVolumeClaim: { claimName: agents-shared } }
+  volumeClaimTemplates:
+    - metadata: { name: records }
+      spec: { accessModes: [ReadWriteOnce], resources: { requests: { storage: 5Gi } } }

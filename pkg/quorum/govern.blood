@@ -33,7 +33,7 @@ fn plan(mut n: Node, now: u64) -> Option<Crew> {
         let (m, old) = n.joins.remove(0) catch { _ => break }
         if old != 0 && old != n.me && !n.lost.contains(old) { n.lost.push(old) }
         let known = false
-        for i in 0..all.len() { if all[i].id == m.id { known = true; if all[i].addr != m.addr || all[i].place != m.place { all[i].addr = m.addr.clone(); all[i].place = m.place.clone(); return .Some(Crew { all }) } } }
+        for i in 0..all.len() { if all[i].id == m.id { known = true; if all[i].machine != m.machine || all[i].place != m.place { all[i].machine = m.machine; all[i].place = m.place.clone(); return .Some(Crew { all }) } } }
         if !known { let x = m.clone(); x.votes = false; all.push(x); return .Some(Crew { all }) }
     }
     // Those who stay, and the spare that brings most places in.

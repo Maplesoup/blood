@@ -253,7 +253,7 @@ pub fn book_copy(from: str, to: str) needs { std.sys.Fs } fails { Broken } {
     ended?
 }
 /// Makes a new group of what is in a backup, which begins with this machine alone. The others join it if they have nothing.
-pub fn book_restore(backup: str, file: str, addr: str, place: str, me: u64, group: u64) needs { std.sys.Fs } fails { Broken } {
+pub fn book_restore(backup: str, file: str, machine: u64, place: str, me: u64, group: u64) needs { std.sys.Fs } fails { Broken } {
     book_copy(backup, file)?
     let b = book_open(file)?
     let ended: Result<(), Broken> = try {
@@ -261,7 +261,7 @@ pub fn book_restore(backup: str, file: str, addr: str, place: str, me: u64, grou
         let term = if at + 1 == std.num.max(fact(b, "first"), 1) { fact(b, "before") } else { let r = ask_db(mut b, "SELECT term FROM list WHERE at = ?1", [int(at)])?; num(r, 0, 0) }
         run(mut b, "DELETE FROM list", [])?
         for (k, v) in [("me", me), ("group", group), ("vote", 0u64), ("first", at + 1), ("before", term), ("last", at)] { set_fact(mut b, k, v)? }
-        set_base(mut b, Crew { all: [Member { id: me, addr: addr.clone(), place: place.clone(), votes: true }] })?
+        set_base(mut b, Crew { all: [Member { id: me, machine, place: place.clone(), votes: true }] })?
         let _ = b.db.exec("COMMIT") catch { e => fail broken(e) }
         b.open = false
     }

@@ -16,19 +16,28 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: actions/cache@v4
+        id: had
+        with:
+          path: ${{ runner.temp }}/blood-dev-build
+          key: blood-proto-${{ hashFiles('compiler/**', 'std/**') }}
       - name: Make room
+        if: steps.had.outputs.cache-hit != 'true'
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
           sudo swapoff -a || true
           sudo fallocate -l 12G /swap-proto && sudo chmod 600 /swap-proto && sudo mkswap /swap-proto && sudo swapon /swap-proto
           nproc; free -m; df -h /
       - uses: ./.github/actions/install-clang-23
+        if: steps.had.outputs.cache-hit != 'true'
       - name: Fetch the pinned compiler
+        if: steps.had.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           bash .github/release/seed.sh linux-x86_64
           find "$RUNNER_TEMP/seed" -maxdepth 3 | head -20
       - name: Build
+        if: steps.had.outputs.cache-hit != 'true'
         env:
           BLOOD_JOBS: 2
         run: |
@@ -82,3 +91,53 @@ jobs:
             echo "== $t"; "$B" test "$t" 2>&1 | tail -60 | cut -c1-600; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
           done
           exit $fail
+  # Only when the commit message says [checks]: our own packages, and whole programs that are killed, cut short and upgraded.
+  checks:
+    needs: build
+    if: contains(github.event.head_commit.message, '[checks]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        run:
+          - blood test pkg/actors
+          - blood test pkg/quorum pkg/door
+          - blood test pkg/web
+          - blood test pkg/agents
+          - blood test pkg/sandbox
+          - sh apps/release/check.sh
+          - sh apps/release/check_actors.sh
+          - sh apps/release/check_nodes.sh
+          - sh apps/quorum/check.sh
+          - sh apps/agents/check.sh
+          - sh apps/agents/check_claude.sh
+          - sh apps/agents/check_elsewhere.sh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-clang-23
+        with:
+          packages: clang-23 lld-23 llvm-23
+      - uses: actions/download-artifact@v4
+        with:
+          name: blood-proto
+          path: ${{ runner.temp }}
+      - name: Run
+        env:
+          BLOOD_JOBS: 4
+          RUN: ${{ matrix.run }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"; mv "$RUNNER_TEMP/blood-dev-build" "$RUNNER_TEMP/bin/blood"; chmod +x "$RUNNER_TEMP/bin/blood"
+          export PATH="$RUNNER_TEMP/bin:/usr/lib/llvm-23/bin:$PATH"
+          sudo apt-get install -y bubblewrap ripgrep > /dev/null; sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          set -o pipefail; $RUN 2>&1 | tee "$RUNNER_TEMP/out.log" | cut -c1-600
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: failed-${{ strategy.job-index }}
+          path: |
+            ${{ runner.temp }}/out.log
+            /tmp/*/n*/run.log
+          retention-days: 3
