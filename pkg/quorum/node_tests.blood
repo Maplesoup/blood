@@ -1,0 +1,4 @@
+namespace quorum
+
+test "whatever goes wrong, what was saved is there once and everywhere" { for seed in 1u64..7u64 { let (_, bad) = play(seed, false); assert bad.is_empty() } }
+test "a record that rots is found and made good" { for seed in 1u64..3u64 { let (_, bad) = play(seed, true); assert bad.is_empty() } }

@@ -1,0 +1,99 @@
+/// What the leader sees to by itself: who is a member, and whether all have the same.
+///
+/// Members change only once the change before is agreed on, and while votes go over it takes most of the old ones and most of the new ones. Nobody gets a vote before it has
+/// all that there is.
+namespace quorum
+
+fn join(mut n: Node, me: Member, was: u64) { if n.role is .Leads && n.joins.len() < 100 && !n.joins.any({ j => j.0.id == me.id }) { n.joins.push((me.clone(), was)) } }
+
+fn here(n: Node, id: u64, now: u64) -> bool { if id == n.me { return true }; for p in n.peers { if p.id == id { return now - p.heard < 2 * PATIENCE } }; false }
+fn away(n: Node, id: u64, now: u64) -> bool { if id == n.me { return false }; if n.lost.contains(id) { return !here(n, id, now) }; for p in n.peers { if p.id == id { return now - p.heard > n.rules.gone } }; false }
+fn ready(n: Node, id: u64, now: u64) -> bool { for p in n.peers { if p.id == id { return here(n, id, now) && p.copy is .None && p.has + NEAR >= n.last } }; false }
+
+/// In how many places these are. Where nobody has said, each counts as one of its own.
+fn spread(v: Vec<Member>) -> u64 { let seen: Vec<str> = []; for m in v { let p = if m.place == "" { "#${m.id}" } else { m.place.clone() }; if !seen.contains(p) { seen.push(p) } }; seen.len() }
+
+fn govern(mut n: Node, now: u64) needs { Disk } fails { Broken } {
+    if now - n.governed < 500 { return }
+    n.governed = now
+    compare(mut n, now)?
+    if n.commit < n.began || n.members[n.members.len() - 1].0 > n.commit { return }
+    if plan(mut n, now) is .Some(crew) { add(mut n, .Members { crew }, now)? }
+}
+/// The next step, if there is one to take: whoever votes anew does so together with those who voted before, until that is agreed on.
+fn plan(mut n: Node, now: u64) -> Option<Crew> {
+    let all = members_of(n)
+    let voters: Vec<Member> = [m.clone() for m in all if m.votes]
+    let was = [m.id for m in voters]
+    if !before_in(n).is_empty() {
+        // The others have it now. Whoever is lost and votes no more is no member either.
+        return .Some(Crew { all: [m.clone() for m in all if m.votes || !away(n, m.id, now)] })
+    }
+    while !n.joins.is_empty() {
+        let (m, old) = n.joins.remove(0) catch { _ => break }
+        if old != 0 && old != n.me && !n.lost.contains(old) { n.lost.push(old) }
+        let known = false
+        for i in 0..all.len() { if all[i].id == m.id { known = true; if all[i].addr != m.addr || all[i].place != m.place { all[i].addr = m.addr.clone(); all[i].place = m.place.clone(); return .Some(Crew { all }) } } }
+        if !known { let x = m.clone(); x.votes = false; all.push(x); return .Some(Crew { all }) }
+    }
+    // Those who stay, and the spare that brings most places in.
+    let stay = [m.clone() for m in voters if !away(n, m.id, now)]
+    let (best, wide): (u64, u64) = (0, 0)
+    for m in all { if !m.votes && ready(n, m.id, now) { let v = stay.clone(); v.push(m.clone()); let w = spread(v); if w > wide { best = m.id; wide = w } } }
+    if best != 0 {
+        if voters.len() < n.rules.copies { return .Some(Crew { all: with(all, best, true), was }) }
+        if stay.len() < voters.len() && voters.len() == n.rules.copies { for m in voters { if !stay.any({ s => s.id == m.id }) { return .Some(Crew { all: with(with(all, best, true), m.id, false), was }) } } }
+        // Two of them are in one place, and it is in another.
+        if voters.len() == n.rules.copies && spread(voters) < voters.len() { let v = voters.clone(); for m in all { if m.id == best { v.push(m.clone()) } }; let (out, w) = widest(v, n.me); if w > spread(voters) && out != best && out != 0 { return .Some(Crew { all: with(with(all, best, true), out, false), was }) } }
+    }
+    if voters.len() > n.rules.copies { let out = if stay.len() < voters.len() { let x: u64 = 0; for m in voters { if !stay.any({ s => s.id == m.id }) { x = m.id } }; x } else { widest(voters, n.me).0 }; if out != 0 { return .Some(Crew { all: with(all, out, false), was }) } }
+    for m in all { if !m.votes && away(n, m.id, now) { let id = m.id; return .Some(Crew { all: [x.clone() for x in all if x.id != id] }) } }
+    .None
+}
+fn with(all: Vec<Member>, id: u64, votes: bool) -> Vec<Member> { let v = all.clone(); for i in 0..v.len() { if v[i].id == id { v[i].votes = votes } }; v }
+/// Which of these, but for `me`, can go so that the rest are in most places, and in how many.
+fn widest(v: Vec<Member>, me: u64) -> (u64, u64) {
+    let (out, wide): (u64, u64) = (0, 0)
+    for m in v { if m.id != me { let w = spread([x.clone() for x in v if x.id != m.id]); if w > wide { out = m.id; wide = w } } }
+    (out, wide)
+}
+
+/// Raft takes for granted that a disk gives back what was put there. So the records are compared, a part at a time, and who has something else than most is sent
+/// away to begin anew: one at a time, and only while all are there.
+fn compare(mut n: Node, now: u64) needs { Disk } fails { Broken } {
+    let open = n.comparing.clone()
+    if open is .Some(c) {
+        let all = members_of(n)
+        if c.sums.len() < all.len() && now - c.since < 5_000 { return }
+        n.comparing = .None
+        let v = [m.id for m in all if m.votes]
+        for i in 0..c.sums.len() {
+            let s = c.sums[i].1.clone()
+            let same: u64 = 0
+            for (by, x) in c.sums { if x == s && v.contains(by) { same += 1 } }
+            if same < most(v.len()) { continue }
+            for (by, x) in c.sums {
+                if x == s { continue }
+                if by == n.me { n.spoilt = true; return }
+                if now - n.mended > 60_000 && !v.any({ id => !here(n, id, now) }) { n.mended = now; say(mut n, by, .Mend); return }
+            }
+            return
+        }
+        return
+    }
+    if now - n.compared >= n.rules.compare && n.commit >= n.began { n.compared = now; n.part = (n.part + 1) % PARTS; add(mut n, .Compare { part: n.part }, now)? }
+}
+
+/// How things are, as the leader sees it.
+fn state_of(n: Node, now: u64, records: u64) -> State {
+    let all = members_of(n)
+    let voters = [m.clone() for m in all if m.votes]
+    let silent = [m.id for m in all if !here(n, m.id, now)]
+    let near = [m.clone() for m in voters if !silent.contains(m.id)]
+    let warnings: Vec<str> = []
+    if voters.len() < n.rules.copies { warnings.push("there are ${voters.len()} copies of the ${n.rules.copies} that there should be") }
+    if near.len() == most(voters.len()) && voters.len() > 1 { warnings.push("${near.len()} of ${voters.len()} are there: if one more goes away, nothing can be saved") }
+    let seen: Vec<str> = []
+    for m in near { if m.place != "" && !seen.contains(m.place) { seen.push(m.place.clone()); let rest = [x.id for x in near if x.place != m.place].len(); if rest < most(voters.len()) && rest + 1 < near.len() { warnings.push("if ${m.place} goes away, nothing can be saved: ${near.len() - rest} copies are there") } } }
+    State { leader: n.leader, term: n.term, at: n.commit, records, members: all, silent, warnings }
+}

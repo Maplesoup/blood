@@ -1,0 +1,126 @@
+/// How machines talk: over TCP, in pieces that begin with their length and a seal. Only who has the key of the group can make such a seal, and none fits twice. What is
+/// said can be read on the way: put a private network around it.
+namespace quorum
+
+/// What one connection carries. What is wanted gets a `Reply`, a `Mail` gets none.
+@derive(bind.Pack)
+enum Word {
+    /// `addr`: where the sender is to be found.
+    Mail { group: u64, addr: str, mail: Mail }
+    Write { id: u64, ops: Vec<Op> }
+    Ask { what: Look }
+    How
+    Who
+    /// Found a group of these, who have nothing yet.
+    Begin { group: u64, crew: Crew }
+}
+/// Who is there. `group` is 0 if it belongs to none yet. `sees`: those it would begin with, if all of them see the same. `base`: who the first ones were, while that is known.
+@derive(bind.Pack, std.Eq) struct About { group: u64, me: Member, leader: str, all: Vec<Member>, base: Crew, sees: Vec<u64> }
+@derive(bind.Pack) enum Answer { Reply { reply: Reply }, About { about: About }, Yes { yes: bool } }
+
+/// Bytes in one piece, more than any copy or load can have.
+const MOST_WIRE: u64 = 67_108_864
+struct Line { fd: std.os.Fd, poll: std.sys.Poller, addr: str, key: [u8; 32], sent: u64 = 0, got: u64 = 0, dials: bool, buf: std.bytes.Bytes }
+struct Cut { why: str }
+
+fn hang_up(move l: Line) needs { std.sys.Net, std.sys.Poll } { let Line { fd, poll, .. } = move l; let _ = try std.sys.Poll.close(mut poll); std.sys.Net.close_quiet(move fd) }
+fn ms_now() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64() / 1_000_000 }
+
+fn spoken(l: Line, n: u64, dials: bool, body: [u8]) -> [u8; 32] {
+    let h: Vec<u8> = []
+    h.push(if dials { 1u8 } else { 2u8 })
+    h.push_u64_le(n)
+    h.append_copy(std.hash.blake3_keyed(l.key, body).to_vec())
+    std.hash.blake3_keyed(l.key, h.view_of())
+}
+fn push_out(l: Line, b: [u8], until: u64) needs { std.sys.Net, std.sys.Clock } fails { Cut } {
+    let at: u64 = 0
+    while at < b.len {
+        let n = std.sys.Net.send_now(l.fd, b[at..b.len]) catch { _ => fail Cut { why: "${l.addr} has gone away" } }
+        at += n
+        if n == 0 { if ms_now() > until { fail Cut { why: "${l.addr} takes nothing" } }; std.sys.Clock.sleep(std.time.millis(1)) }
+    }
+}
+/// Reads until there are `n` bytes, or fails.
+fn pull_in(mut l: Line, n: u64, until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Cut } {
+    let events: Vec<std.sys.PollEvent> = []
+    while l.buf.len() < n {
+        let got = std.sys.Net.recv_now(l.fd, mut l.buf, std.num.max(n - l.buf.len(), 65_536)) catch { _ => fail Cut { why: "${l.addr} has gone away" } }
+        if got is .Some(x) { if x == 0 { fail Cut { why: "${l.addr} has hung up" } }; continue }
+        let now = ms_now()
+        if now >= until { fail Cut { why: "${l.addr} does not answer" } }
+        events.clear()
+        let _ = try std.sys.Poll.wait(mut l.poll, mut events, .Some((until - now) * 1_000_000))
+    }
+}
+fn speak<T: bind.Pack>(mut l: Line, x: T, until: u64) needs { std.sys.Net, std.sys.Clock } fails { Cut } {
+    let body = bytes_of(x)
+    let head: Vec<u8> = []
+    head.push_u64_le(body.len())
+    head.append_copy(spoken(l, l.sent, l.dials, body.view_of()).to_vec())
+    l.sent += 1
+    // In one go, as two small ones would wait for each other.
+    if body.len() < 65_536 { head.append_copy(body); push_out(l, head.view_of(), until)? } else { push_out(l, head.view_of(), until)?; push_out(l, body.view_of(), until)? }
+}
+fn listen_to<T: bind.Pack>(mut l: Line, until: u64) -> T needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Cut } {
+    pull_in(mut l, 40, until)?
+    let n: u64 = 0
+    for i in 0u64..8u64 { n |= l.buf.view_of()[i].to_u64() << (8 * i) }
+    if n > MOST_WIRE { fail Cut { why: "${l.addr} talks nonsense" } }
+    pull_in(mut l, 40 + n, until)?
+    let all = l.buf.view_of()
+    let seal = all[8..40].to_vec()
+    let body = all[40..40 + n].to_vec()
+    if !std.crypto.ct_eq(spoken(l, l.got, !l.dials, body.view_of()).to_vec().view_of(), seal.view_of()) { fail Cut { why: "${l.addr} has another key" } }
+    l.got += 1
+    let rest = all[40 + n..all.len].to_vec()
+    l.buf.clear()
+    l.buf.push_bytes(rest)
+    try { let r = bind.reader_with_limit(body.view_of(), MOST_WIRE)?; bind.Pack.unpack(body.view_of(), mut r)? } catch { _ => fail Cut { why: "${l.addr} talks nonsense" } }
+}
+/// Both say a number that they never said before, and what is sealed from then on counts on this connection only.
+fn meet(move fd: std.os.Fd, addr: str, key: [u8; 32], dials: bool, until: u64) -> Line needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } fails { Cut } {
+    let poll = std.sys.Poll.open() catch { _ => { std.sys.Net.close_quiet(move fd); fail Cut { why: "no more files can be opened" } } }
+    let l = Line { fd: move fd, poll: move poll, addr: addr.clone(), key, dials, buf: std.bytes.Bytes.new() }
+    let ended: Result<(), Cut> = try {
+        std.sys.Poll.register_fd(mut l.poll, l.fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable)) catch { _ => fail Cut { why: "$addr can not be watched" } }
+        let mine = std.sys.Random.bytes(16) catch { _ => fail Cut { why: "there is no chance here" } }
+        push_out(l, mine.view_of(), until)?
+        pull_in(mut l, 16, until)?
+        let theirs = l.buf.view_of()[0..16].to_vec()
+        let rest = l.buf.view_of()[16..l.buf.len()].to_vec()
+        l.buf.clear()
+        l.buf.push_bytes(rest)
+        let both: Vec<u8> = if dials { mine.clone() } else { theirs.clone() }
+        both.append_copy(if dials { theirs } else { mine })
+        l.key = std.hash.blake3_keyed(key, both.view_of())
+    }
+    if ended is .Err(e) { hang_up(move l); fail e.clone() }
+    move l
+}
+fn dial(addr: str, key: [u8; 32], wait: u64) -> Line needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.Clock } fails { Cut } {
+    let i = addr.rfind(":") catch { _ => fail Cut { why: "`$addr` is no address: it takes HOST:PORT" } }
+    let port = std.num.parse_u64(addr[i + 1..addr.len()].clone()) ?? 0
+    let host = addr[0..i].clone()
+    let ip = std.sys.Ipv4Addr.parse(host) catch { _ => { let all = std.sys.Dns.resolve(host) ?? []; let found: Option<std.sys.Ipv4Addr> = .None; for a in all { if found is .None { if (try std.sys.Ipv4Addr.parse(a)) is .Ok(x) { found = .Some(x) } } }; match found { .Some(x) => x, .None => fail Cut { why: "nobody knows where `$host` is" } } } }
+    let until = ms_now() + wait
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.v4(ip, port.to_u16()), .Some(std.os.Timespec { sec: (wait / 1_000).to_i64(), nsec: (wait % 1_000 * 1_000_000).to_i64() })) catch { _ => fail Cut { why: "$addr can not be reached" } }
+    meet(move fd, addr, key, true, until)?
+}
+/// One question and its answer, on a connection of its own.
+fn once_asked(addr: str, key: [u8; 32], w: Word, wait: u64) -> Answer needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.Clock } fails { Cut } {
+    let l = dial(addr, key, wait)?
+    let until = ms_now() + wait
+    let r: Result<Answer, Cut> = try { speak(mut l, w, until)?; listen_to(mut l, until)? }
+    hang_up(move l)
+    r?
+}
+/// What is made of whatever the group has in common, such as the text of a file.
+pub fn key_of_text(text: str) -> [u8; 32] { std.hash.blake3(std.bytes.of_str("quorum $text")) }
+/// Whether something comes within `ms`, be it the end.
+fn stirs(mut l: Line, ms: u64) -> bool needs { std.sys.Net, std.sys.Poll } {
+    if l.buf.len() > 0 { return true }
+    let events: Vec<std.sys.PollEvent> = []
+    if ms > 0 { let _ = try std.sys.Poll.wait(mut l.poll, mut events, .Some(ms * 1_000_000)) }
+    (try std.sys.Net.recv_now(l.fd, mut l.buf, 65_536)) is .Err(_) | .Ok(.Some(_))
+}

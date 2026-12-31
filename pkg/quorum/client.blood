@@ -1,0 +1,85 @@
+/// For programs: records that are there as long as most of the machines that keep them are.
+///
+///     let a = quorum.around(["10.0.0.1:7000", "10.0.0.2:7000"])
+///     provide { quorum.Quorum.Remote(a, key) } {
+///         Quorum.put("seats/12", bytes)?                       // the value from now on
+///         if Quorum.once("seats/12", bytes)? == .Other { .. }  // only if there is none: somebody else was first
+///         let v = Quorum.get("seats/12")?                      // what was saved last, whoever did
+///     }
+///
+/// When a call comes back it is saved, on most machines. `Away` means that nobody can tell: whatever was wanted may have been done, or be done a little later.
+namespace quorum
+
+@derive(std.Eq, std.Show) pub struct Away { why: str }
+
+pub shareable service Quorum {
+    /// All of it or nothing, and each once.
+    fn write(ops: Vec<Op>) -> Vec<Did> fails { Away }
+    /// As it is now, or later. In the order of their names. `after`: go on after this one.
+    fn look(what: Look) -> Vec<Row> fails { Away }
+    fn state() -> State fails { Away }
+}
+pub fn Quorum.put(key: str, value: Vec<u8>) needs { Quorum } fails { Away } { let _ = Quorum.write([.Put { key: key.clone(), value: value.clone() }])? }
+pub fn Quorum.once(key: str, value: Vec<u8>) -> Did needs { Quorum } fails { Away } { let d = Quorum.write([.Once { key: key.clone(), value: value.clone() }])?; if d.is_empty() { .Other } else { d[0] } }
+pub fn Quorum.drop(key: str) needs { Quorum } fails { Away } { let _ = Quorum.write([.Drop { key: key.clone() }])? }
+pub fn Quorum.get(key: str) -> Option<Vec<u8>> needs { Quorum } fails { Away } { let r = Quorum.look(.Get { key: key.clone() })?; if r.is_empty() { .None } else { .Some(r[0].value.clone()) } }
+/// All that begin with this, however many there are.
+pub fn Quorum.all(below: str) -> Vec<Row> needs { Quorum } fails { Away } { listed(below, true)? }
+pub fn Quorum.names(below: str) -> Vec<str> needs { Quorum } fails { Away } { [r.key.clone() for r in listed(below, false)?] }
+fn listed(below: str, values: bool) -> Vec<Row> needs { Quorum } fails { Away } {
+    let out: Vec<Row> = []
+    let most: u64 = if values { 200 } else { 5_000 }
+    loop { let r = Quorum.look(.List { below: below.clone(), after: if out.is_empty() { "" } else { out[out.len() - 1].key.clone() }, most, values })?; if r.is_empty() { return out }; out.append_cloned(r) }
+}
+
+/// How long to go on trying: longer than it takes to find another leader.
+const TRY: u64 = 30_000
+/// Connections that wait for the next question, and who led last.
+pub struct Calls { idle: std.sync.Channel<Line>, leader: std.sync.Mutex<str>, more: std.sync.Mutex<Vec<str>> }
+pub fn calls() -> Calls { Calls { idle: std.sync.Channel.new(16), leader: std.sync.Mutex.new(""), more: std.sync.Mutex.new([]) } }
+pub fn calls_drop(move c: Calls) needs { std.sys.Net, std.sys.Poll } { let Calls { idle, leader, more } = move c; for l in move (std.sync.Channel.into_vec(move idle)) { hang_up(move l) }; let _ = std.sync.Mutex.into_inner(move leader); let _ = std.sync.Mutex.into_inner(move more) }
+
+/// Asks whoever leads, and goes on asking until there is an answer. The same `w` may be asked many times.
+fn asked_until(a: Around, c: Calls, key: [u8; 32], w: Word) -> Reply needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.Clock } fails { Away } {
+    let until = ms_now() + TRY
+    let to = c.leader.with { mut l => l.clone() }
+    let (turn, why): (u64, str) = (0, "nobody is there")
+    while ms_now() < until && !a.ended() {
+        if to == "" {
+            let all = a.seeds.with { mut v => v.clone() }
+            let more = c.more.with { mut m => m.clone() }
+            for x in more { if !all.contains(x) { all.push(x.clone()) } }
+            if all.is_empty() { std.sys.Clock.sleep(std.time.millis(100)); continue }
+            // One after another, and after each round a little rest.
+            if turn != 0 && turn % all.len() == 0 { std.sys.Clock.sleep(std.time.millis(100)) }
+            to = all[turn % all.len()].clone()
+            turn += 1
+        }
+        let r = try on_line(c, to, key, w)
+        match r {
+            .Ok(.Reply { reply: .Not { leader } }) => { why = "nobody leads"; if leader != "" && leader != to { to = leader.clone() } else { to = "" } }
+            .Ok(.Reply { reply: .Unsure }) => { why = "the one that led has gone"; to = "" }
+            .Ok(.Reply { reply }) => { c.leader.with { mut l => l = to.clone() }; if reply is .State { state } { c.more.with { mut m => m = [x.addr.clone() for x in state.members] } }; return reply }
+            .Ok(_) => to = ""
+            .Err(e) => { why = e.why.clone(); to = "" }
+        }
+    }
+    c.leader.with { mut l => l = "" }
+    fail Away { why }
+}
+fn waiting(c: Calls, to: str) -> Option<Line> needs { std.sys.Net, std.sys.Poll } {
+    while move (c.idle.try_recv()) is .Ok(x) { let l = move x; if l.addr == to && !stirs(mut l, 0) { return .Some(move l) }; hang_up(move l) }
+    .None
+}
+fn on_line(c: Calls, to: str, key: [u8; 32], w: Word) -> Answer needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.Clock } fails { Cut } {
+    let line = match move (waiting(c, to)) { .Some(x) => move x, .None => dial(to, key, 1_500)? }
+    let until = ms_now() + 9_000
+    let r: Result<Answer, Cut> = try { speak(mut line, w, until)?; listen_to(mut line, until)? }
+    if r is .Ok(_) { match move (c.idle.try_send(move line)) { .Ok(_) => (), .Err(.Full { item }) => hang_up(move item), .Err(.Closed { item }) => hang_up(move item) } } else { hang_up(move line) }
+    r?
+}
+pub layer Quorum.Remote(a: Around, c: Calls, key: [u8; 32]): Quorum needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.Clock } {
+    fn write(ops: Vec<Op>) -> Vec<Did> fails { Away } { match asked_until(a, c, key, .Write { id: number(), ops: ops.clone() })? { .Done { did } => did, _ => fail Away { why: "that was no answer" } } }
+    fn look(what: Look) -> Vec<Row> fails { Away } { match asked_until(a, c, key, .Ask { what: what.clone() })? { .Found { rows } => rows, _ => fail Away { why: "that was no answer" } } }
+    fn state() -> State fails { Away } { match asked_until(a, c, key, .How)? { .State { state } => state, _ => fail Away { why: "that was no answer" } } }
+}

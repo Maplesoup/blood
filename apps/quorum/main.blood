@@ -1,0 +1,133 @@
+/// The command `quorum`: keeps a copy, and reads and writes records from anywhere.
+namespace quorumapp
+
+const USAGE: str = "quorum serve --file FILE --addr HOST:PORT --near HOST:PORT[,..] --key FILE [--place NAME] [--copies 3] [--gone SECONDS] [--backup FOLDER] [--backup-every SECONDS]
+quorum put NAME VALUE | once NAME VALUE | get NAME | drop NAME | list [BEGINNING] | state      each with --near and --key
+quorum restore BACKUP --file FILE --addr HOST:PORT        makes a new group of a backup
+quorum sim FROM TO [rot]                                  tries it with pretended machines and trouble\n"
+
+pub fn main() -> u8 needs { std.sys.Host } { provide { std.tasks.PoolTasks } { begun() } }
+fn begun() -> u8 needs { std.sys.Host, std.tasks.Tasks } {
+    let args: Vec<str> = [b.to_str() ?? "" for b in std.os.args_bytes()]
+    let (words, more): (Vec<str>, Map<str, str>) = ([], Map.new())
+    let i: u64 = 0
+    while i < args.len() { if args[i].starts_with("--") { more.insert(args[i][2..args[i].len()].clone(), if i + 1 < args.len() { args[i + 1].clone() } else { "" }); i += 2 } else { words.push(args[i].clone()); i += 1 } }
+    if words.is_empty() { return wrong(USAGE) }
+    if words[0] == "sim" && words.len() > 2 { return sim(words) }
+    let key = quorum.key_of_text((std.sys.Fs.read_text(more.lookup("key") ?? "") ?? "").trim())
+    let near = [x.clone() for x in (more.lookup("near") ?? "").split(",") if x != ""]
+    match words[0] {
+        "serve" => {
+            if !more.contains("file") || !more.contains("addr") || !more.contains("key") { return wrong(USAGE) }
+            let a = quorum.around(near)
+            let s = quorum.Spec { file: more.lookup("file") ?? "", addr: more.lookup("addr") ?? "", place: more.lookup("place") ?? "", key, copies: n(more, "copies", 3), gone: n(more, "gone", 300), backup: more.lookup("backup") ?? "", backup_every: n(more, "backup-every", 3_600), compare: n(more, "compare", 10_000) }
+            let r = quorum.serve(s, a)
+            quorum.around_drop(move a)
+            if r is .Err(why) { return wrong("$why\n") }
+            0
+        }
+        "restore" => {
+            if words.len() < 2 || !more.contains("file") || !more.contains("addr") { return wrong(USAGE) }
+            let me = std.sys.Clock.wall().ns.to_u64() >> 10
+            if std.sys.Fs.exists(more.lookup("file") ?? "") ?? true { return wrong("there is such a file already\n") }
+            match try quorum.book_restore(words[1], more.lookup("file") ?? "", more.lookup("addr") ?? "", more.lookup("place") ?? "", me, me ^ 0x5bd1_e995u64) { .Ok(_) => 0, .Err(e) => wrong("${e.why}\n") }
+        }
+        _ => {
+            let a = quorum.around(near)
+            let c = quorum.calls()
+            let r = if words[0] == "hammer" { hammer(n(more, "writers", 8), n(more, "seconds", 10), a, c, key) } else { told(words, a, c, key) }
+            quorum.calls_drop(move c)
+            quorum.around_drop(move a)
+            r
+        }
+    }
+}
+fn n(more: Map<str, str>, name: str, other: u64) -> u64 { std.num.parse_u64(more.lookup(name) ?? "") ?? other }
+fn wrong(t: str) -> u8 needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_err_bytes(t); 1 }
+fn said(t: str) -> u8 needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(t); 0 }
+fn told(words: Vec<str>, a: quorum.Around, c: quorum.Calls, key: [u8; 32]) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let (name, value) = (if words.len() > 1 { words[1].clone() } else { "" }, if words.len() > 2 { std.bytes.of_str(words[2]).view_of().to_vec() } else { [] })
+    provide { quorum.Quorum.Remote(a, c, key) } {
+        try {
+            match words[0] {
+                "put" => { quorum.Quorum.put(name, value)?; 0u8 }
+                "once" => if quorum.Quorum.once(name, value)? == .Ok { 0u8 } else { wrong("there is another one already\n") }
+                "drop" => { quorum.Quorum.drop(name)?; 0u8 }
+                "get" => match quorum.Quorum.get(name)? { .Some(v) => said("${std.text.from_utf8(v) ?? "(not text)"}\n"), .None => wrong("there is none\n") }
+                "list" => { for k in quorum.Quorum.names(name)? { let _ = said("$k\n") }; 0u8 }
+                "state" => {
+                    let s = quorum.Quorum.state()?
+                    let _ = said("${s.records} records, entry ${s.at}, term ${s.term}\n")
+                    for m in s.members { let _ = said("${m.addr}${if m.place == "" { "" } else { " in ${m.place}" }}${if m.id == s.leader { ", leads" } else if m.votes { "" } else { ", spare" }}${if s.silent.contains(m.id) { ", SILENT" } else { "" }}\n") }
+                    for w in s.warnings { let _ = said("! $w\n") }
+                    0u8
+                }
+                "bench" => bench(value.len())?
+                _ => wrong(USAGE)
+            }
+        } catch { e => wrong("${e.why}\n") }
+    }
+}
+/// How long saving takes, one after another and from many at once.
+fn bench(_n: u64) -> u8 needs { quorum.Quorum, std.sys.Clock, std.sys.Stdio } fails { quorum.Away } {
+    let v: Vec<u8> = [7u8; 1_000].to_vec()
+    let t = std.sys.Clock.wall().ns
+    for i in 0u64..200u64 { quorum.Quorum.put("bench/$i", v)? }
+    let one = std.sys.Clock.wall().ns - t
+    let t = std.sys.Clock.wall().ns
+    for i in 0u64..200u64 { let _ = quorum.Quorum.get("bench/$i")? }
+    let read = std.sys.Clock.wall().ns - t
+    said("a save ${one / 200_000} us, a read ${read / 200_000} us\n")
+}
+/// Many write at once, each what nobody has written yet, whatever happens to the machines. In the end all that was said to be saved has to be there.
+fn hammer(writers: u64, seconds: u64, a: quorum.Around, c: quorum.Calls, key: [u8; 32]) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    provide { quorum.Quorum.Remote(a, c, key) } {
+        let run = std.sys.Clock.wall().ns.to_u64() / 1_000_000
+        let until = run + seconds * 1_000
+        let ends: std.sync.Mutex<Vec<(u64, u64, u64)>> = std.sync.Mutex.new([])
+        scope {
+            let ts: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
+            for w in 0..writers {
+                ts.push(fork {
+                    let (n, longest, lost): (u64, u64, u64) = (0, 0, 0)
+                    while std.sys.Clock.wall().ns.to_u64() / 1_000_000 < until {
+                        let began = std.sys.Clock.wall().ns.to_u64() / 1_000_000
+                        // Somebody else can not have written that: it is there if this one wrote it before.
+                        match try quorum.Quorum.write([.Once { key: "$run/$w/${100_000 + n}", value: std.bytes.of_str("$n").view_of().to_vec() }, .Put { key: "$run/last/$w", value: std.bytes.of_str("$n").view_of().to_vec() }]) { .Ok(did) => { if did[0] != .Ok { lost += 1 }; n += 1 }, .Err(_) => () }
+                        longest = std.num.max(longest, std.sys.Clock.wall().ns.to_u64() / 1_000_000 - began)
+                    }
+                    ends.with { mut e => e.push((w, n, longest)) }
+                    if lost > 0 { ends.with { mut e => e.push((w, 999_999_999, 0)) } }
+                })
+            }
+            for t in move ts { std.tasks.Task.join_ok(move t) }
+        }
+        let all = std.sync.Mutex.into_inner(move ends)
+        let (sum, longest, missing): (u64, u64, u64) = (0, 0, 0)
+        for (w, n, l) in all {
+            sum += n
+            longest = std.num.max(longest, l)
+            let there = quorum.Quorum.names("$run/$w/") catch { e => return wrong("${e.why}\n") }
+            // One more may have been written without anybody hearing of it.
+            if there.len() < n || there.len() > n + 1 { missing += 1 }
+            for i in 0..std.num.min(n, there.len()) { if there[i] != "$run/$w/${100_000 + i}" { missing += 1 } }
+            let last = quorum.Quorum.get("$run/last/$w") catch { e => return wrong("${e.why}\n") }
+            if last is .Some(v) { let t = std.num.parse_u64(std.text.from_utf8(v) ?? "") ?? 0; if t + 1 != n && t != n { missing += 1 } } else if n > 0 { missing += 1 }
+        }
+        let _ = said("$sum saved, ${sum / seconds} each second, the longest took $longest ms, $missing missing\n")
+        if missing == 0 && sum > 0 { 0 } else { 1 }
+    }
+}
+fn sim(words: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    let from = std.num.parse_u64(words[1].clone()) ?? 0
+    let to = std.num.parse_u64(words[2].clone()) ?? 0
+    let bad_ones: u64 = 0
+    for seed in from..to {
+        let (story, bad) = quorum.play(seed, words.len() > 3)
+        if !bad.is_empty() { bad_ones += 1 }
+        if !bad.is_empty() || seed < from + 3 { let _ = said("seed $seed: $story\n") }
+        for b in bad { let _ = said("  $b\n") }
+    }
+    let _ = said("$bad_ones of ${to - from} went wrong\n")
+    if bad_ones == 0 { 0 } else { 1 }
+}
