@@ -9,12 +9,10 @@ pub shareable service Outside {
     fn put(agent: u64, i: Input) -> bool
     /// The same for something that another agent is to do, and what came of it once it has.
     fn help(agent: u64, i: Input) -> Option<str>
-    /// Call `call` of agent `to` has ended.
-    fn end(to: u64, call: str, text: str) -> bool
     fn append(agent: u64, seq: u64, events: Vec<Event>) -> Wrote
     fn read(agent: u64) -> Option<Saved>
-    /// These have been dealt with. Once all have, nobody needs to wake it any more.
-    fn settle(agent: u64, keys: Vec<str>) -> bool
+    /// These have been dealt with, and how that ended. Once all have, nobody needs to wake it any more.
+    fn settle(agent: u64, ended: Vec<(str, str)>) -> bool
     /// How piece `item` of `work` ended, and all that is known of `work`: so that nothing that is done is done again.
     fn keep(work: u64, item: u64, ok: bool, text: str) -> bool
     fn kept(work: u64) -> Option<Vec<(u64, bool, str)>>
@@ -43,14 +41,22 @@ pub shareable service Store {
 pub layer Outside.Live(place: u64): Outside needs { Store } {
     fn put(agent: u64, i: Input) -> bool { Store.put(agent, i) }
     fn help(agent: u64, i: Input) -> Option<str> {
-        if Store.kept(number_for(i.back, i.call)) is .Some(v) { if !v.is_empty() { return .Some(v[0].2.clone()) } }
+        if Store.kept(number_for(0, i.key)) is .Some(v) { if !v.is_empty() { return .Some(v[0].2.clone()) } }
         let _ = Store.put(agent, i)
         .None
     }
-    fn end(to: u64, call: str, text: str) -> bool { if !Store.keep(number_for(to, call), 0, true, text) { return false }; Store.nudge(to); true }
     fn append(agent: u64, seq: u64, events: Vec<Event>) -> Wrote { Store.append(agent, seq, events) }
     fn read(agent: u64) -> Option<Saved> { Store.read(agent) }
-    fn settle(agent: u64, keys: Vec<str>) -> bool { Store.settle(agent, keys) }
+    fn settle(agent: u64, ended: Vec<(str, str)>) -> bool {
+        // What another agent asked for has its number before a `/`, and that one finds here what came of it.
+        for (key, end) in ended {
+            let i = key.find("/") ?? { continue }
+            if !Store.keep(number_for(0, key), 0, true, end) { return false }
+            let from = std.num.parse_u64(key[0..i].clone()) ?? 0
+            if from != 0 { Store.nudge(from) }
+        }
+        Store.settle(agent, [k.clone() for (k, _) in ended])
+    }
     fn keep(work: u64, item: u64, ok: bool, text: str) -> bool { Store.keep(work, item, ok, text) }
     fn kept(work: u64) -> Option<Vec<(u64, bool, str)>> { Store.kept(work) }
     fn here() -> u64 { place }

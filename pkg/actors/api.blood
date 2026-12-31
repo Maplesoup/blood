@@ -212,9 +212,12 @@ pub fn Context.pay<S, R: bind.Pack>(mut c: Context<S>, owed: Owed<R>, x: R) {
     note(mut c.raw, .Pay { to: owed.to })
     let bytes: Vec<u8> = []
     bind.Pack.pack(answer(x), mut bytes.items)
+    // `pour` counts on a number in whatever is sent.
+    pack_in_word(mut c.raw.data, 0u64)
     pack_in_blob(mut c.raw.data, move bytes)
 }
 priv fn paid_in(mut data: Parcel) -> Answer needs { Room } {
+    let _ = unpack_from_word(mut data)
     let b = unpack_from_blob(mut data)
     if b.len() > 0u64 { Room.detach(b.view_of()) }
     answer_read(b)
@@ -489,7 +492,7 @@ pub fn blob_buffer(b: Vec<u8>) -> [u8] { b.view_of() }
         i += 1u64
         match s {
             .To { key } => { let msg: M = Protocol.read(mut data); if out.step is .None { out.send(key, move msg) } else { out.steps.push(.Mail { mail: Mail<M> { key, msg } }) } }
-            .Pay { to } => { let b = unpack_from_blob(mut data); out.then(.Pay { given: Given { to, answer: answer_read(b) } }) }
+            .Pay { to } => { let _ = unpack_from_word(mut data); let b = unpack_from_blob(mut data); out.then(.Pay { given: Given { to, answer: answer_read(b) } }) }
             .Later { ns } => out.then(.Ask { ask: Ask<M> { what: .Wait, within: ns, otherwise: Protocol.read(mut data) } })
             .Ask { key, ns } => {
                 let question: M = Protocol.read(mut data)

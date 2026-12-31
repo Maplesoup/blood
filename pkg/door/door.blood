@@ -13,20 +13,24 @@ pub fn serve(folder: str, over: || -> bool from {}, answer: |Vec<str>| -> Said f
     let _ = try std.sys.Fs.make_dir_all(folder)
     let todo: std.sync.Channel<str> = std.sync.Channel.new(0)
     scope {
+        let w = fork { watch(folder, over, todo) }
         let ts: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
         for _ in 0u64..4u64 { ts.push(fork { loop { let name = todo.recv() catch { _ => break }; answered(folder, name, answer) } }) }
-        while !over() {
-            for e in std.sys.Fs.list(folder) ?? [] {
-                if !e.name.starts_with("ask-") { continue }
-                let name = e.name[4u64..e.name.len()].clone()
-                if (try std.sys.Fs.rename("$folder/${e.name}", "$folder/got-$name")) is .Ok(_) { let _ = todo.try_send(name) }
-            }
-            std.sys.Clock.sleep(std.time.millis(5))
-        }
+        std.tasks.Task.join_ok(move w)
         todo.close()
         for t in move ts { std.tasks.Task.join_ok(move t) }
     }
     std.sync.Channel.release<str>(move todo)
+}
+fn watch(folder: str, over: || -> bool from {}, todo: std.sync.Channel<str>) needs { std.sys.Fs, std.sys.Clock } {
+    while !over() {
+        for e in std.sys.Fs.list(folder) ?? [] {
+            if !e.name.starts_with("ask-") { continue }
+            let name = e.name[4u64..e.name.len()].clone()
+            if (try std.sys.Fs.rename("$folder/${e.name}", "$folder/got-$name")) is .Ok(_) { let _ = todo.try_send(name) }
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
 }
 fn answered(folder: str, name: str, answer: |Vec<str>| -> Said from {}) needs { std.sys.Fs } {
     let b = std.sys.Fs.read("$folder/got-$name") ?? { return }

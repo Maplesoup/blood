@@ -86,11 +86,9 @@ pub service Agents {
         let events = std.mem.take(mut s.saving)
         s.seq += 1
         for e in events {
-            let owed = s.talk.owed.clone()
             s.talk.take(e)
             if e is .Began { calls } { s.fresh = calls.clone() }
             if e is .Step { .. } { s.fresh = [think_call(s.talk.steps)] }
-            if e is .Over { .. } { for i in owed { if i.back != 0 { ctx.send(ctx.me, Agents.msg_owe(i.back, i.call.clone(), s.talk.ended(i.key) ?? "")) } } }
         }
         go(mut s, mut ctx)
     }
@@ -152,9 +150,6 @@ pub service Agents {
         if !(reply is .Got(true)) { s.sent.retain { c => c != call }; ctx.after(std.time.seconds(1), Agents.msg_poke()); return }
         if s.known { end_call(mut s, call, "It has been told.", false); go(mut s, mut ctx) }
     }
-    /// Has it saved how the call of agent `to` ended, which finds it there.
-    fn owe(_s: Mind, to: u64, call: str, end: str, mut ctx: actors.Context<Mind>) { ctx.run(Outside.job_end(to, call.clone(), end.clone()), SAVE, Agents.then_owed(to, call.clone(), end.clone())) }
-    fn owed(_s: Mind, reply: actors.Reply<bool>, to: u64, call: str, end: str, mut ctx: actors.Context<Mind>) { if !(reply is .Got(true)) { ctx.after(std.time.seconds(1), Agents.msg_owe(to, call.clone(), end.clone())) } }
     fn settled(mut s: Mind, reply: actors.Reply<bool>, keys: Vec<str>) { if reply is .Got(true) { for k in keys { if !s.settled.contains(k) { s.settled.push(k.clone()) } } } }
 
     /// What it has been through, or nothing if it has yet to read that.
@@ -198,9 +193,9 @@ fn go(mut s: Mind, mut ctx: actors.Context<Mind>) {
             }
             .Run { calls } => for c in calls { if !s.sent.contains(c.id) { s.sent.push(c.id.clone()); hand_out(mut s, c, mut ctx) } }
             .Rest => {
-                let keys: Vec<str> = []
-                for (k, _) in s.talk.heard.entries() { if !s.settled.contains(k) { keys.push(k.clone()) } }
-                if !keys.is_empty() { ctx.run(Outside.job_settle(ctx.me.number, keys), SAVE, Agents.then_settled(keys)) }
+                let ended: Vec<(str, str)> = []
+                for (k, end) in s.talk.heard.entries() { if !s.settled.contains(k) { ended.push((k.clone(), end.clone())) } }
+                if !ended.is_empty() { let keys: Vec<str> = [k.clone() for (k, _) in ended]; ctx.run(Outside.job_settle(ctx.me.number, ended), SAVE, Agents.then_settled(keys)) }
             }
         }
     }

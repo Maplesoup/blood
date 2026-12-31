@@ -326,7 +326,7 @@ priv fn root_of(mut p: Plan, k: Known2, kept: Vec<Where>) -> (str, str) {
     (root, root_package(p))
 }
 priv fn root_package(p: Plan) -> str {
-    let deps = "Dep { name: \"release\" }, Dep { name: \"${p.pack}\", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }"
+    let deps = "Dep { name: \"release\" }, Dep { name: \"${p.pack}\", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }"
     for d in p.packages { deps.push(", Dep { name: \"$d\", allow_ffi: true }") }
     let symbols = "\"blood_library\""
     for s in p.symbols { symbols.push(", \"$s\"") }
