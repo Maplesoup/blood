@@ -254,6 +254,8 @@ priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(n * 1_000_000u64) }
             scope {
                 let s = fork { let _ = try actors.serve(p, w, udp, tcp) }
                 let io = fork { actors.job_run(p, 16u64) { job => Disk.perform(job) } }
+                // Before that it does not know which machine it is on.
+                while actors.wire_holds(w) == 0u64 { std.sys.Clock.sleep(std.time.millis(1)) }
                 accounts_open(p, std.num.max(Host.knob(7u64), 1u64), on)
                 let sent = payments == 0u64
                 let told = (0u64, 0u64, 0u64)

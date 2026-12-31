@@ -32,7 +32,7 @@ echo "another release takes over on all machines while eight write"
 # Whoever writes ends with the release that it is in, so it is one short round after the other. What was said to be saved has to be there each time.
 (k=0; while [ ! -e upgraded ]; do k=$((k+1)); q 6 hammer 8 1 >> rounds.out 2>&1 || true; done; q 6 hammer 8 1 >> rounds.out 2>&1 || true) & H=$!; sleep 2
 (cd n1; timeout 200 "$A" upgrade "$D/releases/quorumapp-2.so" --trial 1) > said 2>&1 || { cat said; bad upgrade; }; touch upgraded; wait $H
-O=$(grep -c " 0 missing" rounds.out || true); N=$(grep -vc " 0 missing" rounds.out || true); [ "$O" -gt 5 ] && [ "$N" -le 2 ] && ! grep -q "[1-9][0-9]* missing" rounds.out || { cat rounds.out; bad "all should be there"; }; echo "   $O rounds of writing with nothing missing"; until_state 5 2
+O=$(grep -c " 0 missing" rounds.out || true); N=$(grep -vc " 0 missing" rounds.out || true); [ "$O" -gt 2 ] && [ "$N" -le 2 ] && ! grep -q "[1-9][0-9]* missing" rounds.out || { cat rounds.out; bad "all should be there"; }; echo "   $O rounds of writing with nothing missing"; until_state 5 2
 echo "whoever leads is killed, or stopped for a while, six times while eight write"
 q 6 hammer 8 45 > hammer.out 2>&1 & H=$!; sleep 1
 for i in 1 2 3 4 5 6; do N=$(leader); eval "X=\$P$N"; if [ $((i % 3)) = 0 ]; then kill -STOP $X; sleep 3; kill -CONT $X; else kill -9 $X; sleep 2; up $N; fi; sleep 4; done

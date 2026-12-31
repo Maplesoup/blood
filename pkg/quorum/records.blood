@@ -99,6 +99,8 @@ pub service Records {
         for (tag, r) in o.done { if s.passed.remove(tag) is .Some(owed) { ctx.pay(owed, r.clone()) } }
         // Another life: what it saw before that may be long ago.
         if s.sight is .Some(v) { if v.about.me.id != o.sight.about.me.id { s.rounds = 0; s.met = []; s.sees = [] } }
+        // Whoever led may be stuck, or cut off, and not know it. What the new one gets twice it does once.
+        if o.sight.leader != 0 && !(s.sight is .Some(v) && v.leader == o.sight.leader) { for (tag, _) in s.wants.entries() { if !s.fresh.contains(tag) && !s.again.contains(tag) { s.fresh.push(tag) } } }
         s.sight = .Some(o.sight.clone())
         passed_on(mut s, mut ctx)
         if !s.todo.is_empty() { go_on(mut s, mut ctx) }

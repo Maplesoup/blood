@@ -178,7 +178,8 @@ Running some on one node, as in a test. The pool of one kind is an `actors.Pool<
     }
 
 `settle` waits until everything sent has been handled and answered, timers of up to a second included. The block runs among other tasks, so it returns what
-it finds and the test asserts on that. As a node, a pool is run by `serve` (see `apps/actordemo`).
+it finds and the test asserts on that. As a node, a pool is run by `system`, below, or by `serve` (see `apps/actordemo`): then start
+actors once `wire_holds` is not 0, as a pool does not know its machine before that.
 
 ## Testing
 
