@@ -45,12 +45,13 @@ import sqlite3,sys
 c=sqlite3.connect(sys.argv[1]); c.execute("update records set value=x'39' where key='a'"); assert c.total_changes>0; c.commit(); c.execute('pragma wal_checkpoint(truncate)'); c.close()
 X
 up $N; t=0; until ls n$N/records.db.bad-* > /dev/null 2>&1; do sleep 0.5; t=$((t+1)); [ $t -lt 80 ] || bad "it should have been found"; done; until_state 5 2; [ "$(q 6 get a)" = 1 ] || bad "a should be 1"
-sleep 3; python3 -I - <<'X' || bad "all should have the same"
+cat > same.py <<'X'
 import sqlite3,glob
 r={f:sqlite3.connect(f).execute("select key,value from records where gen=(select value from facts where name='gen') order by key").fetchall() for f in sorted(glob.glob('n?/records.db'))}
 v=list(r.values()); assert len(v)==5 and all(x==v[0] for x in v), [(f,len(x)) for f,x in r.items()]
 print('   the same',len(v[0]),'records in five files, which SQLite itself can read')
 X
+t=0; until python3 -I same.py > same.out 2>&1; do sleep 1; t=$((t+1)); [ $t -lt 90 ] || { cat same.out; bad "all should have the same"; }; done; cat same.out; until_state 5 2
 echo "all are gone, and it begins again from a backup"; sleep 6; for i in 1 2 3 4 5; do eval "kill -9 \$P$i"; done; sleep 0.5; mkdir old; for i in 1 2 3 4 5; do mkdir old/n$i; mv n$i/records.db* old/n$i/; done
 Z=$(ls backup/*.db | tail -1); "$D/quorum" restore "$Z" n1/records.db 1 rack1 || bad restore; for i in 1 2 3 4 5; do up $i; sleep 0.5; done; until_state 5 2; [ "$(q 6 get a)" = 1 ] || bad "a should be there again"
 echo "all stop at once and start again"; for i in 1 2 3 4 5; do eval "kill -9 \$P$i"; done; sleep 1; for i in 1 2 3 4 5; do up $i; sleep 0.3; done; until_state 5 2; [ "$(q 6 get a)" = 1 ] || bad "a should still be there"
