@@ -3,7 +3,7 @@ namespace agentsapp
 @derive(actors.Kinds) pub enum All { Agents(agents.Agents.Msg), Works(agents.Works.Msg), Board(agents.Board.Msg) }
 
 /// `agents.json`, in the folder that a node or `main` is started in. `talks` is a folder that all share. `key`: a file with nothing but the key.
-@derive(std.Json) pub struct Setup { name: Option<str>, talks: str, folders: Vec<str>, also: Option<Vec<str>>, key: Option<str>, url: Option<str>, model: Option<str>, system: Option<str>, claude: Option<agents.ClaudeCode> }
+@derive(std.Json) pub struct Setup { name: Option<str>, talks: str, folders: Vec<str>, also: Option<Vec<str>>, key: Option<str>, url: Option<str>, model: Option<str>, check: Option<str>, system: Option<str>, claude: Option<agents.ClaudeCode> }
 fn setup() -> Result<Setup, str> needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text("agents.json") ?? { return .Err("there is no `agents.json` here") }
     try { .Ok(std.json.decode<Setup>(text)?) } catch { e => .Err("agents.json: ${e.format()}") }
@@ -41,6 +41,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 let key = "said at ${std.sys.Clock.wall().ns}"
                 let settings = agents.Settings { folder: s.folders[0].clone() }
                 if s.model is .Some(m) { settings.model = m.clone() }
+                if s.check is .Some(x) { settings.check = x.clone() }
                 if s.system is .Some(x) { settings.system = x.clone() }
                 if agents.Store.put(n, agents.Input { key, text: args[2].clone(), steer: true, settings: .Some(settings) }) { 0 } else { std.sys.Stdio.eprintln("it could not be saved"); 1 }
             }

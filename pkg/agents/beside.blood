@@ -18,10 +18,10 @@ pub fn web_for_anthropic(key: str) -> web.Options { web.Options { aliases: [anth
 /// Sees to the requests of agents to their models, to what they save in `talks`, a folder that all nodes share, and wakes those that have
 /// not finished. Lends machine `m` to them, too. Until the pool is over.
 pub fn beside<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, m: Machine, talks: str, models: web.Options)
-    needs { actors.Room, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Process } {
+    needs { actors.Room, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Process, std.sys.Unix } {
     let place: u64 = 0
     for b in std.sys.Random.bytes(8) ?? [] { place = (place << 8) | b.to_u64() }
-    provide { Store.Files(talks) } {
+    provide { Store.Files(talks), sandbox.Bubblewrap } {
         scope {
             let w = fork { let _ = try web.run(p, models, { req => web.no_site(req) }) }
             let j = fork { provide { Outside.Live(place) } { actors.job_run(p, 8) { job => Outside.perform(job) } } }

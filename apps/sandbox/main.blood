@@ -14,6 +14,7 @@ sandbox clean                               free what no sandbox needs
 What it may, each as often as you like:
   --read PATH          read a file or folder besides its own
   --cache FOLDER       read a folder and write to it, while nothing of that gets out: for caches of compilers and package managers
+  --write FOLDER       change a folder for real, at once and without a check: only for what it is to hand on
   --site HOST[:PORT]   reach a host, such as registry.npmjs.org, *.example.com or localhost:5432
   --env NAME=VALUE     a variable, which is written down with the sandbox
   --seconds N          how long a command may take: 1800 unless you say so
@@ -48,6 +49,7 @@ fn rules(all: Vec<(str, str)>) -> sandbox.Rules fails { sandbox.Refused } {
         match k {
             "--read" => r.read.push(v.clone())
             "--cache" => r.cache.push(v.clone())
+            "--write" => r.write.push(v.clone())
             "--site" => r.sites.push(v.clone())
             "--env" => { let i = v.find("=") ?? { fail wrong("`--env` is written as NAME=VALUE") }; r.env.push((v[0..i].clone(), v[i + 1..v.len()].clone())) }
             _ => {
@@ -58,7 +60,7 @@ fn rules(all: Vec<(str, str)>) -> sandbox.Rules fails { sandbox.Refused } {
     }
     r
 }
-const MAY: str = "--read --cache --site --env --seconds --memory --processes"
+const MAY: str = "--read --cache --write --site --env --seconds --memory --processes"
 
 fn did(all: Vec<str>) -> u8 needs { std.sys.Host, std.tasks.Tasks, sandbox.Jail } fails { sandbox.Refused } {
     if all.is_empty() { out(USAGE); return 1 }

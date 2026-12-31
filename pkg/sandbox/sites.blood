@@ -33,10 +33,10 @@ fn ipv4(s: str) -> Option<u32> {
 }
 
 /// The program in the sandbox that is the bridge: `sandbox` itself.
-fn bridge_program() -> str needs { std.sys.Fs, std.sys.Env } fails { Refused } {
+fn bridge_program() -> str needs { std.sys.Fs } fails { Refused } {
     let me = std.sys.Fs.read_link("/proc/self/exe") ?? ""
     if me.ends_with("/sandbox") { return me }
-    for d in (std.sys.Env.var("PATH") ?? "").split(":") { if d != "" && (std.sys.Fs.exists("$d/sandbox") ?? false) { if (try std.sys.Fs.resolve("$d/sandbox")) is .Ok(p) { return p.clone() } } }
+    for d in (setting("PATH") ?? "").split(":") { if d != "" && (std.sys.Fs.exists("$d/sandbox") ?? false) { if (try std.sys.Fs.resolve("$d/sandbox")) is .Ok(p) { return p.clone() } } }
     fail Refused { why: "to let a sandbox reach sites takes the command `sandbox`, and it is not in PATH" }
 }
 /// Ports of this machine that are allowed are at the same place inside, for programs that know of no proxy.

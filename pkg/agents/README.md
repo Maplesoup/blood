@@ -30,23 +30,31 @@ What is said to an agent while it works it hears at its next step.
 
 ## With Claude Code and its subscription
 
-An agent whose model is `claude-code`, or for example `claude-code/opus`, has each step done by the `claude` command on some machine. Claude Code runs as
-it is, with its own tools, and goes by the subscription that it is signed in with. In `agents.json`:
+An agent whose model is `claude-code`, or for example `claude-code/opus`, has each step done by the `claude` command on some machine, in a
+[sandbox](../sandbox) of its own. It runs as it is, with its own tools, and goes by the subscription that its token is for. In `agents.json`:
 
-    {"talks": "/shared/talks", "folders": ["/shared/app"], "model": "claude-code", "claude": {"token": "/private/token"}}
+    {"talks": "/shared/talks", "folders": ["/shared/app"], "model": "claude-code", "check": "npm test",
+     "claude": {"token": "/private/token", "at_once": 4, "may": {"cache": ["/home/me/.npm"], "sites": ["registry.npmjs.org"]}}}
 
-`token` is a file with what `claude setup-token` says: call that once, where there is a browser, and give the file to every machine. It lasts a year, is
-read each time, so that another may take its place at any time, and gets into no actor, no talk and no release. Without it, `CLAUDE_CODE_OAUTH_TOKEN`
-counts, or else `claude auth login` on the machine. Keys for the API in the environment are kept from it: they would be used instead, and paid for apart.
+Each machine needs `claude`, the command `sandbox` and `bwrap` 0.11 or later.
 
-- A machine that is not signed in gets no such work. One whose subscription is used up rests for five minutes, and what it was at goes to another.
-- If a machine goes away, Claude Code there is stopped and another goes on, which is told that its answer was lost and to look at how things are. After
-  three times in a row the agent gives up.
+- `check` has to go well before anything that was changed comes to the folder. If it does not, Claude Code is told why and has another go, four in all. After
+  that nothing is applied, and the agent says what it was. Without a check all comes that does not clash.
+- **Several may work on one project at once** (`at_once`, and on several machines). If two change the same file, the first is applied, and the other hears of it
+  and does its work again on top.
+- In the sandbox Claude Code may do everything, and nobody is asked: it sees the project, its token, and what `may` names, and reaches only
+  `api.anthropic.com` and the sites there. `may` takes `read`, `cache`, `write`, `sites`, `env`, `memory` and `processes`, as in [sandbox](../sandbox).
+- `token` is a file with what `claude setup-token` says: call that once, where there is a browser, and give the file to every machine. It lasts a year, is
+  read each time, so that another may take its place at any time, and gets into no actor, no talk and no release. Without it `CLAUDE_CODE_OAUTH_TOKEN` counts.
+  Keys for the API in the environment are kept from it: they would be used instead, and paid for apart.
+- A machine that has no token gets no such work. One whose subscription is used up rests for five minutes, and what it was at goes to another.
+- If a machine goes away, so does what was not applied yet, and another machine starts again. After three times in a row the agent gives up.
 - A step may take two hours. What is said meanwhile is heard at the next step.
-- Sessions are on the machine where they were. Another gets all that was said as text, but not what was read and tried.
-- Nobody is there to permit anything. Files may be changed, and commands run only as far as its settings permit. `"args"` replaces this:
-  `["--dangerously-skip-permissions"]` permits all, and belongs only where nothing can come to harm.
-- `"at_once"`: 1 unless you say more. Two in the same folder may get in each other's way.
+- Sessions are on the machine where they were, in `.agents/sessions`. Another gets all that was said as text, but not what was read and tried.
+- What `.gitignore` names stays in the sandbox and is gone after the step, `node_modules` for example. Have what is needed in the folder, or in a cache.
+
+`"sandbox": false` lets it work on the folder itself, with all rights that the node has. Then `claude auth login` will do instead of a token, files may be changed, and
+commands run only as far as its settings or `"args"` permit.
 
 `sh apps/agents/check_claude.sh` tries all this with a pretended command. [k8s](../../apps/agents/k8s) has what it takes on Kubernetes: the token is a
 secret that every new pod gets, and nodes find each other and name themselves.
@@ -67,7 +75,7 @@ A piece of work is a command, or a tool that works on files. `spread` makes one 
 
 ## What it does not do
 
-- **Commands are not in a sandbox.** They may do whatever the node may. Files are only read and written inside the agent's folder, but a command is
+- **Commands of agents that do not think with Claude Code are not in a sandbox.** They may do whatever the node may. Files are only read and written inside the agent's folder, but a command is
   not bound by that. Whoever may write to `talks` may have commands run.
 - Long talks are not summed up: one ends when the model can take no more.
 - Answers come whole and not word by word. No pictures. One provider.

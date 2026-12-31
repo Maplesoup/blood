@@ -42,9 +42,9 @@ fn entries(store: str, snap: str) -> Vec<Entry> needs { std.sys.Fs } fails { Ref
 fn key_of(folder: str) -> str { let h = std.hash.blake3(std.bytes.of_str(folder)); let k = ""; for i in 0u64..8u64 { k.push("${h[i].to_u64() + 100}") }; k }
 
 /// A copy of `folder` as it is now: the last one, if nothing has changed since.
-fn snapshot(store: str, folder: str) -> str needs { std.sys.Fs, std.sys.Random } fails { Refused } {
-    let l = store_lock(store)?
-    defer unlock(move l)
+fn snapshot(store: str, folder: str) -> str needs { std.sys.Fs, std.sys.Random } fails { Refused } { let l = store_lock(store)?; defer unlock(move l); snapshot_held(store, folder)? }
+/// For whoever has the lock of the store.
+fn snapshot_held(store: str, folder: str) -> str needs { std.sys.Fs, std.sys.Random } fails { Refused } {
     let key = key_of(folder)
     let dir = "$store/snaps/$key"
     try { std.sys.Fs.make_dir_all(dir)? } catch { e => fail Refused { why: "`$dir` can not be written: $e" } }
@@ -94,7 +94,7 @@ fn snapshot(store: str, folder: str) -> str needs { std.sys.Fs, std.sys.Random }
         std.sys.Fs.rename(new, "$dir/${last + 1}")?
     } catch {
         std.sys.IoError { kind, path, .. } => { let _ = try std.sys.Fs.remove_tree(new); fail Refused { why: "`$folder` can not be copied to `$store`: $path: $kind" } }
-        Refused { why } => { let _ = try std.sys.Fs.remove_tree(new); fail Refused { why } }
+        Refused { why, .. } => { let _ = try std.sys.Fs.remove_tree(new); fail Refused { why } }
     }
     "$key/${last + 1}"
 }

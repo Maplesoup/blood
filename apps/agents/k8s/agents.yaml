@@ -31,7 +31,7 @@ kind: ConfigMap
 metadata: { name: agents }
 data:
   agents.json: |
-    {"talks": "/shared/talks", "folders": ["/shared/work"], "model": "claude-code", "claude": {"token": "/claude/token"}}
+    {"talks": "/shared/talks", "folders": ["/shared/work"], "model": "claude-code", "check": "true", "claude": {"token": "/claude/token"}}
 ---
 # All pods work on the same files, so this has to be storage that many can write to at once (NFS, EFS, Filestore, Azure Files).
 apiVersion: v1
@@ -51,13 +51,17 @@ spec:
     metadata: { labels: { app: agents } }
     spec:
       automountServiceAccountToken: false
+      # Sandboxes are made of user namespaces, which a pod may only make if it has one of its own (Kubernetes 1.33 or later, and nodes that can).
+      hostUsers: false
       securityContext: { runAsUser: 1000, runAsNonRoot: true, fsGroup: 1000 }
       containers:
         - name: agents
           image: YOUR-REGISTRY/agents:1      # made with the Dockerfile here
           workingDir: /node
+          securityContext: { procMount: Unmasked, seccompProfile: { type: Unconfined }, appArmorProfile: { type: Unconfined } }
           command: [start.sh]
           env:
+            - { name: SANDBOX_HOME, value: /node/sandboxes }      # on a disk of the machine, as the folder `node` is
             - { name: NODES, value: agents-nodes }
             - { name: RELEASE, value: /app/agentsapp-1.so }
             - { name: POD_IP, valueFrom: { fieldRef: { fieldPath: status.podIP } } }

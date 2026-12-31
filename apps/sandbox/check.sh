@@ -66,7 +66,9 @@ else said "can not be limited"; echo "   limits can not be tried on this machine
 yes_ $S discard x; echo "caches are read, and not written"; new cache; mkdir "$D/cache"; echo old > "$D/cache/k"; yes_ $S open . x --cache "$D/cache"; is "$($S run x "cat $D/cache/k; echo new > $D/cache/k; echo more > $D/cache/m; cat $D/cache/k")" "old
 new"; is "$(cat "$D/cache/k")" old; [ ! -e "$D/cache/m" ] || bad "cache"; is "$($S run x "cat $D/cache/m")" more; yes_ $S changes x; is "$(cat "$D/said")" ""
 
-yes_ $S discard x; echo "sites"; new sites; mkdir "$D/www"; echo hello > "$D/www/h"; python3 -m http.server 8391 --bind 127.0.0.1 -d "$D/www" > /dev/null 2>&1 & PS="$PS $!"; sleep 0.7
+yes_ $S discard x; new write; mkdir "$D/real"; yes_ $S open . x --write "$D/real"; yes_ $S run x "echo 1 > $D/real/f"; is "$(cat "$D/real/f")" 1
+yes_ $S fork x w; $S run x "echo x > new-x"; $S run w 'echo y > new-y'; $S apply x --check 'sleep 0.3' > /dev/null & W=$!; yes_ $S apply w --check "sleep 0.3"; wait $W || bad "both should be applied"; is "$(cat new-x new-y)" "x
+y"; yes_ $S discard w; yes_ $S discard x; echo "sites"; new sites; mkdir "$D/www"; echo hello > "$D/www/h"; python3 -m http.server 8391 --bind 127.0.0.1 -d "$D/www" > /dev/null 2>&1 & PS="$PS $!"; sleep 0.7
 yes_ $S open . x --site localhost:8391 --site "$(hostname):8391" --site '*.example.com'
 is "$($S run x 'curl -s http://localhost:8391/h')" hello; is "$($S run x 'curl -s --noproxy "" -p http://localhost:8391/h')" hello
 is "$($S run x 'for i in $(seq 1 40); do curl -s http://localhost:8391/h & done; wait' | grep -c hello)" 40
@@ -77,5 +79,7 @@ no_ 'is no site' $S open . nope --site "https://x.org/"; no_ 'too much' $S open 
 
 echo "many at once"; new many; for i in $(seq 1 100); do yes_ $S open . m$i; done; T=$(date +%s%N); K=""; for i in $(seq 1 100); do $S run m$i "echo $i > mine; cat a.txt > /dev/null" & K="$K $!"; done; wait $K; T=$(( ($(date +%s%N) - T) / 1000000 )); for i in 1 50 100; do is "$($S run m$i 'cat mine')" $i; done; [ ! -e mine ] || bad "mine"
 echo "   100 commands in 100 sandboxes: $T ms, $(du -sk "$D/store/layers" 2>/dev/null | cut -f1) KB of changes"
+echo "   and opened, applied and discarded all at the same time"; new race; K=""; for i in 1 2 3 4 5 6; do (for j in 1 2 3 4 5 6; do $S open . r$i$j && $S run r$i$j "echo $i$j > f$i$j" && $S fork r$i$j q$i$j && $S discard q$i$j && $S apply r$i$j --check true && $S discard r$i$j || exit 1; done) > "$D/race$i" 2>&1 & K="$K $!"; done
+for k in $K; do wait $k || { cat "$D"/race*; bad "all of these should work"; }; done; is "$(ls f?? | wc -l)" 36
 for b in $($S list | cut -d' ' -f1); do yes_ $S discard "$b"; done; is "$(ls "$D/store/layers" "$D/store/boxes" | grep -c '[0-9a-z]$')" 0
 echo "sandbox: ok"

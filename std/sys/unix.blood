@@ -15,7 +15,7 @@ namespace std;
 /// they named (`NotFound` for a missing endpoint, `Invalid` for an empty or NUL-containing path,
 /// `Other { ENAMETOOLONG }` past `std.os.UNIX_PATH_MAX`), and a non-blocking socket with nothing
 /// ready fails `WouldBlock`.
-pub service std.sys.Unix default std.sys.Unix.Live {
+pub shareable service std.sys.Unix default std.sys.Unix.Live {
     /// A listener bound to `path` with `backlog`. Never unlinks: an existing entry fails
     /// `EADDRINUSE`, and the caller removes `path` once the listener is closed.
     fn listen(path: str, backlog: i32) -> std.os.Fd from {} fails { std.sys.IoError };

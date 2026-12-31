@@ -6,8 +6,8 @@
 /// to the model is a step; what is said meanwhile is heard at the next step if it is to steer, and otherwise when the turn is over.
 namespace agents
 
-/// Who an agent is. `folder` is where it works, and only a machine that has it can lend it a hand there.
-@derive(bind.Pack, std.Eq, std.Show) pub struct Settings { model: str = "claude-sonnet-5-6", system: str = "", folder: str = "", steps: u64 = 100, tools: Vec<str> = [] }
+/// Who an agent is. `check`: a command that has to go well before what Claude Code has changed comes to the folder, such as `npm test`. `folder` is where it works, and only a machine that has it can lend it a hand there.
+@derive(bind.Pack, std.Eq, std.Show) pub struct Settings { model: str = "claude-sonnet-5-6", system: str = "", folder: str = "", check: str = "", steps: u64 = 100, tools: Vec<str> = [] }
 /// Something said to an agent. The same `key` counts once, however often it comes. `back` is the agent whose call `call` this is, which hears how it ends.
 @derive(bind.Pack, std.Eq, std.Show) pub struct Input { key: str, text: str, steer: bool = false, back: u64 = 0, call: str = "", settings: Option<Settings> = .None }
 

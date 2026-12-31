@@ -5,11 +5,11 @@ namespace sandbox
 pub const MOST_TEXT: u64 = 200_000
 
 /// Runs `command` with `/bin/sh` in the folder of the sandbox, and waits for its end.
-pub fn run(b: Box, command: str) -> Ran needs { Jail, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Dns, std.tasks.Tasks, std.sys.Clock } fails { Refused } { run_in(b, command, false)? }
+pub fn run(b: Box, command: str) -> Ran needs { Jail, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Dns, std.tasks.Tasks, std.sys.Clock } fails { Refused } { run_in(b, command, false)? }
 /// The same, but what it writes goes to whoever started this program, as it comes.
-pub fn run_shown(b: Box, command: str) -> Ran needs { Jail, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Dns, std.tasks.Tasks, std.sys.Clock } fails { Refused } { run_in(b, command, true)? }
+pub fn run_shown(b: Box, command: str) -> Ran needs { Jail, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Dns, std.tasks.Tasks, std.sys.Clock } fails { Refused } { run_in(b, command, true)? }
 
-fn run_in(b: Box, command: str, shown: bool) -> Ran needs { Jail, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Dns, std.tasks.Tasks, std.sys.Clock } fails { Refused } {
+fn run_in(b: Box, command: str, shown: bool) -> Ran needs { Jail, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Dns, std.tasks.Tasks, std.sys.Clock } fails { Refused } {
     let store = home()?
     let l = locked(store, b.name)?
     defer unlock(move l)
@@ -17,11 +17,11 @@ fn run_in(b: Box, command: str, shown: bool) -> Ran needs { Jail, std.sys.Fs, st
     started(store, n, command, [], shown)?
 }
 
-fn cell_of(store: str, b: Box, command: str) -> Cell needs { std.sys.Fs, std.sys.Env } fails { Refused } { cell_with(store, b, command, [])? }
+fn cell_of(store: str, b: Box, command: str) -> Cell needs { std.sys.Fs } fails { Refused } { cell_with(store, b, command, [])? }
 /// What is needed for `command` in `b`, whose lock the caller has. `under`: layers of another sandbox, whose home folder is seen as well.
-fn cell_with(store: str, b: Box, command: str, under: Vec<str>) -> Cell needs { std.sys.Fs, std.sys.Env } fails { Refused } {
+fn cell_with(store: str, b: Box, command: str, under: Vec<str>) -> Cell needs { std.sys.Fs } fails { Refused } {
     let d = box_dir(store, b.name)
-    let user = std.sys.Fs.resolve(std.sys.Env.var("HOME") ?? "/root") ?? "/root"
+    let user = std.sys.Fs.resolve(setting("HOME") ?? "/root") ?? "/root"
     let ats: Vec<str> = [user.clone(), b.folder.clone()]
     ats.append_cloned(b.rules.cache.clone())
     let places: Vec<Place> = []
@@ -36,11 +36,11 @@ fn cell_with(store: str, b: Box, command: str, under: Vec<str>) -> Cell needs { 
             places.push(Place { lower, up: "$top/up", work: "$top/work", at: ats[i].clone() })
         }
     } catch { e => fail Refused { why: "`$store` can not be written: $e" } }
-    let env: Vec<(str, str)> = [("HOME", user), ("PATH", std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin"), ("LANG", std.sys.Env.var("LANG") ?? "C.UTF-8"), ("TERM", std.sys.Env.var("TERM") ?? "dumb"), ("TMPDIR", "/tmp"), ("SANDBOX", b.name.clone())]
+    let env: Vec<(str, str)> = [("HOME", user), ("PATH", setting("PATH") ?? "/usr/local/bin:/usr/bin:/bin"), ("LANG", setting("LANG") ?? "C.UTF-8"), ("TERM", setting("TERM") ?? "dumb"), ("TMPDIR", "/tmp"), ("SANDBOX", b.name.clone())]
     env.append_cloned(b.rules.env.clone())
-    Cell { places, read: b.rules.read.clone(), show: [], tmp: "$d/tmp", run: "$d/run", folder: b.folder.clone(), command: command.clone(), env, seconds: b.rules.seconds, memory: b.rules.memory, processes: b.rules.processes, out: "$d/out" }
+    Cell { places, read: b.rules.read.clone(), write: b.rules.write.clone(), show: [], tmp: "$d/tmp", run: "$d/run", folder: b.folder.clone(), command: command.clone(), env, seconds: b.rules.seconds, memory: b.rules.memory, processes: b.rules.processes, out: "$d/out" }
 }
-fn started(store: str, b: Box, command: str, under: Vec<str>, shown: bool) -> Ran needs { Jail, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Dns, std.tasks.Tasks, std.sys.Clock } fails { Refused } {
+fn started(store: str, b: Box, command: str, under: Vec<str>, shown: bool) -> Ran needs { Jail, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Dns, std.tasks.Tasks, std.sys.Clock } fails { Refused } {
     let d = box_dir(store, b.name)
     let c = cell_with(store, b, command, under)?
     if shown { c.out = "" }
@@ -60,7 +60,7 @@ fn started(store: str, b: Box, command: str, under: Vec<str>, shown: bool) -> Ra
 }
 fn end_of(path: str) -> str needs { std.sys.Fs } {
     let fd = std.sys.Fs.open(path, .Read) catch { _ => return "" }
-    defer unlock(move fd)
+    defer std.sys.Fs.close_quiet(move fd)
     let n = std.sys.Fs.size(fd) ?? 0
     let from = if n > MOST_TEXT { n - MOST_TEXT } else { 0u64 }
     let into = std.bytes.Bytes.new()

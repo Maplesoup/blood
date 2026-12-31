@@ -23,6 +23,7 @@ Linux only. It takes [bubblewrap](https://github.com/containers/bubblewrap) 0.11
 | `/tmp`, the home folder | its own, and empty at first. They last as long as the sandbox |
 | anything else | not there. `--read PATH` shows more |
 | `--cache FOLDER` | read as it is outside; what is written stays in the sandbox. Do not let others write there meanwhile |
+| `--write FOLDER` | changes it for real, at once and without a check: only for what it is to hand on |
 | network | none. `--site HOST` allows one, on ports 80 and 443, for programs that heed `https_proxy`, as most do. `--site localhost:5432` is this machine, for all programs |
 | time | half an hour for a command, `--seconds N` |
 | `--memory MB`, `--processes N` | for a command with all it starts. Refused where the machine can not hold it to that |

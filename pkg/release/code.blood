@@ -13,7 +13,9 @@ priv fn num(w: str) -> u64 { try { std.num.parse_u64(w)? } catch { _ => 0u64 } }
 priv fn cut(s: str, at: str) -> (str, str) { let i = s.find(at) ?? { return (s.clone(), "") }; (s[0u64..i].clone(), s[i + at.len()..s.len()].clone()) }
 priv fn read_or(path: str, or: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? or }
 priv fn put(path: str, text: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.write(path, std.bytes.of_str(text))?; true } catch { _ => false } }
-priv fn name_of(dir: str) -> str needs { std.sys.Fs } { let t = read_or("$dir/package.blood", ""); let (_, rest) = cut(t, "name: \""); let (n, _) = cut(rest, "\""); n }
+/// What a package says of itself, without its comments, which may speak of others.
+priv fn manifest_of(dir: str) -> str needs { std.sys.Fs } { let out = ""; for l in read_or("$dir/package.blood", "").lines() { if !l.trim().starts_with("//") { out.push(l); out.push("\n") } }; out }
+priv fn name_of(dir: str) -> str needs { std.sys.Fs } { let t = manifest_of(dir); let (_, rest) = cut(t, "name: \""); let (n, _) = cut(rest, "\""); n }
 
 @derive(std.Json) priv struct MapRow { name: str, kind: str, file: str }
 @derive(std.Json) priv struct ShowRow { name: str, hash: str, file: str, text: str }
@@ -62,7 +64,7 @@ pub fn members_for(dir: str, more: Vec<str>) -> Vec<Member> needs { std.sys.Fs }
         for m in all { if m.name == n && !found {
             found = true
             out.push(Member { dir: m.dir.clone(), name: n.clone() })
-            let parts = read_or("${m.dir}/package.blood", "").split("Dep {")
+            let parts = manifest_of(m.dir).split("Dep {")
             for i in 1u64..parts.len() { let (_, r) = cut(parts[i], "name: \""); let (d, _) = cut(r, "\""); if d != "" { todo.push(d) } }
         } }
         // `std` may be Blood's own, and then goes with the build of Blood.
@@ -92,7 +94,7 @@ pub fn wholes(all: Vec<Member>, with: Vec<str>) -> Vec<str> needs { std.sys.Fs }
     let out = with.clone()
     if with.is_empty() { return out }
     for m in all {
-        let (deps, _) = cut(read_or("${m.dir}/package.blood", ""), "test_deps:")
+        let (deps, _) = cut(manifest_of(m.dir), "test_deps:")
         if m.name != "std" && !out.contains(m.name) && !deps.contains("name: \"release\"") && !with.any({ w => deps.contains("name: \"$w\"") }) { out.push(m.name.clone()) }
     }
     out

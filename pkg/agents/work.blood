@@ -8,7 +8,7 @@ namespace agents
 /// What a machine does for a piece: a command for the shell, or a tool that works on files.
 @derive(bind.Pack, std.Eq, std.Show) pub enum What { Shell { command: str }, File { tool: str, input: str },
     /// A step of Claude Code: see `harness.blood`.
-    Claude { new: str, all: str, session: str, model: str, system: str } }
+    Claude { agent: u64, new: str, all: str, session: str, model: str, system: str, check: str } }
 /// `items`: one piece for each, and `{item}` in the command stands for it. `repeat`: whether it does no harm to do a piece twice.
 /// `single`: the answer is what the one piece said, and not a report.
 @derive(bind.Pack, std.Eq, std.Show) pub struct Order { agent: u64, call: str, what: What, items: Vec<str>, folder: str, needs: Vec<str> = [], limit: u64 = 120_000, repeat: bool = false, single: bool = true }
@@ -179,7 +179,7 @@ pub service Board {
         }
         for w in s.waits {
             if s.now - w.since < PATIENCE || s.machines.any({ m => could(m.offers, w.piece.needs) }) { continue }
-            ctx.send(Works.id(w.piece.work), Works.msg_nobody(w.piece.item, "no machine offers all of: ${listed(w.piece.needs)}${if w.piece.what is .Claude { .. } { ". One that offers claude-code has `claude` installed and signed in with a subscription" } else { "" }}"))
+            ctx.send(Works.id(w.piece.work), Works.msg_nobody(w.piece.item, "no machine offers all of: ${listed(w.piece.needs)}${if w.piece.what is .Claude { .. } { ". One that offers claude-code has `claude` installed, and a token from `claude setup-token`" } else { "" }}"))
         }
         let all = s.machines.clone()
         let (t, limit) = (s.now, PATIENCE)
