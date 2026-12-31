@@ -1,8 +1,8 @@
 /// The tools on real files, what is saved in real files, and how Anthropic's format is written and read.
 namespace agents
 
-fn on_file(folder: str, tool: str, input: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process } { perform(Piece { work: 1, item: 0, name: "", what: .File { tool: tool.clone(), input: input.clone() }, folder: folder.clone(), needs: [], limit: 5_000, repeat: true }) }
-fn on_shell(folder: str, command: str, name: str, limit: u64) -> (bool, str) needs { std.sys.Fs, std.sys.Process } { perform(Piece { work: 1, item: 0, name: name.clone(), what: .Shell { command: command.clone() }, folder: folder.clone(), needs: [], limit, repeat: true }) }
+fn on_file(folder: str, tool: str, input: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process } { perform(Piece { work: 1, item: 0, name: "", what: .File { tool: tool.clone(), input: input.clone() }, folder: folder.clone(), needs: [], limit: 5_000, repeat: true }, .None) }
+fn on_shell(folder: str, command: str, name: str, limit: u64) -> (bool, str) needs { std.sys.Fs, std.sys.Process } { perform(Piece { work: 1, item: 0, name: name.clone(), what: .Shell { command: command.clone() }, folder: folder.clone(), needs: [], limit, repeat: true }, .None) }
 
 test "files are written, read, edited and found" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live } {
@@ -103,4 +103,32 @@ test "what goes to Anthropic, and what comes back" {
     assert thought_in(page(401, r#"{"error":{"message":"invalid x-api-key"}}"#)) == .No { why: "the model answers with 401: invalid x-api-key" }
     assert thought_in(page(200, "<html>")) is .Busy { .. }
     assert thought_in(.Failed { why: "no host" }) is .Busy { .. }
+}
+
+test "a step for Claude Code: what is new for the machine that knows the session, and all of it for another" {
+    let s = Settings { model: "claude-code/opus", folder: "/f" }
+    let t = Talk {}
+    t.take(.Step { took: [Input { key: "a", text: "one", settings: .Some(s) }], note: "" })
+    let o = order_for_claude(t, 7)
+    assert if o.what is .Claude { new, all, session, model, .. } { new == "one" && all == "one" && session == "" && model == "opus" } else { false }
+    assert !o.repeat && o.needs == ["folder:/f", "claude-code"]
+    t.take(.Said { said: Said { text: "yes", session: "s1" } })
+    t.take(.Step { took: [Input { key: "b", text: "two" }], note: "" })
+    let two = order_for_claude(t, 7)
+    assert if two.what is .Claude { new, all, session, .. } { new == "two" && session == "s1" && all.contains("Said to you: one") && all.contains("You said: yes") && all.contains("Said to you: two") } else { false }
+    assert two.call != o.call
+    // Lost on the way: it is asked once more, and told so, three times at most. Having used up a subscription does not count.
+    for _ in 0..5 { t.take(.Said { said: Said { finish: .Spent } }); assert t.next() == .Save { events: [.Step { took: [], note: SPENT_NOTE.clone() }] }; t.take(.Step { took: [], note: SPENT_NOTE.clone() }) }
+    for _ in 0..2 { t.take(claude_event("interrupted: gone")); assert t.next() == .Save { events: [.Step { took: [], note: BROKEN.clone() }] }; t.take(.Step { took: [], note: BROKEN.clone() }) }
+    t.take(claude_event("interrupted: gone"))
+    assert t.next() == .Save { events: [.Over { why: "it was interrupted three times" }] }
+}
+fn claude_event(text: str) -> Event { match claude_said(text, true) { .Said { said } => .Said { said: said.clone() }, _ => .Over { why: "" } } }
+test "what Claude Code answers" {
+    let good = claude_answer(r#"{"type":"result","is_error":false,"result":"Hello","session_id":"s1","usage":{"input_tokens":3,"cache_read_input_tokens":4,"output_tokens":2}}"#, "")
+    assert good.0 && claude_said(good.1, false) == .Said { said: Said { text: "Hello", session: "s1", tokens_in: 7, tokens_out: 2 } }
+    // As version 2.1.358 says it.
+    let out = claude_answer(r#"{"session_id":"x","terminal_reason":"api_error","is_error":true,"subtype":"success","api_error":"no_credential","result":"Not logged in · Please run /login"}"#, "")
+    assert !out.0 && claude_said(out.1, true) == .Said { said: Said { text: "Not logged in · Please run /login", finish: .Spent } }
+    assert claude_said(claude_answer("", "error: unknown option").1, true) == .No { why: "Claude Code: error: unknown option" }
 }

@@ -13,8 +13,12 @@ namespace agents
 
 /// The model wants tool `tool` to run, with `input` as JSON.
 @derive(bind.Pack, std.Eq, std.Show) pub struct Call { id: str, tool: str, input: str }
-@derive(bind.Pack, std.Eq, std.Show, Copy) pub enum Finish { Stop, Tools, Length, Refused }
-@derive(bind.Pack, std.Eq, std.Show) pub struct Said { text: str = "", calls: Vec<Call> = [], finish: Finish = .Stop, tokens_in: u64 = 0, tokens_out: u64 = 0 }
+@derive(bind.Pack, std.Eq, std.Show, Copy) pub enum Finish { Stop, Tools, Length, Refused,
+    /// There was no answer, only for Claude Code: it was interrupted, or could not go on there and then.
+    Broken, Spent }
+@derive(bind.Pack, std.Eq, std.Show) pub struct Said { text: str = "", calls: Vec<Call> = [], finish: Finish = .Stop, tokens_in: u64 = 0, tokens_out: u64 = 0,
+    /// By which Claude Code knows this talk, on the machine where it was.
+    session: str = "" }
 
 @derive(bind.Pack, std.Eq, std.Show) pub enum Event {
     /// A request goes to the model, with what it has not heard before.
@@ -48,6 +52,8 @@ namespace agents
     asking: bool = false, steps: u64 = 0, step: u64 = 0
     /// Answers in a row that were cut off, and that were empty.
     cut: u64 = 0, empty: u64 = 0
+    /// What the model is told if its last answer was lost.
+    lost: str = ""
     tokens_in: u64 = 0, tokens_out: u64 = 0
 }
 
@@ -79,12 +85,14 @@ pub fn Talk.take(mut t: Talk, e: Event) {
                 t.lines.push(.User { text: i.text.clone() })
             }
             if note != "" { t.lines.push(.User { text: note.clone() }) }
-            t.asking = true; t.steps += 1; t.step += 1
+            t.asking = true; t.steps += 1; t.step += 1; t.lost = ""
         }
         .Said { said } => {
             if !t.asking { return }
             t.asking = false
             t.tokens_in += said.tokens_in; t.tokens_out += said.tokens_out
+            if said.finish == .Broken { t.lost = BROKEN.clone(); t.cut += 1; return }
+            if said.finish == .Spent { t.lost = SPENT_NOTE.clone(); return }
             t.cut = if said.finish == .Length { t.cut + 1 } else { 0 }
             t.empty = if said.text.trim() == "" && said.calls.is_empty() { t.empty + 1 } else { 0 }
             // An empty answer is nothing to repeat to the model, which would refuse it.
@@ -146,7 +154,8 @@ pub fn Talk.next(t: Talk) -> Next {
     }
     let steers: Vec<Input> = [w.clone() for w in t.waiting if w.steer]
     if t.on {
-        if !steers.is_empty() { return .Save { events: [.Step { took: steers, note: "" }] } }
+        if !steers.is_empty() { return .Save { events: [.Step { took: steers, note: t.lost.clone() }] } }
+        if t.lost != "" { return .Save { events: [if t.cut > 2 { .Over { why: "it was interrupted three times" } } else if t.last_step() { .Over { why: "it ran out of steps" } } else { .Step { took: [], note: t.lost.clone() } }] } }
         if t.cut > 2 { return .Save { events: [.Over { why: "the response was still cut off after two more tries" }] } }
         if t.empty > 2 { return .Save { events: [.Over { why: "the response was still empty after two more tries" }] } }
         if t.last_step() { return .Save { events: [.Over { why: "" }] } }

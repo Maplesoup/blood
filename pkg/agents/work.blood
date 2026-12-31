@@ -6,7 +6,9 @@
 namespace agents
 
 /// What a machine does for a piece: a command for the shell, or a tool that works on files.
-@derive(bind.Pack, std.Eq, std.Show) pub enum What { Shell { command: str }, File { tool: str, input: str } }
+@derive(bind.Pack, std.Eq, std.Show) pub enum What { Shell { command: str }, File { tool: str, input: str },
+    /// A step of Claude Code: see `harness.blood`.
+    Claude { new: str, all: str, session: str, model: str, system: str } }
 /// `items`: one piece for each, and `{item}` in the command stands for it. `repeat`: whether it does no harm to do a piece twice.
 /// `single`: the answer is what the one piece said, and not a report.
 @derive(bind.Pack, std.Eq, std.Show) pub struct Order { agent: u64, call: str, what: What, items: Vec<str>, folder: str, needs: Vec<str> = [], limit: u64 = 120_000, repeat: bool = false, single: bool = true }
@@ -36,13 +38,13 @@ pub service Works {
         tell_if_done(mut s, mut ctx)
         true
     }
-    /// What was done before is known again. If not, its agent soon asks once more.
+    /// What was done before is known again. A machine may still be at the rest: the board finds out, and calls `lost` if none is. If nothing can be read, its agent soon asks once more.
     fn opened(mut s: Work, reply: actors.Reply<Option<Vec<(u64, bool, str)>>>, o: Order, mut ctx: actors.Context<Work>) {
         s.opening = false
         let .Got(.Some(was)) = reply else { return }
         if s.order is .Some(_) { return }
         s.order = .Some(o.clone())
-        s.items = [Item { name: i.clone(), way: if o.repeat { .Waits } else { .Done { ok: false, text: "interrupted: it may have been carried out, or in part" } } } for i in o.items]
+        s.items = [Item { name: i.clone(), way: if o.repeat { .Waits } else { .Out } } for i in o.items]
         for v in [was.clone(), s.early.clone()] { for (item, ok, text) in v { if item < s.items.len() { s.items[item].way = .Done { ok, text: text.clone() } } } }
         s.early = []
         post(s, mut ctx)
@@ -176,17 +178,19 @@ pub service Board {
             give.push(w.piece.clone())
         }
         for w in s.waits {
-            if s.now - w.since < PATIENCE || s.machines.any({ m => has_all(m.offers, w.piece.needs) }) { continue }
-            ctx.send(Works.id(w.piece.work), Works.msg_nobody(w.piece.item, "no machine offers all of: ${listed(w.piece.needs)}"))
+            if s.now - w.since < PATIENCE || s.machines.any({ m => could(m.offers, w.piece.needs) }) { continue }
+            ctx.send(Works.id(w.piece.work), Works.msg_nobody(w.piece.item, "no machine offers all of: ${listed(w.piece.needs)}${if w.piece.what is .Claude { .. } { ". One that offers claude-code has `claude` installed and signed in with a subscription" } else { "" }}"))
         }
         let all = s.machines.clone()
         let (t, limit) = (s.now, PATIENCE)
-        s.waits.retain { w => t - w.since < limit || all.any { m => has_all(m.offers, w.piece.needs) } }
+        s.waits.retain { w => t - w.since < limit || all.any { m => could(m.offers, w.piece.needs) } }
         give
     }
     /// The machines that are there, and how many pieces wait and are out.
     fn look(s: Jobs) -> (Vec<str>, u64, u64) { ([m.name.clone() for m in s.machines], s.waits.len(), s.out.len()) }
 }
 fn is_out(s: Jobs, work: u64, item: u64) -> bool { for g in s.out { if g.work == work && g.item == item { return true } }; false }
+/// Whether a machine may have all that is needed later on: `~x` is offered by one that has `x` but not at the moment.
+fn could(offers: Vec<str>, needs: Vec<str>) -> bool { for n in needs { if !offers.contains(n) && !offers.contains("~$n") { return false } }; true }
 fn has_all(offers: Vec<str>, needs: Vec<str>) -> bool { for n in needs { if !offers.contains(n) { return false } }; true }
 fn listed(v: Vec<str>) -> str { let out = ""; for x in v { if out != "" { out.push(", ") }; out.push(x) }; out }

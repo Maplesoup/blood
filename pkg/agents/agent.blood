@@ -51,7 +51,7 @@ pub service Agents {
         s.now = std.num.max(s.now, now)
         // What was under way on a node that has gone will never be heard of.
         if (s.reading || !s.saving.is_empty()) && s.since != 0 && s.now > s.since + 15_000 { forget(mut s) }
-        if s.known && s.talk.asking && s.asked == s.talk.steps { ctx.run(Outside.job_here(), SAVE, Agents.then_placed(s.asked)) }
+        if s.known && s.talk.asking && s.asked == s.talk.steps && !is_claude_code(s.talk.settings) { ctx.run(Outside.job_here(), SAVE, Agents.then_placed(s.asked)) }
         s.sent = []
         if s.known {
             let heard: Vec<str> = [key_name(k) for (k, _) in s.talk.heard.entries()]
@@ -91,6 +91,7 @@ pub service Agents {
             let owed = s.talk.owed.clone()
             s.talk.take(e)
             if e is .Began { calls } { s.fresh = calls.clone() }
+            if e is .Step { .. } { s.fresh = [think_call(s.talk.steps)] }
             if e is .Over { .. } { for i in owed { if i.back != 0 { ctx.send(ctx.me, Agents.msg_owe(i.back, i.call.clone(), s.talk.ended(i.key) ?? "", 0)) } } }
         }
         go(mut s, mut ctx)
@@ -131,6 +132,10 @@ pub service Agents {
     /// Call `call` has ended. Answers `true` once that is saved: until then whoever says so has to keep it.
     fn ended(mut s: Mind, call: str, text: str, failed: bool, mut ctx: actors.Context<Mind>) -> bool {
         if !s.known { go(mut s, mut ctx); return false }
+        if s.talk.asking && call == think_call(s.talk.steps) && is_claude_code(s.talk.settings) {
+            if !said_already(s) { s.next.push(match claude_said(text, failed) { .Said { said } => .Said { said: said.clone() }, .No { why } | .Busy { why, .. } => .Over { why: why.clone() } }); go(mut s, mut ctx) }
+            return false
+        }
         let open = false
         for o in s.talk.open { if o.call.id == call && o.result is .None { open = true } }
         if !open { return true }
@@ -177,6 +182,14 @@ fn go(mut s: Mind, mut ctx: actors.Context<Mind>) {
         match s.talk.next() {
             .Save { events } => s.next = events.clone()
             .Ask => {
+                if is_claude_code(s.talk.settings) {
+                    let c = think_call(s.talk.steps)
+                    if s.sent.contains(c) { return }
+                    s.sent = [c.clone()]
+                    ctx.ask(Works.id(number_for(ctx.me.number, c)), Works.msg_begin(order_for_claude(s.talk, ctx.me.number), !s.fresh.contains(c)), std.time.seconds(20), Agents.then_handed(c.clone()))
+                    s.fresh = []
+                    return
+                }
                 if s.asked == s.talk.steps { return }
                 ctx.run(Outside.job_here(), SAVE, Agents.then_placed(s.talk.steps))
             }

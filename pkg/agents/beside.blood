@@ -46,7 +46,8 @@ pub fn keeper<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bin
 pub fn shown(n: u64) -> str needs { Store } {
     let .Some(s) = Store.read(n) else { return "nothing is known of agent $n\n" }
     let t = Talk {}
-    for b in s.log { for e in b { t.take(e) } }
+    let (last, end) = ("", "")
+    for b in s.log { for e in b { if e is .Said { said } { last = if said.finish == .Spent { said.text.clone() } else { "" } }; if e is .Over { why } { end = why.clone() }; t.take(e) } }
     for i in s.inputs { let _ = t.hear(i) }
     let out = ""
     for l in t.lines {
@@ -56,6 +57,7 @@ pub fn shown(n: u64) -> str needs { Store } {
             .Results { all } => for r in all { out.push("  ${if r.failed { "!" } else { "=" }} ${if r.text.len() > 400 { "${r.text[0..cut_at(r.text, 400)]}.." } else { r.text.clone() }}\n") }
         }
     }
-    out.push(if t.on { "(at work, step ${t.steps})\n" } else if !t.waiting.is_empty() { "(${t.waiting.len()} still to be heard)\n" } else { "(at rest)\n" })
+    if t.on && last != "" { out.push("(it could not go on, and tries again: $last)\n") }
+    out.push(if t.on { "(at work, step ${t.steps})\n" } else if !t.waiting.is_empty() { "(${t.waiting.len()} still to be heard)\n" } else { "${if end != "" { "(it did not finish: $end)\n" } else { "" }}(at rest)\n" })
     out
 }

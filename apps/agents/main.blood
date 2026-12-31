@@ -3,7 +3,7 @@ namespace agentsapp
 @derive(actors.Kinds) pub enum All { Agents(agents.Agents.Msg), Works(agents.Works.Msg), Board(agents.Board.Msg) }
 
 /// `agents.json`, in the folder that a node or `main` is started in. `talks` is a folder that all share. `key`: a file with nothing but the key.
-@derive(std.Json) pub struct Setup { name: str, talks: str, folders: Vec<str>, also: Option<Vec<str>>, key: Option<str>, url: Option<str>, model: Option<str>, system: Option<str> }
+@derive(std.Json) pub struct Setup { name: Option<str>, talks: str, folders: Vec<str>, also: Option<Vec<str>>, key: Option<str>, url: Option<str>, model: Option<str>, system: Option<str>, claude: Option<agents.ClaudeCode> }
 fn setup() -> Result<Setup, str> needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text("agents.json") ?? { return .Err("there is no `agents.json` here") }
     try { .Ok(std.json.decode<Setup>(text)?) } catch { e => .Err("agents.json: ${e.format()}") }
@@ -18,7 +18,9 @@ pub fn run(seat: release.Seat) needs { actors.Host } {
                 let models = agents.web_for_anthropic(key.trim())
                 // A model somewhere near, or one that is pretended.
                 if s.url is .Some(u) { models = web.Options { aliases: [agents.anthropic_at(u, key.trim())], plain: true, private: true } }
-                agents.beside(p, agents.Machine { name: s.name.clone(), folders: s.folders.clone(), also: s.also ?? [] }, s.talks, models)
+                // Machines that come and go by themselves are called what their system calls them.
+                let host = (std.sys.Fs.read_text("/etc/hostname") ?? "machine").trim().clone()
+                agents.beside(p, agents.Machine { name: s.name ?? host, folders: s.folders.clone(), also: s.also ?? [], claude: s.claude }, s.talks, models)
             }
         }
     }

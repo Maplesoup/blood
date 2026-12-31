@@ -13,7 +13,7 @@ Each machine has a folder with `agents.json`:
 
 | | |
 |---|---|
-| `name` | another one for each machine |
+| `name` | another one for each machine, or the name of the host if you leave it out |
 | `talks` | where agents keep what they have been through. All machines have to see the same folder |
 | `folders` | what they may work on here. Whoever offers a folder has to have the same files in it, so share these, too |
 | `key` | a file with nothing but the Anthropic key. It is read when the node starts, and is in no actor and nothing that is saved |
@@ -27,6 +27,29 @@ Each machine has a folder with `agents.json`:
     agents show 7
 
 What is said to an agent while it works it hears at its next step.
+
+## With Claude Code and its subscription
+
+An agent whose model is `claude-code`, or for example `claude-code/opus`, has each step done by the `claude` command on some machine. Claude Code runs as
+it is, with its own tools, and goes by the subscription that it is signed in with. In `agents.json`:
+
+    {"talks": "/shared/talks", "folders": ["/shared/app"], "model": "claude-code", "claude": {"token": "/private/token"}}
+
+`token` is a file with what `claude setup-token` says: call that once, where there is a browser, and give the file to every machine. It lasts a year, is
+read each time, so that another may take its place at any time, and gets into no actor, no talk and no release. Without it, `CLAUDE_CODE_OAUTH_TOKEN`
+counts, or else `claude auth login` on the machine. Keys for the API in the environment are kept from it: they would be used instead, and paid for apart.
+
+- A machine that is not signed in gets no such work. One whose subscription is used up rests for five minutes, and what it was at goes to another.
+- If a machine goes away, Claude Code there is stopped and another goes on, which is told that its answer was lost and to look at how things are. After
+  three times in a row the agent gives up.
+- A step may take two hours. What is said meanwhile is heard at the next step.
+- Sessions are on the machine where they were. Another gets all that was said as text, but not what was read and tried.
+- Nobody is there to permit anything. Files may be changed, and commands run only as far as its settings permit. `"args"` replaces this:
+  `["--dangerously-skip-permissions"]` permits all, and belongs only where nothing can come to harm.
+- `"at_once"`: 1 unless you say more. Two in the same folder may get in each other's way.
+
+`sh apps/agents/check_claude.sh` tries all this with a pretended command. [k8s](../../apps/agents/k8s) has what it takes on Kubernetes: the token is a
+secret that every new pod gets, and nodes find each other and name themselves.
 
 ## In a program of your own
 
