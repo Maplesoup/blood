@@ -19,6 +19,7 @@ if "--resume" in a:
     if not os.path.exists(f"{home}/{sid}"): print(f"No conversation found with session ID: {sid}", file=sys.stderr); sys.exit(1)
     was = open(f"{home}/{sid}").read()
 if os.path.exists(f"{home}/spent"): log(f"{token} spent"); end(is_error=True, terminal_reason="api_error", result="You've hit your session limit")
+if any("`elsewhere '" in x for x in a): log(f"{token} knows of others")
 log(f"{token} begins {'again' if was else 'new'}")
 time.sleep(2)
 def lines(kind, text): return [l.split(":", 1)[1] for l in text.splitlines() if l.replace("Said to you: ", "").startswith(kind + ":")]

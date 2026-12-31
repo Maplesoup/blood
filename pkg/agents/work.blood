@@ -8,8 +8,10 @@ namespace agents
 /// What a machine does for a piece: a command for the shell, or a tool that works on files.
 @derive(bind.Pack, std.Eq, std.Show) pub enum What { Shell { command: str }, File { tool: str, input: str },
     /// A step of Claude Code: see `harness.blood`.
-    Claude { agent: u64, new: str, all: str, session: str, model: str, system: str, check: str } }
-/// `items`: one piece for each, and `{item}` in the command stands for it. `repeat`: whether it does no harm to do a piece twice.
+    Claude { agent: u64, new: str, all: str, session: str, model: str, system: str, check: str },
+    /// A command on the files of a sandbox elsewhere: see `elsewhere.blood`.
+    Away { state: str, len: u64, command: str, bring: Vec<str> } }
+/// `agent`: who is told, or 0 if somebody asks for the `outcome`. `items`: one piece for each, and `{item}` in the command stands for it. `repeat`: whether it does no harm to do a piece twice.
 /// `single`: the answer is what the one piece said, and not a report.
 @derive(bind.Pack, std.Eq, std.Show) pub struct Order { agent: u64, call: str, what: What, items: Vec<str>, folder: str, needs: Vec<str> = [], limit: u64 = 120_000, repeat: bool = false, single: bool = true }
 @derive(bind.Pack, std.Eq, std.Show) pub struct Piece { work: u64, item: u64, name: str, what: What, folder: str, needs: Vec<str>, limit: u64, repeat: bool }
@@ -89,6 +91,8 @@ pub service Works {
         if reply is .Got(true) { s.told = true; for i in 0..s.items.len() { s.items[i].way = .Done { ok: true, text: "" } }; return }
         ctx.after(std.time.millis(250), Works.msg_tell())
     }
+    /// What was said, and whether all went well, once all is done.
+    fn outcome(s: Work) -> Option<(bool, str)> { let .Some(o) = s.order else { return .None }; for i in s.items { if !(i.way is .Done { .. }) { return .None } }; let (text, failed) = report(o, s.items); .Some((!failed && s.items.all({ i => i.way is .Done { ok: true, .. } }), text)) }
     fn tell(mut s: Work, mut ctx: actors.Context<Work>) { s.telling = false; tell_if_done(mut s, mut ctx) }
 }
 
@@ -103,7 +107,7 @@ fn post(s: Work, mut ctx: actors.Context<Work>) {
 }
 fn tell_if_done(mut s: Work, mut ctx: actors.Context<Work>) {
     let .Some(o) = s.order else { return }
-    if s.told || s.telling { return }
+    if s.told || s.telling || o.agent == 0 { return }
     for i in s.items { if !(i.way is .Done { .. }) { return } }
     let (text, failed) = report(o, s.items)
     s.telling = true
@@ -187,6 +191,8 @@ pub service Board {
         give
     }
     /// The machines that are there, and how many pieces wait and are out.
+    /// Whether some machine has it.
+    fn has(s: Jobs, what: str) -> bool { s.machines.any({ m => m.offers.contains(what) }) }
     fn look(s: Jobs) -> (Vec<str>, u64, u64) { ([m.name.clone() for m in s.machines], s.waits.len(), s.out.len()) }
 }
 fn is_out(s: Jobs, work: u64, item: u64) -> bool { for g in s.out { if g.work == work && g.item == item { return true } }; false }

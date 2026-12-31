@@ -63,7 +63,10 @@ if $S open . lim --memory 100 --processes 20 > /dev/null 2>&1 && $S run lim true
   $S run lim "python3 -c 'x=bytearray(300*1024*1024)'" > "$D/said" 2>&1 && bad "memory"; yes_ $S run lim "python3 -c 'x=bytearray(30*1024*1024)'"; $S run lim 'for i in $(seq 1 60); do sleep 3 & done; wait' > "$D/said" 2>&1; grep -qi 'fork\|resource' "$D/said" || bad "processes"
 else said "can not be limited"; echo "   limits can not be tried on this machine"; fi
 
-yes_ $S discard x; echo "caches are read, and not written"; new cache; mkdir "$D/cache"; echo old > "$D/cache/k"; yes_ $S open . x --cache "$D/cache"; is "$($S run x "cat $D/cache/k; echo new > $D/cache/k; echo more > $D/cache/m; cat $D/cache/k")" "old
+yes_ $S discard x; echo "in memory, and no more than is allowed"; new mem; B=$(du -sm "$D/store/layers" | cut -f1); yes_ $S open . x --in-memory --space 20; yes_ $S run x 'echo 1 >> a.txt; head -c 5000000 /dev/zero > five'; is "$(du -sm "$D/store/layers" | cut -f1)" "$B"; M=$(cat "$D/store/memory"); is "$(stat -c %a "$M")" 700
+yes_ $S fork x my; yes_ $S run my "tail -1 a.txt; rm five"; said 1; T=$(date +%s); no_ 'more than 20 MB' $S run x 'cat /dev/zero > big & sleep 77.5'; [ $(($(date +%s) - T)) -lt 15 ] || bad "it should have been stopped sooner"; sleep 0.3; ! pgrep -f 'sleep 77\.5' > /dev/null || bad "all of it should be over"
+yes_ $S discard x; yes_ $S apply my; is "$(tail -1 a.txt)" 1; yes_ $S fork my mz; yes_ $S discard my; rm -rf "$M"; no_ "was in memory" $S run mz true; yes_ $S discard mz
+echo "caches are read, and not written"; new cache; mkdir "$D/cache"; echo old > "$D/cache/k"; yes_ $S open . x --cache "$D/cache"; is "$($S run x "cat $D/cache/k; echo new > $D/cache/k; echo more > $D/cache/m; cat $D/cache/k")" "old
 new"; is "$(cat "$D/cache/k")" old; [ ! -e "$D/cache/m" ] || bad "cache"; is "$($S run x "cat $D/cache/m")" more; yes_ $S changes x; is "$(cat "$D/said")" ""
 
 yes_ $S discard x; new write; mkdir "$D/real"; yes_ $S open . x --write "$D/real"; yes_ $S run x "echo 1 > $D/real/f"; is "$(cat "$D/real/f")" 1

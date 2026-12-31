@@ -20,6 +20,8 @@ What it may, each as often as you like:
   --seconds N          how long a command may take: 1800 unless you say so
   --memory MB          how much memory a command may use, with all it starts
   --processes N        how many processes it may have at once
+  --space MB           how much it may write in all
+  --in-memory          only for `open`: keep what is changed in memory and not on disk
 "
 
 pub fn main() -> u8 needs { std.sys.Host } {
@@ -35,7 +37,7 @@ fn options(mut a: Vec<str>, known: Vec<str>) -> Vec<(str, str)> fails { sandbox.
     while i < a.len() {
         if a[i].starts_with("--") {
             if !known.contains(a[i]) { fail wrong("there is no `${a[i]}` here") }
-            if a[i] == "--diff" { out.push((a[i].clone(), "")) }
+            if a[i] == "--diff" || a[i] == "--in-memory" { out.push((a[i].clone(), "")) }
             else { if i + 1 >= a.len() { fail wrong("`${a[i]}` needs a value") }; out.push((a[i].clone(), a[i + 1].clone())); i += 1 }
         } else { rest.push(a[i].clone()) }
         i += 1
@@ -49,18 +51,19 @@ fn rules(all: Vec<(str, str)>) -> sandbox.Rules fails { sandbox.Refused } {
         match k {
             "--read" => r.read.push(v.clone())
             "--cache" => r.cache.push(v.clone())
+            "--in-memory" => r.in_memory = true
             "--write" => r.write.push(v.clone())
             "--site" => r.sites.push(v.clone())
             "--env" => { let i = v.find("=") ?? { fail wrong("`--env` is written as NAME=VALUE") }; r.env.push((v[0..i].clone(), v[i + 1..v.len()].clone())) }
             _ => {
                 let n = std.num.parse_u64(v.clone()) ?? { fail wrong("`$k` needs a number") }
-                if k == "--seconds" { r.seconds = n } else if k == "--memory" { r.memory = n } else { r.processes = n }
+                if k == "--seconds" { r.seconds = n } else if k == "--memory" { r.memory = n } else if k == "--space" { r.space = n } else { r.processes = n }
             }
         }
     }
     r
 }
-const MAY: str = "--read --cache --write --site --env --seconds --memory --processes"
+const MAY: str = "--read --cache --write --site --env --seconds --memory --processes --space --in-memory"
 
 fn did(all: Vec<str>) -> u8 needs { std.sys.Host, std.tasks.Tasks, sandbox.Jail } fails { sandbox.Refused } {
     if all.is_empty() { out(USAGE); return 1 }

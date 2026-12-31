@@ -27,6 +27,7 @@ Linux only. It takes [bubblewrap](https://github.com/containers/bubblewrap) 0.11
 | network | none. `--site HOST` allows one, on ports 80 and 443, for programs that heed `https_proxy`, as most do. `--site localhost:5432` is this machine, for all programs |
 | time | half an hour for a command, `--seconds N` |
 | `--memory MB`, `--processes N` | for a command with all it starts. Refused where the machine can not hold it to that |
+| `--space MB` | what the sandbox may write in all. It is looked at a few times a second, so a fast writer gets somewhat further before it is stopped |
 
 When it stops something, it says so, and what would allow it.
 
@@ -48,12 +49,21 @@ The first sandbox on a folder copies it once. After that, on a project with 7,80
 a command to start, and as much disk as is changed. All in `~/.local/share/sandbox`, or `SANDBOX_HOME`, which has to be a disk of this machine.
 `discard` frees what nobody needs any more.
 
+`open .. --in-memory` keeps what is changed in memory (`/dev/shm`), while the copy of the folder stays on disk. It helps where many small files are written and
+synced, as in installs and databases, and hardly for compilers. Everything counts against the memory of the machine, so give it `--space`, too. It is gone when
+the machine starts anew.
+
+## On another machine
+
+In a program, `state_of` says exactly what is in a sandbox, as a list of files with what their content hashes to. Another machine asks `lacking` which contents it does
+not have, keeps them with `keep_blob`, and has the same with `open_items`. All but `.git` is in it, what is ignored as well. How the contents get there is up to you:
+[agents](../agents) sends them between its nodes.
+
 ## What it is not
 
 - **It guards against mistakes and nosy programs, not against somebody who knows how to break out of the kernel.** For code from strangers put a virtual machine
   around it. `Jail` in `jail.blood` is where another way would be plugged in.
 - Whoever may reach a site may tell it anything that it can read. Variables of `--env` are written down with the sandbox.
-- There is no limit for disk space.
 - A program can not rename a folder that was there before its command began, or before a fork (`EXDEV`, as in Docker). `mv` and most tools copy then.
 - No Docker inside, and no sandbox in a sandbox. So a browser has to be started with its own sandbox turned off.
 - A sandbox can be forked 24 times in a row with changes in between.

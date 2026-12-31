@@ -1,6 +1,6 @@
 /// All that agents need beside their actors. A whole program of agents:
 ///
-///     @derive(actors.Kinds) pub enum All { Agents(agents.Agents.Msg), Works(agents.Works.Msg), Board(agents.Board.Msg) }
+///     @derive(actors.Kinds) pub enum All { Agents(agents.Agents.Msg), Works(agents.Works.Msg), Board(agents.Board.Msg), Parcels(agents.Parcels.Msg) }
 ///
 ///     pub fn run(seat: release.Seat) needs { actors.Host } {
 ///         actors.system<All>(seat, 100_000u64, actors.Limits {}) { p, _first =>

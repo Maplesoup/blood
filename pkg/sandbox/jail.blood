@@ -5,8 +5,8 @@ namespace sandbox
 /// A folder as the command sees it at `at`: all `lower` on top of each other, the lowest first, and on top of that `up`, where changes go.
 pub struct Place { lower: Vec<str>, up: str, work: str, at: str }
 /// `read` and `write`: seen at the same place as outside. `show`: others, and where they are seen. `run`: a folder for what goes in and out, at `/run/sandbox`.
-/// `out`: the file that gets what the command writes; "" is for whoever started this program.
-pub struct Cell { places: Vec<Place>, read: Vec<str>, write: Vec<str>, show: Vec<(str, str)>, tmp: str, run: str, folder: str, command: str, env: Vec<(str, str)>, seconds: u64, memory: u64, processes: u64, out: str }
+/// `pid`: a file that gets the number of the process whose end is that of all. `out`: the file that gets what the command writes; "" is for whoever started this program.
+pub struct Cell { places: Vec<Place>, read: Vec<str>, write: Vec<str>, show: Vec<(str, str)>, tmp: str, run: str, folder: str, command: str, env: Vec<(str, str)>, seconds: u64, memory: u64, processes: u64, out: str, pid: str }
 /// `code` is `.None` if its time was up.
 pub struct Ended { code: Option<i32> }
 
@@ -43,6 +43,12 @@ pub layer Bubblewrap: Jail needs { std.sys.Fs, std.sys.Process, std.sys.Random, 
         let _ = try std.sys.Fs.remove(began)
         let (cmd, group) = limited(a, c.memory, c.processes)?
         defer drop_group(group)
+        if c.pid != "" {
+            let a: Vec<str> = ["-c", "echo $$$$ > ${quoted(c.pid)} && exec \"$$@\"", "sh", cmd.program.clone()]
+            a.append_cloned(cmd.args.clone())
+            cmd.program = "/bin/sh"
+            cmd.args = a
+        }
         cmd.stdout = if c.out == "" { .Inherit } else { .File { path: c.out.clone() } }
         cmd.stderr = if c.out == "" { .Inherit } else { .MergeStdout }
         cmd.timeout_ns = c.seconds * 1_000_000_000

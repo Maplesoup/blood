@@ -11,9 +11,10 @@ namespace agents
 /// Each step runs in a sandbox of its own (`pkg/sandbox`), where Claude Code may do what it likes: of what it changes only that comes to the folder that
 /// passes the check. `may`: what it is allowed there besides. `sandbox`: `false` lets it work on the folder itself, with all rights that this program has;
 /// then `claude auth login` is enough, and what `args` or its settings do not permit does not happen, as nobody is there to be asked.
-@derive(std.Json, std.Eq) pub struct ClaudeCode { program: Option<str>, token: Option<str>, args: Option<Vec<str>>, at_once: Option<u64>, may: Option<May>, sandbox: Option<bool>, machine: Option<str> }
+/// `leave`: what `elsewhere` does not send, such as folders of what has been built for this machine only.
+@derive(std.Json, std.Eq) pub struct ClaudeCode { program: Option<str>, token: Option<str>, args: Option<Vec<str>>, at_once: Option<u64>, may: Option<May>, sandbox: Option<bool>, leave: Option<Vec<str>>, machine: Option<str> }
 /// As in `sandbox.Rules`; `env` as `NAME=VALUE`.
-@derive(std.Json, std.Eq) pub struct May { read: Option<Vec<str>>, cache: Option<Vec<str>>, write: Option<Vec<str>>, sites: Option<Vec<str>>, env: Option<Vec<str>>, memory: Option<u64>, processes: Option<u64> }
+@derive(std.Json, std.Eq) pub struct May { read: Option<Vec<str>>, cache: Option<Vec<str>>, write: Option<Vec<str>>, sites: Option<Vec<str>>, env: Option<Vec<str>>, memory: Option<u64>, processes: Option<u64>, space: Option<u64>, in_memory: Option<bool> }
 
 /// What it has said, on its way from the machine to the agent.
 @derive(std.Json) struct Answer { text: str, session: str, tokens_in: u64, tokens_out: u64 }

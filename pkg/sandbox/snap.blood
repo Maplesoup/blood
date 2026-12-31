@@ -1,6 +1,9 @@
 /// Copies of folders that nothing changes any more. The next copy of the same folder shares every file that is as it was with the one before.
 namespace sandbox
 
+/// Bytes that a list of files may have: millions of files.
+const MOST_LIST: u64 = 1_073_741_824
+
 /// `rel` is the path in the folder. `mark`: size, times and number of the original, by which it is known to be as it was. `to`: where a link leads.
 @derive(bind.Pack, std.Eq, std.Show, Copy) pub struct Mark { len: u64 = 0, modified: i64 = 0, changed: i64 = 0, inode: u64 = 0 }
 @derive(bind.Pack, std.Eq, std.Show) pub struct Entry { rel: str, kind: u8, mode: u32, mark: Mark, to: str = "" }
@@ -37,7 +40,7 @@ fn newest(dir: str) -> u64 needs { std.sys.Fs } { let n: u64 = 0; for e in std.s
 /// What is in a copy.
 fn entries(store: str, snap: str) -> Vec<Entry> needs { std.sys.Fs } fails { Refused } {
     let bytes = std.sys.Fs.read("$store/snaps/$snap/list") ?? { fail Refused { why: "the copy `$snap` is not there any more" } }
-    try { let r = bind.reader(bytes.view_of())?; bind.Pack.unpack(bytes.view_of(), mut r)? } catch { _ => fail Refused { why: "the list of copy `$snap` can not be read" } }
+    try { let r = bind.reader_with_limit(bytes.view_of(), MOST_LIST)?; bind.Pack.unpack(bytes.view_of(), mut r)? } catch { _ => fail Refused { why: "the list of copy `$snap` can not be read" } }
 }
 fn key_of(folder: str) -> str { let h = std.hash.blake3(std.bytes.of_str(folder)); let k = ""; for i in 0u64..8u64 { k.push("${h[i].to_u64() + 100}") }; k }
 

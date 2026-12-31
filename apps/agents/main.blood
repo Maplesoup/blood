@@ -1,9 +1,9 @@
 namespace agentsapp
 
-@derive(actors.Kinds) pub enum All { Agents(agents.Agents.Msg), Works(agents.Works.Msg), Board(agents.Board.Msg) }
+@derive(actors.Kinds) pub enum All { Agents(agents.Agents.Msg), Works(agents.Works.Msg), Board(agents.Board.Msg), Parcels(agents.Parcels.Msg) }
 
 /// `agents.json`, in the folder that a node or `main` is started in. `talks` is a folder that all share. `key`: a file with nothing but the key.
-@derive(std.Json) pub struct Setup { name: Option<str>, talks: str, folders: Vec<str>, also: Option<Vec<str>>, key: Option<str>, url: Option<str>, model: Option<str>, check: Option<str>, system: Option<str>, claude: Option<agents.ClaudeCode> }
+@derive(std.Json) pub struct Setup { name: Option<str>, talks: str, folders: Vec<str>, also: Option<Vec<str>>, key: Option<str>, url: Option<str>, model: Option<str>, check: Option<str>, system: Option<str>, claude: Option<agents.ClaudeCode>, elsewhere: Option<agents.Lends> }
 fn setup() -> Result<Setup, str> needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text("agents.json") ?? { return .Err("there is no `agents.json` here") }
     try { .Ok(std.json.decode<Setup>(text)?) } catch { e => .Err("agents.json: ${e.format()}") }
@@ -20,7 +20,7 @@ pub fn run(seat: release.Seat) needs { actors.Host } {
                 if s.url is .Some(u) { models = web.Options { aliases: [agents.anthropic_at(u, key.trim())], plain: true, private: true } }
                 // Machines that come and go by themselves are called what their system calls them.
                 let host = (std.sys.Fs.read_text("/etc/hostname") ?? "machine").trim().clone()
-                agents.beside(p, agents.Machine { name: s.name ?? host, folders: s.folders.clone(), also: s.also ?? [], claude: s.claude }, s.talks, models)
+                agents.beside(p, agents.Machine { name: s.name ?? host, folders: s.folders.clone(), also: s.also ?? [], claude: s.claude, elsewhere: s.elsewhere }, s.talks, models)
             }
         }
     }
@@ -31,6 +31,7 @@ const USAGE: str = "agents say NUMBER TEXT     tells an agent something, which s
 /// Talks to agents by way of the folder that they share: any machine that sees it will do.
 pub fn main() -> u8 needs { std.sys.Host } {
     let args: Vec<str> = [b.to_str() ?? "" for b in std.os.args_bytes()]
+    if args.len() > 0 && args[0] == "elsewhere" { return agents.elsewhere([a.clone() for a in args[1..args.len()]]) }
     let s = match setup() { .Ok(s) => s, .Err(why) => { std.sys.Stdio.eprintln(why); return 1 } }
     let n = if args.len() > 1 { std.num.parse_u64(args[1].clone()) ?? 0 } else { 0u64 }
     if n == 0 { out(USAGE); return 1 }

@@ -18,6 +18,7 @@ Each machine has a folder with `agents.json`:
 | `folders` | what they may work on here. Whoever offers a folder has to have the same files in it, so share these, too |
 | `key` | a file with nothing but the Anthropic key. It is read when the node starts, and is in no actor and nothing that is saved |
 | `also` | what else there is, such as `["browser"]`. Work that needs it goes only where it is |
+| `elsewhere` | if this machine runs commands on files that others have, see below |
 | `model`, `system`, `url` | another model, what it is told first, and another place for requests |
 
     release build apps/agents                                   # see pkg/release
@@ -43,7 +44,7 @@ Each machine needs `claude`, the command `sandbox` and `bwrap` 0.11 or later.
 - **Several may work on one project at once** (`at_once`, and on several machines). If two change the same file, the first is applied, and the other hears of it
   and does its work again on top.
 - In the sandbox Claude Code may do everything, and nobody is asked: it sees the project, its token, and what `may` names, and reaches only
-  `api.anthropic.com` and the sites there. `may` takes `read`, `cache`, `write`, `sites`, `env`, `memory` and `processes`, as in [sandbox](../sandbox).
+  `api.anthropic.com` and the sites there. `may` takes `read`, `cache`, `write`, `sites`, `env`, `memory`, `processes`, `space` and `in_memory`, as in [sandbox](../sandbox).
 - `token` is a file with what `claude setup-token` says: call that once, where there is a browser, and give the file to every machine. It lasts a year, is
   read each time, so that another may take its place at any time, and gets into no actor, no talk and no release. Without it `CLAUDE_CODE_OAUTH_TOKEN` counts.
   Keys for the API in the environment are kept from it: they would be used instead, and paid for apart.
@@ -58,6 +59,32 @@ commands run only as far as its settings or `"args"` permit.
 
 `sh apps/agents/check_claude.sh` tries all this with a pretended command. [k8s](../../apps/agents/k8s) has what it takes on Kubernetes: the token is a
 secret that every new pod gets, and nodes find each other and name themselves.
+
+## Running things on another machine
+
+One machine works on the files, others run commands on them: builds, tests, whatever takes long or needs something that is only there. They do not need the folder. Each that
+is to do so says how many at a time, and what these may use, as in `may` above:
+
+    {"name": "south", "talks": "/shared/talks", "folders": [], "also": ["gpu"], "elsewhere": {"at_once": 4, "may": {"cache": ["/home/me/.npm"]}}}
+
+In the sandbox of an agent there is then a command, and the agent is told of it:
+
+    elsewhere 'npm test'                                    # on any such machine
+    elsewhere --each "api web cli" 'npm test -w {item}'     # one for each, on as many as there are
+    elsewhere --on gpu --bring out 'python train.py'        # where there is a `gpu`; `out` comes back
+
+It works as a check, too: `"check": "elsewhere npm test"`.
+
+- The other machine sees the files **exactly as they are in the sandbox at that moment**, changed ones and ignored ones included, and only `.git` is missing. It runs the
+  command in a sandbox of its own.
+- Only what a machine does not have yet is sent. The first time that is the whole project; `leave` in `claude` names what is not to be sent, such as `target`.
+- What the command says comes back, and it ends with 0 if all went well, or else with 1. What it makes stays there, but for what `--bring` names. That takes the place of what is here; what
+  was removed there stays here.
+- If the machine goes away, another starts the command anew. So it should do no harm to run it twice.
+- `talks` still has to be a folder that all machines see: that is where it is written down what is done.
+- None of this knows Claude Code: see `elsewhere_in` and `serve` in `elsewhere.blood` for another harness. The machine needs the command `agents` in its `PATH`.
+
+`sh apps/agents/check_elsewhere.sh` tries this on three nodes of which one has the files.
 
 ## In a program of your own
 

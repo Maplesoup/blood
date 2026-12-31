@@ -29,11 +29,11 @@ pub fn apply(b: Box, check: str, also: Vec<str>) -> Applied needs { Jail, std.sy
 }
 fn tried(store: str, n: Box, done: Vec<Change>, check: str, mine: bool) -> bool needs { Jail, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Dns, std.tasks.Tasks, std.sys.Clock } fails { Refused } {
     // Where the check will run. It also keeps this copy of the folder from being cleaned away.
-    let t = { let s = store_lock(store)?; defer unlock(move s); let t = Box { name: "check-${some_name()}", folder: n.folder.clone(), snap: snapshot_held(store, n.folder)?, rules: n.rules.clone(), top: new_layer(store)? }; save(store, t)?; t }
+    let t = { let s = store_lock(store)?; defer unlock(move s); let t = Box { name: "check-${some_name()}", folder: n.folder.clone(), snap: snapshot_held(store, n.folder)?, rules: n.rules.clone(), top: new_layer(store, n.rules.in_memory)? }; save(store, t)?; t }
     let r = try once(store, n, t, done, check, mine)
     let _ = try std.sys.Fs.remove("${box_dir(store, t.name)}/box")
     remove_all(box_dir(store, t.name))
-    remove_all("$store/layers/${t.top}")
+    remove_all(layer_dir(store, t.top))
     match move r { .Ok(applied) => applied, .Err(e) => fail e }
 }
 /// Whether the folder was still what has been checked, and has the changes now.
@@ -112,7 +112,7 @@ fn overlap(moved: Vec<str>, done: Vec<Change>) -> Vec<str> {
 }
 
 /// Runs the check in `t`, on what is there with the changes.
-fn checked_with(store: str, b: Box, t: Box, done: Vec<Change>, check: str) needs { Jail, std.sys.Fs, std.sys.Net, std.sys.Unix, std.sys.Dns, std.tasks.Tasks, std.sys.Clock } fails { Refused } {
+fn checked_with(store: str, b: Box, t: Box, done: Vec<Change>, check: str) needs { Jail, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Dns, std.tasks.Tasks, std.sys.Clock } fails { Refused } {
     // The home folder is that of the sandbox, so that what it has installed is there. Caches are as they are outside.
     let layers = b.layers.clone()
     layers.push(b.top.clone())
