@@ -44,7 +44,8 @@ does nothing else is in `apps/quorum`, with a command to look at the records: `q
 - `place`: what a machine goes down with, such as the computer that a pod is on, or a building. Copies are kept in as many places as there are, and `quorum state` warns if losing one would
   be too much.
 - `backup`: a folder in which whoever leads puts all there is once an hour, a day of them. For the day on which too many disks are lost:
-  `quorum restore BACKUP FILE MACHINE` makes a new group of it on one machine. The others join that if their files are gone.
+  `quorum restore BACKUP FILE MACHINE` makes a new group of it on one machine. Start that one, wait until `quorum state`
+  shows it, and only then start the others, without their files: they join it. Three that are empty and can not reach it would found a group of their own.
 - What machines tell each other goes by way of their nodes of actors, and is neither sealed nor encrypted: use a private network.
 
 ## What happens if

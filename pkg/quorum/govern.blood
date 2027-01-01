@@ -14,9 +14,9 @@ fn ready(n: Node, id: u64, now: u64) -> bool { for p in n.peers { if p.id == id 
 fn spread(v: Vec<Member>) -> u64 { let seen: Vec<str> = []; for m in v { let p = if m.place == "" { "#${m.id}" } else { m.place.clone() }; if !seen.contains(p) { seen.push(p) } }; seen.len() }
 
 fn govern(mut n: Node, now: u64) needs { Disk } fails { Broken } {
+    compare(mut n, now)?
     if now - n.governed < 500 { return }
     n.governed = now
-    compare(mut n, now)?
     if n.commit < n.began || n.members[n.members.len() - 1].0 > n.commit { return }
     if plan(mut n, now) is .Some(crew) { add(mut n, .Members { crew }, now)? }
 }

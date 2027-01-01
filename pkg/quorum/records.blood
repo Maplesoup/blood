@@ -141,6 +141,8 @@ pub service Records {
         if s.rounds < 2 || s.founding { return }
         let mine = Member { id: me, machine: ctx.me.machine(), place: v.about.me.place.clone(), votes: true }
         for x in s.met { if x.group != 0 { found(mut s, x.group, if x.base.all.any({ m => m.id == me }) { x.base.clone() } else { Crew { all: [] } }, mut ctx); return } }
+        // One that is there and has yet to open its file may have everything.
+        if !all_told(replies) { s.sees = []; return }
         // It founds one once exactly as many as there are to be are there, none of them has anything, and all see the same. Whoever lost its disk never founds
         // another one while the others can not be reached, as those that have something never count.
         s.sees = those_seen(me, s.met, v.copies)
@@ -163,6 +165,8 @@ pub service Records {
 }
 
 fn found(mut s: Desk, group: u64, crew: Crew, mut ctx: actors.Context<Desk>) { s.founding = true; ctx.run(Keep.job_found(ctx.me.machine(), group, crew.clone()), std.time.seconds(10), Records.then_founded()) }
+/// Whether all said what they have. `Down` is a machine that keeps no records.
+fn all_told(replies: Vec<actors.Reply<Option<About>>>) -> bool { replies.all({ r => match r { .Got(.Some(_)) | .Down => true, _ => false } }) }
 /// Those that would be the first ones: as many as there are to be, by their numbers. None if there are too few.
 fn those_seen(me: u64, met: Vec<About>, copies: u64) -> Vec<u64> {
     let there = [x.me.id for x in met]

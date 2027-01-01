@@ -53,6 +53,6 @@ print('   the same',len(v[0]),'records in five files, which SQLite itself can re
 X
 t=0; until python3 -I same.py > same.out 2>&1; do sleep 1; t=$((t+1)); [ $t -lt 90 ] || { cat same.out; bad "all should have the same"; }; done; cat same.out; until_state 5 2
 echo "all are gone, and it begins again from a backup"; sleep 6; for i in 1 2 3 4 5; do eval "kill -9 \$P$i"; done; sleep 0.5; mkdir old; for i in 1 2 3 4 5; do mkdir old/n$i; mv n$i/records.db* old/n$i/; done
-Z=$(ls backup/*.db | tail -1); "$D/quorum" restore "$Z" n1/records.db 1 rack1 || bad restore; for i in 1 2 3 4 5; do up $i; sleep 0.5; done; until_state 5 2; [ "$(q 6 get a)" = 1 ] || bad "a should be there again"
+Z=$(ls backup/*.db | tail -1); "$D/quorum" restore "$Z" n1/records.db 1 rack1 || bad restore; up 1; until_state 1 0; for i in 2 3 4 5; do up $i; sleep 0.5; done; until_state 5 2; [ "$(q 6 get a)" = 1 ] || bad "a should be there again"
 echo "all stop at once and start again"; for i in 1 2 3 4 5; do eval "kill -9 \$P$i"; done; sleep 1; for i in 1 2 3 4 5; do up $i; sleep 0.3; done; until_state 5 2; [ "$(q 6 get a)" = 1 ] || bad "a should still be there"
 q 6 state; echo "quorum: ok"

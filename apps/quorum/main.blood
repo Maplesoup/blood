@@ -136,7 +136,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         if args.len() < 4 { return wrong(USAGE) }
         let me = std.sys.Clock.wall().ns.to_u64() >> 10
         if std.sys.Fs.exists(args[2]) ?? true { return wrong("there is such a file already\n") }
-        return match try quorum.book_restore(args[1], args[2], std.num.parse_u64(args[3].clone()) ?? 1, if args.len() > 4 { args[4].clone() } else { "" }, me, me ^ 0x5bd1_e995u64) { .Ok(_) => 0, .Err(e) => wrong("${e.why}\n") }
+        return match try quorum.book_restore(args[1], args[2], std.num.parse_u64(args[3].clone()) ?? 1, if args.len() > 4 { args[4].clone() } else { "" }, me, me ^ 0x5bd1_e995u64) { .Ok(_) => said("start machine ${args[3]} now, and the others, without their files, once `quorum state` shows it\n"), .Err(e) => wrong("${e.why}\n") }
     }
     let r = door.ask(DOOR, args, 200)
     if r.ok { said(r.text) } else { wrong(r.text) }
