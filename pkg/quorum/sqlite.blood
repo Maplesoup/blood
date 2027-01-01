@@ -260,6 +260,8 @@ pub fn book_restore(backup: str, file: str, machine: u64, place: str, me: u64, g
         let at = fact(b, "applied")
         let term = if at + 1 == std.num.max(fact(b, "first"), 1) { fact(b, "before") } else { let r = ask_db(mut b, "SELECT term FROM list WHERE at = ?1", [int(at)])?; num(r, 0, 0) }
         run(mut b, "DELETE FROM list", [])?
+        // As old as what is in it, so that it counts as older than one that was founded since.
+        let group = (fact(b, "group") >> 20 << 20) | (group & 0xf_ffff)
         for (k, v) in [("me", me), ("group", group), ("vote", 0u64), ("first", at + 1), ("before", term), ("last", at)] { set_fact(mut b, k, v)? }
         set_base(mut b, Crew { all: [Member { id: me, machine, place: place.clone(), votes: true }] })?
         let _ = b.db.exec("COMMIT") catch { e => fail broken(e) }

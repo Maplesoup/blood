@@ -18,7 +18,7 @@ q() { n=$1; shift; (cd "$D/n$n" && timeout 120 "$D/quorum" "$@"); }
 up() { (cd "$D/n$1"; exec "$A" run >> run.log 2>&1) & eval "P$1=$!"; }
 first() { i=$1; shift; (cd "$D/n$i"; exec "$A" run "$L1" --at 127.0.0.1 --port $((B+10*i)) "$@" > run.log 2>&1) & eval "P$i=$!"; sleep 1.5; }
 for i in 1 2 3 4 5 6; do mkdir -p n$i/.release; cp release.pub n$i/; cp .release/group n$i/.release/
-  echo "{\"file\":\"records.db\",\"place\":\"rack$((i % 4))\",\"gone\":4,\"compare\":60,\"backup\":\"$D/backup\",\"backup_every\":5}" > n$i/quorum.json; done; echo '{}' > n6/quorum.json
+  echo "{\"file\":\"records.db\",\"place\":\"rack$((i % 4))\",\"gone\":4,\"compare\":60,\"look\":2,\"backup\":\"$D/backup\",\"backup_every\":5}" > n$i/quorum.json; done; echo '{}' > n6/quorum.json
 leader() { q 6 state | sed -n 's/^machine \([0-9]*\).*leads.*/\1/p'; }
 # So many of all are there, and so many of them are spare.
 until_state() { t=0; until S=$(q 6 state 2>/dev/null) && [ "$(echo "$S" | grep -c '^machine')" = "$1" ] && [ "$(echo "$S" | grep -c spare)" = "$2" ] && ! echo "$S" | grep -q 'SILENT'; do sleep 0.3; t=$((t+1)); [ $t -lt ${3:-150} ] || bad "there should be $1, $2 of them spare"; done; }
@@ -53,6 +53,16 @@ print('   the same',len(v[0]),'records in five files, which SQLite itself can re
 X
 t=0; until python3 -I same.py > same.out 2>&1; do sleep 1; t=$((t+1)); [ $t -lt 90 ] || { cat same.out; bad "all should have the same"; }; done; cat same.out; until_state 5 2
 echo "all are gone, and it begins again from a backup"; sleep 6; for i in 1 2 3 4 5; do eval "kill -9 \$P$i"; done; sleep 0.5; mkdir old; for i in 1 2 3 4 5; do mkdir old/n$i; mv n$i/records.db* old/n$i/; done
-Z=$(ls backup/*.db | tail -1); "$D/quorum" restore "$Z" n1/records.db 1 rack1 || bad restore; up 1; until_state 1 0; for i in 2 3 4 5; do up $i; sleep 0.5; done; until_state 5 2; [ "$(q 6 get a)" = 1 ] || bad "a should be there again"
+Z=$(ls backup/*.db | tail -1); "$D/quorum" restore "$Z" n1/records.db 1 rack1 || bad restore
+# The one with the backup comes last, when the others have begun without it.
+for i in 2 3 4 5; do up $i; sleep 0.5; done; until_state 4 1; q 6 get a 2>/dev/null && bad "there is nothing yet"; up 1; until_state 5 2; [ "$(q 6 get a)" = 1 ] || bad "a should be there again"
+[ "$(ls n*/records.db.closed | wc -l)" -ge 3 ] || bad "the others should have gone over"
+echo "two groups that both have records keep them, and the newer one saves nothing more, until somebody chooses"
+stop() { for i in "$@"; do eval "kill -9 \$P$i"; done; sleep 0.5; }
+aside() { to=$1; shift; mkdir "$to"; for i in "$@"; do mkdir "$to/n$i"; mv n$i/records.db* "$to/n$i/"; done; }
+stop 1 2 3 4 5; aside older 1 2 3 4 5; for i in 2 3 4; do up $i; done; t=0; until q 2 put z 9 2>/dev/null; do sleep 1; t=$((t+1)); [ $t -lt 40 ] || bad "three should begin"; done
+"$D/quorum" restore "$Z" n5/records.db 5 rack1 || bad restore; up 5; t=0; until q 2 state | grep -q "Choose one"; do sleep 1; t=$((t+1)); [ $t -lt 40 ] || bad "somebody should be told"; done
+q 2 put y 9 2>/dev/null && bad "nothing should be saved there"; [ "$(q 2 get z)" = 9 ] || bad "what it had should be there"; q 5 put y 8 || bad "the older one goes on"
+stop 2 3 4; aside newer 2 3 4; for i in 1 2 3 4; do up $i; sleep 0.5; done; until_state 5 2; [ "$(q 6 get a) $(q 6 get y)" = "1 8" ] || bad "all should be in the older one"
 echo "all stop at once and start again"; for i in 1 2 3 4 5; do eval "kill -9 \$P$i"; done; sleep 1; for i in 1 2 3 4 5; do up $i; sleep 0.3; done; until_state 5 2; [ "$(q 6 get a)" = 1 ] || bad "a should still be there"
 q 6 state; echo "quorum: ok"

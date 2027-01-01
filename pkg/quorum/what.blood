@@ -18,7 +18,8 @@ pub enum Op {
 @derive(bind.Pack, std.Eq, std.Show) pub struct Member { id: u64, machine: u64, place: str, votes: bool }
 
 /// Who the members are. `was`: those who voted before, while the vote goes over from them to others: until all know of that, it takes most of both.
-@derive(bind.Pack, std.Eq, std.Show) pub struct Crew { all: Vec<Member>, was: Vec<u64> = [] }
+/// `into`: another group that this one gives way to, so that nothing is saved here any more. `over`: it had nothing, and its members go over to that one.
+@derive(bind.Pack, std.Eq, std.Show) pub struct Crew { all: Vec<Member>, was: Vec<u64> = [], into: u64 = 0, over: bool = false }
 
 /// What stands at one place of the list that all agree on.
 @derive(bind.Pack, std.Eq, std.Show)

@@ -8,3 +8,6 @@ test "nobody founds a group while one that is there has yet to open its file" {
     assert !all_told([.Got(.Some(a.clone())), .Got(.None)])
     assert !all_told([.Got(.Some(a)), .TooLate])
 }
+test "two groups that began apart become one if one of them has nothing, and else both keep what they have" {
+    for seed in 1u64..5u64 { for kind in [Apart.First, .Both, .Late, .Neither] { let (_, bad) = play_two(seed, kind); assert bad.is_empty() } }
+}

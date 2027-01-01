@@ -8,7 +8,8 @@ fn join(mut n: Node, me: Member, was: u64) { if n.role is .Leads && n.joins.len(
 
 fn here(n: Node, id: u64, now: u64) -> bool { if id == n.me { return true }; for p in n.peers { if p.id == id { return now - p.heard < 2 * PATIENCE } }; false }
 fn away(n: Node, id: u64, now: u64) -> bool { if id == n.me { return false }; if n.lost.contains(id) { return !here(n, id, now) }; for p in n.peers { if p.id == id { return now - p.heard > n.rules.gone } }; false }
-fn ready(n: Node, id: u64, now: u64) -> bool { for p in n.peers { if p.id == id { return here(n, id, now) && p.copy is .None && p.has + NEAR >= n.last } }; false }
+/// It has all there is, as it said itself since this one leads: those that are long gone seem to be here for a moment after a vote.
+fn ready(n: Node, id: u64, now: u64) -> bool { for p in n.peers { if p.id == id { return here(n, id, now) && p.has > 0 && p.copy is .None && p.has + NEAR >= n.last } }; false }
 
 /// In how many places these are. Where nobody has said, each counts as one of its own.
 fn spread(v: Vec<Member>) -> u64 { let seen: Vec<str> = []; for m in v { let p = if m.place == "" { "#${m.id}" } else { m.place.clone() }; if !seen.contains(p) { seen.push(p) } }; seen.len() }
@@ -18,8 +19,51 @@ fn govern(mut n: Node, now: u64) needs { Disk } fails { Broken } {
     if now - n.governed < 500 { return }
     n.governed = now
     if n.commit < n.began || n.members[n.members.len() - 1].0 > n.commit { return }
-    if plan(mut n, now) is .Some(crew) { add(mut n, .Members { crew }, now)? }
+    let c = crew_of(n)
+    if c.over { return }
+    if plan(mut n, now) is .Some(crew) { crew.into = c.into; add(mut n, .Members { crew }, now)? }
 }
+
+/// Who somebody is. `group` is 0 if it belongs to none yet. `sees`: those it would begin with, if all of them see the same. `base`: who the first ones were, while that is known.
+/// `data`: it has records. `led`: somebody leads there. `closed`: the groups it belonged to that are over.
+@derive(bind.Pack, std.Eq) pub struct About { group: u64, me: Member, base: Crew = Crew { all: [] }, sees: Vec<u64> = [], data: bool = false, led: bool = false, closed: Vec<u64> = [] }
+
+fn has_records() -> bool needs { Disk } fails { Broken } { !Disk.look(.List { below: "", after: "", most: 1, values: false })?.is_empty() }
+/// Which group to belong to: one that has something, and then the oldest. The number of a group begins with the time at which it began.
+fn best_group(all: Vec<About>, closed: Vec<u64>) -> Option<About> {
+    let best: Option<About> = .None
+    for x in all {
+        if x.group == 0 || closed.contains(x.group) || all.any({ y => y.closed.contains(x.group) }) { continue }
+        let better = if best is .Some(b) { (x.data && !b.data) || (x.data == b.data && x.group < b.group) } else { true }
+        if better { best = .Some(x.clone()) }
+    }
+    best
+}
+/// It was asked who is there. Two groups that began apart become one if one of them has nothing: that one agrees to be over, and after that nothing can be saved in it.
+/// If both have something the newer one saves nothing more, and a person has to choose, as what was saved can not be unsaid. Says whether this member is free to go.
+fn meet(mut n: Node, base: Crew, all: Vec<About>, now: u64) -> bool needs { Disk } fails { Broken } {
+    if all.any({ x => x.closed.contains(n.group) }) { return true }
+    // So many of the first ones went elsewhere before they ever were in this group that it never could agree on anything.
+    if n.leader == 0 && !base.all.is_empty() {
+        let gone = [m.id for m in base.all if all.any({ x => x.me.id == m.id && x.group != 0 && x.group != n.group })].len()
+        if base.all.len() - gone < most(base.all.len()) { return true }
+    }
+    n.twins = [x.me.machine for x in all if x.group != 0 && x.group != n.group && x.data]
+    let c = crew_of(n)
+    if !(n.role is .Leads) || c.over || n.commit < n.began || n.members[n.members.len() - 1].0 > n.commit || !c.was.is_empty() { return false }
+    let some = has_records()?
+    // What is under way may bring the first record.
+    if !some && n.applied < n.last { return false }
+    let others = [x.clone() for x in all if x.group != n.group && (if some { x.data && x.led && x.group < n.group } else { x.data || (x.led && x.group < n.group) })]
+    let .Some(x) = best_group(others, []) else { return false }
+    if some && c.into != 0 { return false }
+    c.into = x.group
+    c.over = !some
+    add(mut n, .Members { crew: c }, now)?
+    false
+}
+/// Its group is over, and the others had a moment to hear of that.
+fn may_go(n: Node, now: u64) -> bool { n.over != 0 && now - n.over > 500 }
 /// The next step, if there is one to take: whoever votes anew does so together with those who voted before, until that is agreed on.
 fn plan(mut n: Node, now: u64) -> Option<Crew> {
     let all = members_of(n)
@@ -91,6 +135,7 @@ fn state_of(n: Node, now: u64, records: u64) -> State {
     let silent = [m.id for m in all if !here(n, m.id, now)]
     let near = [m.clone() for m in voters if !silent.contains(m.id)]
     let warnings: Vec<str> = []
+    if crew_of(n).into != 0 { warnings.push("nothing is saved here any more: there is an older group with records of its own${if n.twins.is_empty() { "" } else { ", on machines ${n.twins}" }}. Choose one of the two, and take the files of the other away") } else if !n.twins.is_empty() { warnings.push("machines ${n.twins} are another group, with records of their own, which are not here") }
     if voters.len() < n.rules.copies { warnings.push("there are ${voters.len()} copies of the ${n.rules.copies} that there should be") }
     if near.len() == most(voters.len()) && voters.len() > 1 { warnings.push("${near.len()} of ${voters.len()} are there: if one more goes away, nothing can be saved") }
     let seen: Vec<str> = []

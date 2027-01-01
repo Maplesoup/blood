@@ -4,8 +4,8 @@ namespace quorumapp
 @derive(actors.Kinds) pub enum All { Records(quorum.Records.Msg) }
 
 /// `quorum.json`, in the folder of a machine. Without a `file` it keeps nothing, and asks the others.
-@derive(std.Json) pub struct Setup { file: Option<str>, place: Option<str>, copies: Option<u64>, gone: Option<u64>, compare: Option<u64>, backup: Option<str>, backup_every: Option<u64> }
-fn setup() -> Setup needs { std.sys.Fs } { try { std.json.decode<Setup>(std.sys.Fs.read_text("quorum.json")?)? } catch { _ => Setup { file: .None, place: .None, copies: .None, gone: .None, compare: .None, backup: .None, backup_every: .None } } }
+@derive(std.Json) pub struct Setup { file: Option<str>, place: Option<str>, copies: Option<u64>, gone: Option<u64>, compare: Option<u64>, look: Option<u64>, backup: Option<str>, backup_every: Option<u64> }
+fn setup() -> Setup needs { std.sys.Fs } { try { std.json.decode<Setup>(std.sys.Fs.read_text("quorum.json")?)? } catch { _ => Setup { file: .None, place: .None, copies: .None, gone: .None, compare: .None, look: .None, backup: .None, backup_every: .None } } }
 
 pub fn run(seat: release.Seat) needs { actors.Host } {
     actors.system<All>(seat, 1_000u64, actors.Limits {}) { p =>
@@ -13,7 +13,7 @@ pub fn run(seat: release.Seat) needs { actors.Host } {
         let keeps = s.file is .Some(_)
         scope {
             let o = fork { door.serve(DOOR, { => actors.pool_over(p) }, { words => let t = told(p, keeps, words); door.Said { ok: t.starts_with("0 "), text: t[2u64..t.len()].clone() } }) }
-            if s.file is .Some(file) { quorum.beside(p, quorum.Spec { file: file.clone(), place: s.place ?? "", copies: s.copies ?? 3, gone: s.gone ?? 300, compare: s.compare ?? 10_000, backup: s.backup ?? "", backup_every: s.backup_every ?? 3_600 }) }
+            if s.file is .Some(file) { quorum.beside(p, quorum.Spec { file: file.clone(), place: s.place ?? "", copies: s.copies ?? 3, gone: s.gone ?? 300, compare: s.compare ?? 10_000, look: s.look ?? 10, backup: s.backup ?? "", backup_every: s.backup_every ?? 3_600 }) }
             std.tasks.Task.join_ok(move o)
         }
     }
@@ -126,7 +126,7 @@ quorum put NAME VALUE | once NAME VALUE | get NAME | drop NAME | list [BEGINNING
 quorum bench | hammer WRITERS SECONDS
 anywhere:
 quorum restore BACKUP FILE MACHINE [PLACE]      makes a new group of a backup, which begins with that machine
-quorum sim FROM TO [rot]                        tries it with pretended machines and trouble\n"
+quorum sim FROM TO [rot | two]                  tries it with pretended machines and trouble, or with two groups that meet\n"
 
 pub fn main() -> u8 needs { std.sys.Host } {
     let args: Vec<str> = [b.to_str() ?? "" for b in std.os.args_bytes()]
@@ -136,7 +136,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         if args.len() < 4 { return wrong(USAGE) }
         let me = std.sys.Clock.wall().ns.to_u64() >> 10
         if std.sys.Fs.exists(args[2]) ?? true { return wrong("there is such a file already\n") }
-        return match try quorum.book_restore(args[1], args[2], std.num.parse_u64(args[3].clone()) ?? 1, if args.len() > 4 { args[4].clone() } else { "" }, me, me ^ 0x5bd1_e995u64) { .Ok(_) => said("start machine ${args[3]} now, and the others, without their files, once `quorum state` shows it\n"), .Err(e) => wrong("${e.why}\n") }
+        return match try quorum.book_restore(args[1], args[2], std.num.parse_u64(args[3].clone()) ?? 1, if args.len() > 4 { args[4].clone() } else { "" }, me, me ^ 0x5bd1_e995u64) { .Ok(_) => 0, .Err(e) => wrong("${e.why}\n") }
     }
     let r = door.ask(DOOR, args, 200)
     if r.ok { said(r.text) } else { wrong(r.text) }
@@ -148,7 +148,8 @@ fn sim(words: Vec<str>) -> u8 needs { std.sys.Stdio } {
     let to = std.num.parse_u64(words[2].clone()) ?? 0
     let bad_ones: u64 = 0
     for seed in from..to {
-        let (story, bad) = quorum.play(seed, words.len() > 3)
+        let two = words.len() > 3 && words[3] == "two"
+        let (story, bad) = if two { quorum.play_two(seed, match seed % 4 { 0 => .First, 1 => .Both, 2 => .Late, _ => .Neither }) } else { quorum.play(seed, words.len() > 3) }
         if !bad.is_empty() { bad_ones += 1 }
         if !bad.is_empty() || seed < from + 3 { let _ = said("seed $seed: $story\n") }
         for b in bad { let _ = said("  $b\n") }

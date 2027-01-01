@@ -44,8 +44,8 @@ pub struct Desk {
     todo: Vec<Word> = [], stepping: bool = false, sight: Option<Sight> = .None
     /// What was asked here, which of that is to be passed on now, and which at the next tick; and what others passed on to this one as it leads.
     wants: Map<u64, Asked> = Map.new(), fresh: Vec<u64> = [], again: Vec<u64> = [], passed: Map<u64, actors.Owed<Reply>> = Map.new(), tag: u64 = 0
-    /// Who was there the last time that this one asked, and how often it has.
-    met: Vec<About> = [], sees: Vec<u64> = [], rounds: u64 = 0, asking: bool = false, founding: bool = false
+    /// Who was there the last time that this one asked, how often it has, and since which tick.
+    met: Vec<About> = [], sees: Vec<u64> = [], rounds: u64 = 0, since: u64 = 0, asking: bool = false, founding: bool = false
     ticking: bool = false, ticks: u64 = 0
 }
 
@@ -84,7 +84,7 @@ pub service Records {
         passed_on(mut s, mut ctx)
         go_on(mut s, mut ctx)
         let .Some(v) = s.sight else { return }
-        if s.ticks % 15 == 0 && !s.asking && v.about.me.id != 0 && (v.about.group == 0 || v.lonely) {
+        if s.ticks % 15 == 0 && !s.asking && v.about.me.id != 0 && (v.about.group == 0 || v.lonely || (v.leads && s.ticks % 150 == 0)) {
             let others = [actors.to(records(m), Records.msg_who()) for m in ctx.machines() if m != ctx.me.machine()]
             s.asking = true
             ctx.ask_all(others, std.time.millis(700), Records.then_met(v.about.me.id))
@@ -136,20 +136,21 @@ pub service Records {
         if v.about.me.id != me { return }
         s.met = []
         for r in replies { if r is .Got(.Some(a)) { s.met.push(a.clone()) } }
+        if s.rounds == 0 { s.since = s.ticks }
         s.rounds += 1
         if v.about.group != 0 { s.todo.push(.Met { all: s.met.clone() }); return }
         if s.rounds < 2 || s.founding { return }
         let mine = Member { id: me, machine: ctx.me.machine(), place: v.about.me.place.clone(), votes: true }
-        for x in s.met { if x.group != 0 { found(mut s, x.group, if x.base.all.any({ m => m.id == me }) { x.base.clone() } else { Crew { all: [] } }, mut ctx); return } }
-        // One that is there and has yet to open its file may have everything.
-        if !all_told(replies) { s.sees = []; return }
+        if best_group(s.met, v.about.closed) is .Some(x) { s.sees = []; found(mut s, x.group, if x.base.all.any({ m => m.id == me }) { x.base.clone() } else { Crew { all: [] } }, mut ctx); return }
+        // One that is there and has yet to open its file may have everything, and one that is on its way, too.
+        if !all_told(replies) || (s.ticks - s.since) * TICK.to_u64() < v.look * 1_000 { s.sees = []; return }
         // It founds one once exactly as many as there are to be are there, none of them has anything, and all see the same. Whoever lost its disk never founds
         // another one while the others can not be reached, as those that have something never count.
         s.sees = those_seen(me, s.met, v.copies)
         if s.sees.is_empty() || s.sees[0] != me || !s.sees.all({ id => id == me || s.met.any({ x => x.me.id == id && x.sees == s.sees }) }) { return }
         let crew = Crew { all: [mine] }
         for x in s.met { if s.sees.contains(x.me.id) { let m = x.me.clone(); m.votes = true; crew.all.push(m) } }
-        let group = v.dice
+        let group = v.fresh
         s.founding = true
         ctx.ask_all([actors.to(records(m.machine), Records.msg_begin(group, crew.clone())) for m in crew.all if m.id != me], std.time.seconds(2), Records.then_begun(group, crew))
     }

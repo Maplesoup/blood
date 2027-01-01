@@ -35,8 +35,8 @@ There is no limit for a value but that of a message, 16 MB, and it goes to all c
 `quorum.beside(p, spec)` runs beside the actors of a program on every machine that is to have a copy, and `spec` says how. The records are number 1 of their kind, so a program has one such group. A program that
 does nothing else is in `apps/quorum`, with a command to look at the records: `quorum state`, `quorum get NAME` and so on, in the folder of any machine.
 
-- **To begin**, start as many as there are to be copies (`copies`, 3 if not said, the same on all). Once they are all there, and none of them has anything, they found the group. One that is
-  alone, or has lost its disk, never does. With `copies: 1` a single machine keeps them, and they are gone with it.
+- **To begin**, start as many as there are to be copies (`copies`, 3 if not said, the same on all). A machine that has nothing first looks for a group, and joins it. If it finds none for ten
+  seconds (`look`), and as many as there are to be are there and have nothing either, they found one. One that is alone, or has lost its disk, never does. With `copies: 1` a single machine keeps them, and they are gone with it.
 - **More than that are spares.** They have a copy, too, and do not vote. If one that votes is silent for five minutes (`gone`), or comes back with an empty disk on the same
   machine, a spare takes its place. So replace a machine by starting another one: there is nothing to tell anybody.
 - **With three, one may be lost, and with five, two.** If most are gone nothing can be saved or read until they are back. That is on purpose: two halves that both go on could not be put together
@@ -44,9 +44,22 @@ does nothing else is in `apps/quorum`, with a command to look at the records: `q
 - `place`: what a machine goes down with, such as the computer that a pod is on, or a building. Copies are kept in as many places as there are, and `quorum state` warns if losing one would
   be too much.
 - `backup`: a folder in which whoever leads puts all there is once an hour, a day of them. For the day on which too many disks are lost:
-  `quorum restore BACKUP FILE MACHINE` makes a new group of it on one machine. Start that one, wait until `quorum state`
-  shows it, and only then start the others, without their files: they join it. Three that are empty and can not reach it would found a group of their own.
+  `quorum restore BACKUP FILE MACHINE` makes a new group of it on one machine.
+- **If two groups were founded apart** and then meet, one of them may have nothing: it is over by itself, and its machines join the other. If both have records, the newer one saves nothing more and
+  `quorum state` says so. Nothing is thrown away, as only a person can tell which one counts. To choose, stop the machines of the other one, move their `records.db*` away, and start them again: they
+  join. A backup counts as being as old as the group that it is from.
 - What machines tell each other goes by way of their nodes of actors, and is neither sealed nor encrypted: use a private network.
+
+## Which part does what
+
+| | |
+|---|---|
+| `records.blood` | the actor: what others ask, and who finds whom |
+| `node.blood`, `govern.blood` | Raft: who leads, what is agreed on, who is a member, and which group goes on. Knows of no disk, clock or network |
+| `disk.blood` | what Raft needs of a disk. `sqlite.blood` is the real one, `memory.blood` the one for tests |
+| `member.blood` | brings these together on a machine |
+
+It needs nothing of [horde](../horde), nor horde of it: horde knows who is there at this moment, and Raft who belongs to it, there or not.
 
 ## What happens if
 
