@@ -1,6 +1,0 @@
-/// Releases of a program that go into it while it runs: see README.md.
-Package {
-    name: "release"
-    version: "0.1.0"
-    src: "."
-}

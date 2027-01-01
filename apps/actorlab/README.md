@@ -1,7 +1,7 @@
 # actorlab: comparisons with Elixir and Pony
 
-What the figures at the end of `pkg/actors/README.md` were measured against. The first engine and its experiments, from which
-`pkg/actors` grew, are in the history of this folder.
+What the figures at the end of `pkg/cells/README.md` were measured against. The first engine and its experiments, from which
+`pkg/cells` grew, are in the history of this folder.
 
     elixir apps/actorlab/beam/bench.exs
 

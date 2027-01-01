@@ -1,7 +1,0 @@
-Package {
-    name: "actors"
-    version: "0.1.0"
-    src: "."
-    deps: [Dep { name: "release" }]
-    ffi: Ffi { symbols: ["actors_*"] }
-}

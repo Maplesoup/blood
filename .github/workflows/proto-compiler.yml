@@ -103,19 +103,19 @@ jobs:
       fail-fast: false
       matrix:
         run:
-          - blood test pkg/actors
-          - blood test pkg/quorum apps/poke
-          - blood test pkg/agents
-          - blood test pkg/sandbox
-          - sh apps/release/check.sh
-          - sh apps/release/check_actors.sh
-          - sh apps/release/check_nodes.sh
-          - sh apps/quorum/check.sh
-          - sh apps/horde/check.sh
-          - blood test pkg/horde
-          - sh apps/agents/check.sh
-          - sh apps/agents/check_claude.sh
-          - sh apps/agents/check_elsewhere.sh
+          - blood test pkg/cells
+          - blood test pkg/helix apps/poke
+          - blood test pkg/cortex
+          - blood test pkg/capsule
+          - sh apps/graft/check.sh
+          - sh apps/graft/check_actors.sh
+          - sh apps/graft/check_nodes.sh
+          - sh apps/helix/check.sh
+          - sh apps/marrow/check.sh
+          - blood test pkg/marrow
+          - sh apps/cortex/check.sh
+          - sh apps/cortex/check_claude.sh
+          - sh apps/cortex/check_elsewhere.sh
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

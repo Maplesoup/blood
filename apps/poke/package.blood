@@ -1,4 +1,4 @@
-/// For the check scripts of `apps/quorum`, `apps/horde` and `apps/agents` only.
+/// For the check scripts of `apps/helix`, `apps/marrow` and `apps/cortex` only.
 Package {
     name: "poke"
     src: "."

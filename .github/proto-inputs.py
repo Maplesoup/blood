@@ -1,4 +1,4 @@
-"""What a check depends on, as one number: `python3 .github/proto-inputs.py sh apps/quorum/check.sh`.
+"""What a check depends on, as one number: `python3 .github/proto-inputs.py sh apps/helix/check.sh`.
 
 The packages that it names and all that those depend on, `std`, the compiler, and the workflow. Guides do not count.
 """
@@ -14,7 +14,7 @@ for _, f in ls:
 dirs = [a.rstrip("/") + "/" for a in sys.argv[1:] if re.match(r"(pkg|apps)/", a) and not a.endswith(".sh")]
 # A whole program is checked with the release tool.
 for a in sys.argv[1:]:
-    if a.endswith(".sh"): dirs += [a.rsplit("/", 1)[0] + "/", "apps/release/"] + [f"pkg/{n}/" for n in re.findall(r"\bpkg/(\w+)", open(a).read())]
+    if a.endswith(".sh"): dirs += [a.rsplit("/", 1)[0] + "/", "apps/graft/"] + [f"pkg/{n}/" for n in re.findall(r"\bpkg/(\w+)", open(a).read())]
 todo, seen = [n for n, (d, _) in known.items() if d in dirs], set()
 if not todo: sys.exit("no package in: " + " ".join(sys.argv[1:]))
 while todo:

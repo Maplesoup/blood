@@ -1,7 +1,0 @@
-/// Releases that are signed: see `extra.blood`.
-Package {
-    name: "release_signed"
-    version: "0.1.0"
-    src: "."
-    deps: [Dep { name: "release" }]
-}

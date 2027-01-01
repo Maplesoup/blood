@@ -1,7 +1,0 @@
-/// What actors add to the way releases are made and changed: see `extra.blood`.
-Package {
-    name: "actors_release"
-    version: "0.1.0"
-    src: "."
-    deps: [Dep { name: "release" }]
-}

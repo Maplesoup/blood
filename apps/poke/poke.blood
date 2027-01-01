@@ -1,8 +1,8 @@
 /// How the check scripts here talk to the programs that they try: by way of files in the folder that both are started in. It is no library: how a program of your own hears
-/// from outside is its own business, and from there `actors.pool_send` and `actors.pool_ask` go on.
+/// from outside is its own business, and from there `cells.pool_send` and `cells.pool_ask` go on.
 ///
 ///     // In the program, beside whatever it does:
-///     poke.serve(".shop", { => actors.pool_over(p) }, { words => if words[0] == "sold" { poke.Said { text: "$n\n" } } else { poke.Said { ok: false, text: "what?\n" } } })
+///     poke.serve(".shop", { => cells.pool_over(p) }, { words => if words[0] == "sold" { poke.Said { text: "$n\n" } } else { poke.Said { ok: false, text: "what?\n" } } })
 ///     // In the command:
 ///     let said = poke.ask(".shop", ["sold"], 10)
 namespace poke

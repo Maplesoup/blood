@@ -1,8 +1,0 @@
-/// The command `horde`, and a program whose actors have names, for `release` to build and run: see `check.sh`.
-Package {
-    name: "hordeapp"
-    src: "."
-    version: "0.1.0"
-    entry: "hordeapp.main"
-    deps: [Dep { name: "poke", caps: [.Clock, .Fs, .Scheduler] }, Dep { name: "release" }, Dep { name: "actors", allow_ffi: true }, Dep { name: "horde", caps: [.Clock, .Random, .Scheduler], allow_ffi: true }]
-}
