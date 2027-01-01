@@ -4,18 +4,17 @@
 ///
 ///     pub fn run(seat: release.Seat) needs { actors.Host } {
 ///         actors.system<All>(seat, 100_000u64, actors.Limits {}) { p =>
-///             agents.beside(p, agents.Machine { name: "north", folders: ["/work/app"] }, quorum.Spec { file: "agents.db" }, agents.web_for_anthropic(key))
+///             agents.beside(p, agents.Machine { name: "north", folders: ["/work/app"] }, quorum.Spec { file: "agents.db" }, agents.Anthropic { key })
 ///         }
 ///     }
 ///
 /// Something is said to agent 7 with `agents.tell(p, 7, text, agents.Settings { folder: "/work/app" })`, wherever that comes from.
 namespace agents
 
-pub fn web_for_anthropic(key: str) -> web.Options { web.Options { aliases: [anthropic_at("https://api.anthropic.com", key)] } }
 
 /// Sees to the requests of agents to their models, keeps what they have been through together with the other machines, as `keeps` says, and wakes those that live here and have
 /// not finished. Lends machine `m` to them, too. Until the pool is over.
-pub fn beside<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, m: Machine, keeps: quorum.Spec, models: web.Options)
+pub fn beside<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, m: Machine, keeps: quorum.Spec, model: Anthropic)
     needs { actors.Room, std.tasks.Tasks, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Process, std.sys.Unix } {
     let line = quorum.line()
     let bell: std.sync.Channel<u64> = std.sync.Channel.new(0)
@@ -23,20 +22,20 @@ pub fn beside<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bin
     scope {
         let k = fork { quorum.beside(p, keeps) }
         let l = fork { quorum.line_run(p, line) }
-        with_records(p, m, line, bell, models)
+        with_records(p, m, line, bell, model)
         std.tasks.Task.join_ok(move l)
         std.tasks.Task.join_ok(move k)
     }
     quorum.line_drop(move line)
     std.sync.Channel.release<u64>(move bell)
 }
-fn with_records<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, m: Machine, line: quorum.Line, bell: std.sync.Channel<u64>, models: web.Options)
+fn with_records<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, m: Machine, line: quorum.Line, bell: std.sync.Channel<u64>, model: Anthropic)
     needs { actors.Room, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Process, std.sys.Unix } {
     let place: u64 = 0
     for b in std.sys.Random.bytes(8) ?? [] { place = (place << 8) | b.to_u64() }
     provide { quorum.Quorum.On(line) } { provide { Store.Records(bell), sandbox.Bubblewrap } {
         scope {
-            let w = fork { let _ = try web.run(p, models, { req => web.no_site(req) }) }
+            let w = fork { thinking(p, model) }
             let j = fork { provide { Outside.Live(place) } { actors.job_run(p, 16) { job => Outside.perform(job) } } }
             let k = fork { keeper(p, bell) }
             lend(p, m)
@@ -47,6 +46,13 @@ fn with_records<M: actors.Protocol + std.Portable + std.Storable + std.Clone + b
     } }
 }
 
+/// Has the model asked. With what encrypts Blood's own, as in the rest of it.
+fn thinking<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, model: Anthropic) needs { actors.Room, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
+    let near = model.at.starts_with("http://")
+    provide { tls.Unaudited, http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_http: near, allow_private_ips: near, max_idle_per_host: 64 }) } {
+        provide { Model.Live(model) } { actors.job_run_for(p, ASKING, Model.job_ask(NOTHING)) { job => Model.perform(job) } }
+    }
+}
 /// Wakes the agents that have something to do, every two seconds: whatever they waited for may have gone away with a machine. One that somebody rings the `bell` for is
 /// woken at once. An agent whose machine is gone lives on another from then on, and one that never lived anywhere here.
 fn keeper<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, bell: std.sync.Channel<u64>) needs { Store, std.sys.Clock } {

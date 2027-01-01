@@ -15,17 +15,9 @@ pub service Phones {
     fn got(s: Phone) -> bool { s.got }
 }
 
-layer web.Web.Pretend(busy: u64): web.Web {
-    fn fetch(req: web.Request) -> web.Fetched {
-        let a: Option<Ask> = try { let r = bind.reader(req.body.view_of())?; .Some(bind.Pack.unpack(req.body.view_of(), mut r)?) } catch { _ => .None }
-        let .Some(ask) = a else { return .Failed { why: "nonsense" } }
-        let b: Vec<u8> = []
-        bind.Pack.pack(pretended(ask, busy), mut b.items)
-        .Page(web.Page { status: 200, headers: [web.Header { name: "x-pretend", value: "1" }], body: b })
-    }
-}
+layer Model.Pretend(busy: u64): Model { fn ask(a: Ask) -> Thought { pretended(a, busy) } }
 /// Whichever of the two the job is for.
-fn any_job(job: actors.RawJob) -> actors.Answer needs { Outside, web.Web } { if job.is_like(web.Web.job_fetch(web.Request { url: "" })) { web.Web.perform(job) } else { Outside.perform(job) } }
+fn any_job(job: actors.RawJob) -> actors.Answer needs { Outside, Model } { if job.is_like(Model.job_ask(NOTHING)) { Model.perform(job) } else { Outside.perform(job) } }
 
 /// Says what it does next by how often it has spoken: tools of every kind, some at once, and in the end something to say.
 fn pretended(ask: Ask, busy: u64) -> Thought {
@@ -53,7 +45,7 @@ struct Hand { name: str, at: Vec<Piece>, over: Vec<(u64, u64)> = [] }
 /// `ran`: how often each piece was begun, by its command, item and work.
 struct Result { ran: Map<str, u64>, talks: Map<u64, Talk>, rounds: u64 }
 
-fn play(keep: std.sync.Shared<std.sync.Mutex<Shelf>>, trouble: bool, die: bool) -> Result needs { std.test.Asserts, std.Gen, Outside, Store, web.Web } {
+fn play(keep: std.sync.Shared<std.sync.Mutex<Shelf>>, trouble: bool, die: bool) -> Result needs { std.test.Asserts, std.Gen, Outside, Store, Model } {
     let w: actors.World<Team> = actors.world()
     let ran: Map<str, u64> = Map.new()
     let hands: Vec<Hand> = [Hand { name: "m0", at: [] }, Hand { name: "m1", at: [] }]
@@ -101,7 +93,7 @@ fn play(keep: std.sync.Shared<std.sync.Mutex<Shelf>>, trouble: bool, die: bool) 
 @trials(30)
 prop "without trouble all of it is done, each thing once" {
     let keep = shelf()
-    let r = provide { Store.Memory(std.sync.Shared.share(keep)), web.Web.Pretend(0) } { provide { Outside.Live(1) } { play(keep, false, false) } }
+    let r = provide { Store.Memory(std.sync.Shared.share(keep)), Model.Pretend(0) } { provide { Outside.Live(1) } { play(keep, false, false) } }
     std.sync.Shared.release_with(move keep) { move a => let _ = std.sync.Mutex.into_inner(move a) }
     for (_, n) in r.ran.entries() { assert n == 1 }
     let t = r.talks.lookup(1) ?? Talk {}
@@ -116,7 +108,7 @@ prop "without trouble all of it is done, each thing once" {
 @trials(80)
 prop "through crashes and machines that go away it is finished, and what must not be done twice is not" {
     let keep = shelf()
-    let r = provide { Store.Memory(std.sync.Shared.share(keep)), web.Web.Pretend(5) } { provide { Outside.Live(1) } { play(keep, true, true) } }
+    let r = provide { Store.Memory(std.sync.Shared.share(keep)), Model.Pretend(5) } { provide { Outside.Live(1) } { play(keep, true, true) } }
     std.sync.Shared.release_with(move keep) { move a => let _ = std.sync.Mutex.into_inner(move a) }
     for (k, n) in r.ran.entries() { if k.starts_with("once") { assert n == 1 } }
     let t = r.talks.lookup(1) ?? Talk {}

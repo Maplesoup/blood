@@ -16,9 +16,9 @@ pub fn run(seat: release.Seat) needs { actors.Host } {
             .Err(why) => { std.sys.Stdio.eprintln(why); std.sys.Clock.sleep(std.time.seconds(5)) }
             .Ok(s) => {
                 let key = if s.key is .Some(f) { std.sys.Fs.read_text(f) ?? "" } else { "" }
-                let models = agents.web_for_anthropic(key.trim())
+                let model = agents.Anthropic { key: key.trim().clone() }
                 // A model somewhere near, or one that is pretended.
-                if s.url is .Some(u) { models = web.Options { aliases: [agents.anthropic_at(u, key.trim())], plain: true, private: true } }
+                if s.url is .Some(u) { model.at = u.clone() }
                 // Machines that come and go by themselves are called what their system calls them.
                 let host = (std.sys.Fs.read_text("/etc/hostname") ?? "machine").trim().clone()
                 let name = s.name.clone() ?? host.clone()
@@ -26,7 +26,7 @@ pub fn run(seat: release.Seat) needs { actors.Host } {
                 let keeps = quorum.Spec { file: s.records.clone() ?? "agents.db", place: name.clone(), copies: s.copies ?? 1 }
                 scope {
                     let d = fork { poke.serve(".agents", { => actors.pool_over(p) }, { words => ordered(p, words, new) }) }
-                    agents.beside(p, agents.Machine { name, folders: s.folders.clone(), also: s.also.clone() ?? [], claude: s.claude, elsewhere: s.elsewhere }, keeps, models)
+                    agents.beside(p, agents.Machine { name, folders: s.folders.clone(), also: s.also.clone() ?? [], claude: s.claude, elsewhere: s.elsewhere }, keeps, model)
                     std.tasks.Task.join_ok(move d)
                 }
             }

@@ -105,7 +105,6 @@ jobs:
         run:
           - blood test pkg/actors
           - blood test pkg/quorum apps/poke
-          - blood test pkg/web
           - blood test pkg/agents
           - blood test pkg/sandbox
           - sh apps/release/check.sh

@@ -82,7 +82,6 @@ test "what is saved is there again, and an entry is never replaced" {
     std.sync.Channel.release<u64>(move bell)
 }
 
-fn page(status: u64, body: str) -> web.Fetched { .Page(web.Page { status, body: std.bytes.of_str(body).view_of().to_vec() }) }
 test "what goes to Anthropic, and what comes back" {
     let said = Said { text: "Let me see.", calls: [Call { id: "t1", tool: "read", input: r#"{"path":"a"}"# }], finish: .Tools }
     let a = Ask { agent: 1, step: 2, settings: Settings { system: "Be \"brief\"" }, lines: [.User { text: "Hi" }, .Agent { said }, .Results { all: [Outcome { call: "t1", text: "1: x", failed: false }] }, .User { text: "And?" }], tools: ["read"] }
@@ -98,14 +97,13 @@ test "what goes to Anthropic, and what comes back" {
     a.tools = []
     assert anthropic_body(a).contains(r#""tool_choice":{"type":"none"}"#)
 
-    let t = thought_in(page(200, r#"{"content":[{"type":"text","text":"ok"},{"type":"tool_use","id":"t2","name":"shell","input":{"command":"ls \"a\""}}],"stop_reason":"tool_use","usage":{"input_tokens":5,"cache_read_input_tokens":7,"output_tokens":3}}"#))
+    let t = thought_in(200, r#"{"content":[{"type":"text","text":"ok"},{"type":"tool_use","id":"t2","name":"shell","input":{"command":"ls \"a\""}}],"stop_reason":"tool_use","usage":{"input_tokens":5,"cache_read_input_tokens":7,"output_tokens":3}}"#, 0)
     assert t == .Said { said: Said { text: "ok", calls: [Call { id: "t2", tool: "shell", input: r#"{"command":"ls \"a\""}"# }], finish: .Tools, tokens_in: 12, tokens_out: 3 } }
-    let cut = thought_in(page(200, r#"{"content":[{"type":"tool_use","id":"t2","name":"shell","input":{}}],"stop_reason":"max_tokens","usage":{"output_tokens":3}}"#))
+    let cut = thought_in(200, r#"{"content":[{"type":"tool_use","id":"t2","name":"shell","input":{}}],"stop_reason":"max_tokens","usage":{"output_tokens":3}}"#, 0)
     assert if cut is .Said { said } { said.calls.is_empty() && said.finish == .Length } else { false }
-    assert thought_in(page(529, r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#)) == .Busy { why: "the model answers with 529: Overloaded", wait: 0 }
-    assert thought_in(page(401, r#"{"error":{"message":"invalid x-api-key"}}"#)) == .No { why: "the model answers with 401: invalid x-api-key" }
-    assert thought_in(page(200, "<html>")) is .Busy { .. }
-    assert thought_in(.Failed { why: "no host" }) is .Busy { .. }
+    assert thought_in(529, r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#, 0) == .Busy { why: "the model answers with 529: Overloaded", wait: 0 }
+    assert thought_in(401, r#"{"error":{"message":"invalid x-api-key"}}"#, 0) == .No { why: "the model answers with 401: invalid x-api-key" }
+    assert thought_in(200, "<html>", 0) is .Busy { .. }
 }
 
 test "a step for Claude Code: what is new for the machine that knows the session, and all of it for another" {

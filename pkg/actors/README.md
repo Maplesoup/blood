@@ -383,49 +383,21 @@ moment, asks twice, or has forgotten. The actor answers yes only once that is do
   that everything is gone.
 - What an actor only remembers for convenience needs none of this.
 
-## Web pages
+## The world outside
 
-Fetching a page is a job that is ready to use, and takes no thread while it waits: thousands may be under way. It is in the package
-`web`. A function that takes a `web.Request` and returns a `web.Page` answers visitors of your own site.
+Asking somebody else, such as a web service, is a job like any other, with Blood's own `http.Client`:
 
-    @derive(bind.Pack) pub struct Shop { stock: u64 = 5, price: str = "unknown" }
-
-    @derive(actors.Actor)
-    pub service Shops {
-        fn start(_me: actors.Id<Shop>) -> Shop { Shop {} }
-
-        fn look(_s: Shop, mut ctx: actors.Context<Shop>) {
-            ctx.run(web.Web.job_fetch(web.Request { url: "https://example.com/price" }), std.time.seconds(10), Shops.then_seen())
-        }
-        fn seen(mut s: Shop, reply: actors.Reply<web.Fetched>) {
-            match reply {
-                .Got(.Page(p)) => if p.status == 200 { s.price = p.text() }
-                .Got(.Failed { .. }) | .TooLate | .Down => ()
-            }
-        }
-
-        fn page(mut s: Shop, req: web.Request) -> web.Page {
-            if req.method == .Post && s.stock > 0 { s.stock -= 1 }
-            web.Page.of(200, "${s.stock} left at ${s.price}")
+    @derive(actors.Jobs) pub shareable service Prices { fn look(of: str) -> Option<str> }
+    layer Prices.Live: Prices needs { http.Client } {
+        fn look(of: str) -> Option<str> {
+            try { .Some(http.Client.execute(http.ClientRequest.get("https://example.com/price/$of"))?.filter_status_ok()?.text()?) } catch { _ => .None }
         }
     }
 
-    web.local(actors.Limits {}, web.Options { port: .Some(8080) }, { job => actors.no_jobs(job) }, { req =>
-        let at = req.path()                                          // ["shops", "7"] for /shops/7?sort=up
-        if at.len() == 2 && at[0] == "shops" { web.ask(Shops.at(1, at[1].parse_u64() ?? 0), Shops.msg_page(req)) }
-        else { web.show(web.Page.of(404, "nothing here")) }
-    }) { shops: actors.Pool<Shops.Msg>, _port => .. }?
+and in the actor `ctx.run(Prices.job_look("tea"), std.time.seconds(10), Shops.then_seen())`. Each job that waits has a thread, so about 200 can be under way on a machine at a time, and the
+others wait for their turn. A key belongs in the layer, where no actor sees it.
 
-- The third argument does other jobs, as `{ job => Disk.perform(job) }`. The fourth says who is asked for what.
-- `req.path()`, `req.query("sort")`, `req.header("accept")` and `req.text()` read a request; `p.status`, `p.header(..)` and `p.text()` a page.
-  `web.Page.of(status, text)` and `web.Page.json(value)` make one. A body to send is bytes: `body: std.bytes.of_str(text)`.
-- Any page that comes is `Page`, whatever its status. `Failed { why }` is for when none does.
-- `Options` allows the least: `plain` for `http://`, `private` for addresses in your own network, `public` for visitors from elsewhere.
-- A visitor whose actor is late (`within`, 30 s) gets a 504, one whose actor crashed or was never started a 500.
-- A page that needs something first returns `actors.Later<web.Page>`: see [Answers that come later](#answers-that-come-later).
-- In a test, `w.look(Shops.at(1, 1), Shops.msg_page(web.Request { url: "/shops/1" }))` needs no network, and
-  `w.run_with(trouble, { job => .Some(web.Web.perform(job)) })`, with a layer for `web.Web` provided, stands in for pages elsewhere.
-- A program that runs a pool or a node itself forks `web.run(pool, options, site)` beside it.
+How anything gets in is up to you: an API, a clock, a queue. From there `actors.pool_send(p, id, msg)` tells an actor something, and `actors.pool_ask(p, id, msg, within)` waits for its answer.
 
 ## Children
 
@@ -545,7 +517,7 @@ trial goes back as it was when the new release got it: it loses what it did duri
 - What runs beside the actors goes on in the old release until that has finished, so for a moment both do it, also on a trial.
 - What runs beside the actors is run again a second after it has crashed.
 - Each release stays in memory until the program ends: a few megabytes, and more with many actors.
-- Connections of a web server beside the actors do not move: let the old one finish them.
+- Connections of a server of your own beside the actors do not move: let the old one finish them.
 - What actors on different nodes tell each other is not encrypted, and not proved to come from a node: keep these ports, 7900 to 7904 and up, to a
   network of your own. Orders for releases are proved, with `.release/group`, though not encrypted either.
 - Linux only.

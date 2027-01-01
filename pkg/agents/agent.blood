@@ -105,8 +105,8 @@ pub service Agents {
         think(s, mut ctx)
     }
     /// The model has answered.
-    fn replied(mut s: Mind, reply: actors.Reply<web.Fetched>, step: u64, mut ctx: actors.Context<Mind>) {
-        let t: Thought = match reply { .Got(x) => thought_in(x), .TooLate => .Busy { why: "the model did not answer in time", wait: 0 }, .Down => .Busy { why: "the request to the model crashed", wait: 0 } }
+    fn replied(mut s: Mind, reply: actors.Reply<Thought>, step: u64, mut ctx: actors.Context<Mind>) {
+        let t: Thought = match reply { .Got(x) => x.clone(), .TooLate => .Busy { why: "the model did not answer in time", wait: 0 }, .Down => .Busy { why: "the request to the model crashed", wait: 0 } }
         if !s.known { if t is .Said { said } { s.early = .Some((step, said.clone())) }; go(mut s, mut ctx); return }
         // Of two answers the first counts, wherever it was asked for.
         if !s.talk.asking || s.talk.steps != step || said_already(s) { return }
@@ -125,7 +125,6 @@ pub service Agents {
     }
     fn think_again(s: Mind, step: u64, mut ctx: actors.Context<Mind>) { if s.known && s.talk.asking && s.talk.steps == step && s.asked == step && !said_already(s) { think(s, mut ctx) } }
 
-    fn no_model(mut s: Mind, step: u64, mut ctx: actors.Context<Mind>) { if s.known && s.talk.asking && s.talk.steps == step && !said_already(s) { s.next.push(.Over { why: "there is no model `${s.talk.settings.model}`" }); go(mut s, mut ctx) } }
 
     /// Call `call` has ended. Answers `true` once that is saved: until then whoever says so has to keep it.
     fn ended(mut s: Mind, call: str, text: str, failed: bool, mut ctx: actors.Context<Mind>) -> bool {
@@ -168,10 +167,7 @@ fn end_call(mut s: Mind, call: str, text: str, failed: bool) {
 fn save(s: Mind, mut ctx: actors.Context<Mind>) { ctx.run(Outside.job_append(ctx.me.number, s.seq, s.saving.clone()), SAVE, Agents.then_saved(s.seq)) }
 fn think(s: Mind, mut ctx: actors.Context<Mind>) {
     let ask = Ask { agent: ctx.me.number, step: s.talk.steps, settings: s.talk.settings.clone(), lines: s.talk.lines.clone(), tools: if s.talk.last_step() { [] } else { tools_of(s.talk.settings) } }
-    match request_for(ask) {
-        .Some(r) => ctx.run(web.Web.job_fetch(r), THINK, Agents.then_replied(s.talk.steps))
-        .None => ctx.send(ctx.me, Agents.msg_no_model(s.talk.steps))
-    }
+    ctx.run(Model.job_ask(ask), THINK, Agents.then_replied(s.talk.steps))
 }
 
 /// Does what is to be done next, as far as it can be done without waiting.
