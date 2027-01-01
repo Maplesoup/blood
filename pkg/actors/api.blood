@@ -134,7 +134,7 @@ priv struct Going { data: Parcel = Parcel {}, one: Option<Sent> = .None, two: Op
 /// The answer is apart, so that a message that asks nothing does not carry room for one along.
 pub linear struct RawOut { priv kit: Kit = Kit {}, priv going: Going = Going {}, priv answer: Option<Given> = .None }
 
-@derive(Copy) priv enum Sent { To { key: u64 }, Pay { to: Asker }, Later { ns: u64 }, Ask { key: u64, ns: u64 }, Run { ns: u64 }, Many { count: u64, enough: u64, ns: u64 }, Member { key: u64 }, JobMember { ns: u64 } }
+@derive(Copy) priv enum Sent { To { key: u64 }, Pay { to: Asker }, Stop { key: u64 }, Watch { key: u64 }, Later { ns: u64 }, Ask { key: u64, ns: u64 }, Run { ns: u64 }, Many { count: u64, enough: u64, ns: u64 }, Member { key: u64 }, JobMember { ns: u64 } }
 
 /// Something to tell an actor with state `S`: made by `msg_x`, for a function `x` that returns nothing.
 pub struct Told<S> { priv data: Parcel }
@@ -194,6 +194,13 @@ pub fn Context.start_as<S, T>(mut c: Context<S>, number: u64, move m: Start<T>) 
     pour(mut c.raw.data, move data)
     id_at<T>(key)
 }
+
+/// Ends an actor for good, on whichever machine it is: `ctx.stop(ctx.me)` for the one at work. It finishes what it is at, and what it has sent goes out. What still waits for it is
+/// dropped, whoever asked hears `Down`, and its kids end with it. A number that it was started as is free again. It is no crash, so nobody restarts it.
+pub fn Context.stop<S, T>(mut c: Context<S>, who: Id<T>) { note(mut c.raw, .Stop { key: key_of(who) }) }
+/// Sends `m` to this actor itself, once, when `who` is no more: it was stopped, its machine is gone, or it was never there. One that crashes starts afresh and is still there. What was
+/// sent to it before and was not handled is lost by then.
+pub fn Context.watch<S, T>(mut c: Context<S>, who: Id<T>, move m: Told<S>) { note(mut c.raw, .Watch { key: key_of(who) }); pour(mut c.raw.data, told_data(move m)) }
 
 /// The machines that are there, this one among them, by their numbers. One that has just died may be among them for some seconds.
 pub fn Context.machines<S>(c: Context<S>) -> Vec<u64> { if c.kit.births is .Some(b) { std.sync.Shared.with(b) { b => machines_in(b) } } else { [1u64] } }
@@ -494,6 +501,8 @@ pub fn blob_buffer(b: Vec<u8>) -> [u8] { b.view_of() }
         match s {
             .To { key } => { let msg: M = Protocol.read(mut data); if out.step is .None { out.send(key, move msg) } else { out.steps.push(.Mail { mail: Mail<M> { key, msg } }) } }
             .Pay { to } => { let _ = unpack_from_word(mut data); let b = unpack_from_blob(mut data); out.then(.Pay { given: Given { to, answer: answer_read(b) } }) }
+            .Stop { key } => out.then(.Stop { key })
+            .Watch { key } => out.then(.Watch { key, msg: Protocol.read(mut data) })
             .Later { ns } => out.then(.Ask { ask: Ask<M> { what: .Wait, within: ns, otherwise: Protocol.read(mut data) } })
             .Ask { key, ns } => {
                 let question: M = Protocol.read(mut data)

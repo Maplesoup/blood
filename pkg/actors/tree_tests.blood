@@ -53,9 +53,9 @@ layer Room.Sick(ill: Vec<std.sync.Atomic<u64>>, rate: u64): Room needs { std.sys
 fn kin(p: Pool<Folk.Msg>, key: u64) -> (u64, u64, u64) {
     let i = place_of(p, key_in(key))
     if i == NOBODY { return (0u64, 0u64, LIVE) }
-    let seat = Mailbox.swap_own<Folk.Msg, Option<Seat<Folk.Msg>>>(p.slots[i].mail, .None)
+    let seat = Mailbox.swap_own<Mail<Folk.Msg>, Option<Seat<Folk.Msg>>>(p.slots[i].mail, .None)
     let (a, b) = if seat is .Some(s) && s.state is .state__ { it } { (it[0u64].count, it[0u64].heard) } else { (0u64, 0u64) }
-    let _ = Mailbox.swap_own<Folk.Msg, Option<Seat<Folk.Msg>>>(p.slots[i].mail, move seat)
+    let _ = Mailbox.swap_own<Mail<Folk.Msg>, Option<Seat<Folk.Msg>>>(p.slots[i].mail, move seat)
     (a, b, read(p.slots[i].what))
 }
 

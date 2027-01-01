@@ -49,6 +49,8 @@ pub struct World<M> {
     priv born: u64
     /// What kind those are.
     priv sorts: std.Map<u64, u64>
+    /// Who watches whom, and what it hears then.
+    priv watches: Vec<(u64, u64, M)> = []
 }
 
 pub fn world<M: Protocol + std.Storable + std.Clone>() -> World<M> { World<M> { states: std.Map.new<u64, M>(), mail: [], waits: [], groups: std.Map.new<u64, Group<M>>(), begun: std.Map.new<u64, M>(), born: WORLD_FIRST, sorts: std.Map.new<u64, u64>() } }
@@ -239,6 +241,8 @@ priv fn World.post<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, from
         match move s {
             .Mail { mail } => w.letter(from, move mail)
             .Pay { given } => { let Given { to: who, answer } = move given; w.mail.push(Item<M> { from, to: 0u64, lane: 1u64, load: .Answer { ticket: who.ticket, answer } }) }
+            .Stop { key } => w.end(key)
+            .Watch { key, msg } => if w.begun.contains(key) { w.watches.push((from, key, move msg)) } else { w.mail.push(Item<M> { from: key, to: from, lane: 0u64, load: .Mail { msg } }) }
             .Ask { ask: a } => {
                 let Ask { what, within, otherwise: plain } = move a
                 let otherwise = if q.ticket != 0u64 { Protocol.asked_by(move plain, q) } else { plain }
@@ -265,6 +269,14 @@ priv fn World.post<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, from
         }
     }
     if move answer is .Some(g) { let Given { to: who, answer } = move g; if who.ticket != 0u64 { w.mail.push(Item<M> { from, to: 0u64, lane: 1u64, load: .Answer { ticket: who.ticket, answer } }) } }
+}
+priv fn World.end<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, key: u64) {
+    if !w.begun.contains(key) { return }
+    w.note("${w.name(key)} ends")
+    let _ = w.begun.remove(key)
+    let _ = w.states.remove(key)
+    for (by, who, msg) in std.mem.take(mut w.watches) { if who == key { w.mail.push(Item<M> { from: key, to: by, lane: 0u64, load: .Mail { msg: msg.clone() } }) } else { w.watches.push((by, who, msg.clone())) } }
+    for kid in Protocol.family<M>(key, release.no_code()).kids { w.end(any_key(kid)) }
 }
 /// Puts questions on their way, each with its ticket, and jobs.
 priv fn World.ask_each<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, from: u64, move parts: Vec<(u64, OneOf<M>)>, mut jobs: Vec<RawJob>, mut job_at: u64) {

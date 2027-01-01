@@ -24,11 +24,13 @@ priv const REST: u64 = 100u64
 ///
 /// `safe` is there for one that lost its state while `release` was on trial: what it was before.
 ///
-/// `state` and `begun` are as `release` of the program writes them. While an older one still runs somewhere they are here
+/// `watching` and `watchers`: see `Book`.
+///
+/// `state`, `begun` and what it is told of those it watches are as `release` of the program writes them. While an older one still runs somewhere they are here
 /// once more, as that one would have written them.
-@derive(bind.Pack) pub struct Kept { version: u64, what: u64, state: Vec<u8>, begun: Vec<u8> = [], safe: Vec<u8> = [], release: u64 = 0u64, before: Option<Before> = .None }
+@derive(bind.Pack) pub struct Kept { version: u64, what: u64, state: Vec<u8>, begun: Vec<u8> = [], safe: Vec<u8> = [], release: u64 = 0u64, before: Option<Before> = .None, watching: Vec<(u64, Vec<u8>)> = [], watchers: Vec<u64> = [] }
 /// `gone`: that release has no such kind of actor, and is to leave it out.
-@derive(bind.Pack) pub struct Before { release: u64, gone: bool = false, state: Vec<u8>, begun: Vec<u8> }
+@derive(bind.Pack) pub struct Before { release: u64, gone: bool = false, state: Vec<u8>, begun: Vec<u8>, watching: Vec<(u64, Vec<u8>)> = [] }
 
 @derive(bind.Pack) pub enum GridMsg {
     /// A message for the actor `key`.

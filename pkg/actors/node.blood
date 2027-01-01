@@ -84,18 +84,21 @@ pub layer Past.None: Past {
 /// Bytes with nothing in them stay so.
 priv fn turned_or_none(from: u64, to: u64, bytes: Vec<u8>) -> Option<Vec<u8>> needs { Past } { if bytes.len() == 0u64 { return .Some([]) }; Past.turned(from, to, bytes.view_of()) }
 
+priv fn all_turned(from: u64, to: u64, all: Vec<(u64, Vec<u8>)>) -> Option<Vec<(u64, Vec<u8>)>> needs { Past } { let out: Vec<(u64, Vec<u8>)> = []; for (who, b) in all { out.push((who, turned_or_none(from, to, b) ?? { return .None })) }; .Some(out) }
+
 /// `k` in the words of this release. `.None` when it has none for it.
 priv fn as_mine(move k: Kept) -> Option<Kept> needs { Past } {
     let me = Past.release()
     if k.release == me { return .Some(k) }
-    let (from, state, begun) = if k.release < me { (k.release, k.state.clone(), k.begun.clone()) } else if k.before is .Some(b) { (b.release, b.state.clone(), b.begun.clone()) } else { return .None }
+    let (from, state, begun, watching) = if k.release < me { (k.release, k.state.clone(), k.begun.clone(), k.watching.clone()) } else if k.before is .Some(b) { (b.release, b.state.clone(), b.begun.clone(), b.watching.clone()) } else { return .None }
     // One that is down there may be well here.
     let what = if state.len() == 0u64 { BLANK } else { LIVE }
-    if from == me { return .Some(Kept { version: k.version, what, state, begun, release: me }) }
+    if from == me { return .Some(Kept { version: k.version, what, state, begun, release: me, watching, watchers: k.watchers.clone() }) }
     if from > me { return .None }
     let state = turned_or_none(from, me, state) ?? { return .None }
     let begun = turned_or_none(from, me, begun) ?? { return .None }
-    .Some(Kept { version: k.version, what, state, begun, release: me })
+    let watching = all_turned(from, me, watching) ?? { return .None }
+    .Some(Kept { version: k.version, what, state, begun, release: me, watching, watchers: k.watchers.clone() })
 }
 
 /// [[as_mine]], and nothing worse than `.None` when a step of `history/change.blood` crashes.
@@ -132,7 +135,7 @@ priv fn for_all(move all: Vec<(u64, Kept)>, old: u64, mut stuck: u64) -> Vec<(u6
         if old < me && is_fresh(n) { n.before = .Some(Before { release: old, gone: true, state: [], begun: [] }) }
         else if old < me && returns(if n.safe.len() > 0u64 { n.safe } else { n.state }) {
             let was: Option<Before> = .None
-            let _ = std.tasks.catch_trap({ => if turned_or_none(me, old, if n.safe.len() > 0u64 { n.safe } else { n.state }) is .Some(state) { if turned_or_none(me, old, n.begun) is .Some(begun) { was = .Some(Before { release: old, state, begun }) } } })
+            let _ = std.tasks.catch_trap({ => if turned_or_none(me, old, if n.safe.len() > 0u64 { n.safe } else { n.state }) is .Some(state) { if turned_or_none(me, old, n.begun) is .Some(begun) { if all_turned(me, old, n.watching) is .Some(watching) { was = .Some(Before { release: old, state, begun, watching }) } } } })
             if was is .None { stuck += 1u64 }
             n.before = move was
         }
@@ -180,6 +183,9 @@ priv fn letter_read<M: bind.Pack>(body: [u8]) -> Option<M> needs { Past } {
 
 /// Has this node give away all it holds, or take its share again.
 pub fn wire_away(w: Wire, away: bool) { w.core.with { mut c => grid_away(mut c, away) } }
+/// Whether the actors of its machine are gone with `node`. Not if another is there, as while a release takes over. That `node` itself is back does not help: it began anew.
+priv fn gone_with(c: Grid, node: u64) -> bool { let at = machine_of_node(node); if at == machine_of_node(c.net.me.node) { return false }; for m in c.net.members { if m.is.health != .Dead && m.is.node != node && machine_of_node(m.is.node) == at { return false } }; true }
+
 /// Whether this node still has work: groups it holds or has yet to pass on, and messages that wait for others.
 pub fn wire_empty(w: Wire) -> bool { w.core.with { mut c => let n = c.later.len(); for s in 0u64..SHARDS { if c.shards[s].hold != .None { n += 1u64 }; n += c.shards[s].queue.len() }; n == 0u64 } }
 /// Messages and actors that this node lost, and how often it put a message off until an older program had gone.
@@ -272,13 +278,16 @@ priv fn flush_here<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
                 if move got is .Some(g) { let Given { to: q, answer } = move g; answer_here(p, q.ticket, move answer, mut hold, may_hold) }
             }
             .Up { node, .. } => Watch.note(.Up { node })
-            .Down { node, .. } => Watch.note(.Down { node })
+            .Down { node, .. } => {
+                Watch.note(.Down { node })
+                if gone_with(c, node) { pool_gone(p, machine_of_node(node)) }
+            }
             _ => ()
         }
     }
     // Whoever asked somebody there hears that it is down.
     let nobody = std.mem.take(mut c.nobody)
-    for body in nobody { if body.len() > 0u64 && body[0] != CALL { let m: Option<M> = letter_read(body.view_of()); if move m is .Some(msg) { bump(p.dead, 1u64); drop_message(p, move msg) } } }
+    for body in nobody { if body.len() > 0u64 && body[0] == CALL { if call_read(body.view_of()) is .Some(.Watch { key, by, .. }) { call(p, .Gone { key: by, who: key }) } } else if body.len() > 0u64 { let m: Option<M> = letter_read(body.view_of()); if move m is .Some(msg) { bump(p.dead, 1u64); drop_message(p, move msg) } } }
     let tasks = std.mem.take(mut c.tasks)
     for t in move tasks {
         match move t {
@@ -295,8 +304,7 @@ priv fn flush_here<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
             .Close { shard } => shard_close(p, shard)
             // The first byte tells a letter from a call.
             .Deliver { body, .. } if body.len() > 0u64 && body[0] == CALL => {
-                let r: Option<Call> = try { let at = bind.reader(body.view_of()[1u64..body.len()])?; .Some(bind.Pack.unpack(body.view_of()[1u64..body.len()], mut at)?) } catch { _ => .None }
-                if r is .Some(c) { call(p, c) }
+                if call_read(body.view_of()) is .Some(c) { call(p, c) }
             }
             .Deliver { key, body, .. } => {
                 let m: Option<M> = letter_read(body.view_of())
@@ -660,12 +668,13 @@ priv fn back_loop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
 priv const DESK_AT: u64 = 0xFFFF_FFFEu64
 
 priv const CALL: u8 = 1u8
+priv fn call_read(body: [u8]) -> Option<Call> { try { let b = body[1u64..body.len]; let at = bind.reader(b)?; .Some(bind.Pack.unpack(b, mut at)?) } catch { _ => .None } }
 
 /// Sends calls about families to the nodes they are for.
 priv fn call_loop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, udp: std.os.Fd, p: Pool<M>) needs { Room, Watch, Past, std.sys.Net } {
     loop {
         let c = try { p.calls_away.recv()? } catch { std.sync.ChannelClosed { .. } => return }
-        let to = match c { .Down { key } => key, .Fell { sup, .. } => sup, .Do { key, .. } => key, .Done { sup, .. } => sup }
+        let to = called(c)
         let bytes: Vec<u8> = [CALL]
         bind.Pack.pack(c, mut bytes.items)
         let lanes = w.core.with { mut g => cast(mut g, Room.now() / 1_000_000u64, to, bytes.clone()); flush(w, mut g, udp, p) }
