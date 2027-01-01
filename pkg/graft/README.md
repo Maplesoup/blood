@@ -118,4 +118,4 @@ This package knows one system. Who carries out a change is a service, `graft.Rea
 - What a service of your own holds in memory does not move to the next release: keep it in an actor, a file or a database.
 - The code of each release stays in memory until the program ends, and is gone when it is started again.
 
-`sh apps/graft/check.sh` tries all this on a web server that is called all the time, and `check_actors.sh` on a bank of actors.
+`sh apps/graft/check.sh` tries all this on a web server that is called all the time. With actors it is tried in `apps/bank`, on a bank that is busy all the while.

@@ -1,7 +1,7 @@
 #!/bin/sh
 # A bank of actors on three nodes, which here are three folders on one machine, busy all the while. One order changes all of them, or
 # none: a node that cannot take a release, or takes it and does badly, sees to that. The money must add up each time. It leaves its
-# folder in /tmp, to look into. With a folder as its argument it uses the releases that are there.   sh apps/graft/check_nodes.sh [FOLDER]
+# folder in /tmp, to look into. With a folder as its argument it uses the releases that are there.   sh apps/bank/check_nodes.sh [FOLDER]
 set -eu; OLD=${1:-}; cd "$(dirname "$0")/../.."; R=$PWD; D=$(mktemp -d /tmp/nodes.XXXXXX); echo "in $D"; P1=""; P2=""; P3=""
 trap 'kill -9 $P1 $P2 $P3 2>/dev/null || true' EXIT
 blood build graftctl.main --release --export-rt -o "$D/graft" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
@@ -17,8 +17,8 @@ if [ -n "$OLD" ]; then cp -r "$OLD/releases" "$OLD/graft.pub" "$OLD/.graft" .; [
   echo 'Workspace { members: ["std", "pkg/*", "bank"] }' > workspace.blood
   echo 'Package { name: "bank", deps: [Dep { name: "graft" }, Dep { name: "cells", allow_ffi: true }] }' > bank/package.blood
   $A key > said; $A group > said
-  three="s/ON: u64 = 1u64/ON: u64 = 3u64/; s/LEFT: u64 = 1_999u64/LEFT: u64 = 666u64/"; sed "$three" "$R/apps/graft/live/bank.txt" > bank.txt
-  sed -f "$R/apps/graft/live/first.sed" bank.txt > bank/main.blood; $A build bank > said 2>&1 || bad "release 1"; cp -r bank/history h1
+  three="s/ON: u64 = 1u64/ON: u64 = 3u64/; s/LEFT: u64 = 1_999u64/LEFT: u64 = 666u64/"; sed "$three" "$R/apps/bank/bank.txt" > bank.txt
+  sed -f "$R/apps/bank/first.sed" bank.txt > bank/main.blood; $A build bank > said 2>&1 || bad "release 1"; cp -r bank/history h1
   make() { # NAME, an edit of the program, an edit of the steps
     rm -r bank/history; cp -r h1 bank/history; sed -e "$2" bank.txt > bank/main.blood
     if $A build bank > said 2>&1; then bad "$1 has a step to write"; fi; expect fill_in

@@ -108,8 +108,8 @@ jobs:
           - blood test pkg/cortex
           - blood test pkg/capsule
           - sh apps/graft/check.sh
-          - sh apps/graft/check_actors.sh
-          - sh apps/graft/check_nodes.sh
+          - sh apps/bank/check_actors.sh
+          - sh apps/bank/check_nodes.sh
           - sh apps/helix/check.sh
           - sh apps/marrow/check.sh
           - blood test pkg/marrow

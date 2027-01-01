@@ -1,7 +1,7 @@
 #!/bin/sh
 # Everything `release` does for a program of actors, on a bank that is busy all the time: 200 tills pay 5,000 accounts and ask them, 400,000 times.
 # A good release takes over and is rolled back; one that crashes, in an actor or beside them, one whose `up` crashes and one whose `down` does are
-# taken back; and the command is killed during a trial. The money must add up each time.   sh apps/graft/check_actors.sh
+# taken back; and the command is killed during a trial. The money must add up each time.   sh apps/bank/check_actors.sh
 # Takes about ten minutes.
 set -eu; cd "$(dirname "$0")/../.."; R=$PWD; D=$(mktemp -d); P=""
 trap 'kill -9 $P 2>/dev/null || true; rm -r "$D"' EXIT
@@ -15,11 +15,11 @@ expect() { grep -q "$1" said || bad "expected: $1"; }
 refuse() { if timeout 600 "$@" > said 2>&1; then bad "$* should not work"; fi; }
 
 # Release 1 is the bank before it had currencies and postcodes.
-sed -f "$R/apps/graft/live/first.sed" "$R/apps/graft/live/bank.txt" > bank/main.blood
+sed -f "$R/apps/bank/first.sed" "$R/apps/bank/bank.txt" > bank/main.blood
 $A build bank > said 2>&1 || bad "release 1"; cp -r bank/history h1
 
 # Without a migration, or with holes in it, there is no release 2.
-cp "$R/apps/graft/live/bank.txt" bank/main.blood
+cp "$R/apps/bank/bank.txt" bank/main.blood
 refuse $A build bank; expect "the state of .bank.Bank. has changed since release 1"; expect "fill_in"
 refuse $A build bank; expect fill_in
 # Nor when a message is no longer what release 1 sends.
@@ -27,7 +27,7 @@ sed -i 's/fn pay(mut s: Acc, n: u64) { s.paid += n;/fn pay(mut s: Acc, m: str) {
 rm -r bank/history; cp -r h1 bank/history; refuse $A build bank; expect "give the new one a name of its own"
 
 make() { # NAME, an edit of the program, an edit of the steps
-  rm -r bank/history; cp -r h1 bank/history; sed -e "$2" "$R/apps/graft/live/bank.txt" > bank/main.blood; if $A build bank > said 2>&1; then bad "$1 has a step to write"; fi; expect fill_in
+  rm -r bank/history; cp -r h1 bank/history; sed -e "$2" "$R/apps/bank/bank.txt" > bank/main.blood; if $A build bank > said 2>&1; then bad "$1 has a step to write"; fi; expect fill_in
   sed -i -e 's/currency: fill_in()/currency: "GBP"/' -e 's/payments: fill_in()/payments: 0/' -e 's/post: fill_in()/post: "unknown"/' -e "$3" bank/history/change.blood
   $A build bank > said 2>&1 || bad "$1"; mv releases/bank-2.so "releases/$1.so"; }
 make good '' ''; expect 'new code: Bank$'; expect 'as before: Till$'
