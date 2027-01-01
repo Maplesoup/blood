@@ -7,7 +7,7 @@ pub fn parted(bytes: [u8]) -> Option<(u64, u64)> {
 }
 
 /// A packed state after `step`.
-pub fn stepped<A: bind.Pack, B: bind.Pack>(bytes: [u8], step: |move A| -> B) -> Option<Vec<u8>> {
+pub fn stepped<A: bind.Pack + std.Storable, B: bind.Pack>(bytes: [u8], step: |move A| -> B) -> Option<Vec<u8>> {
     try {
         let r = bind.reader(bytes)?
         let out: Vec<u8> = []

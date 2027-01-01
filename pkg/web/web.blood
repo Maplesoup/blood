@@ -141,7 +141,11 @@ priv fn desk_for<M: actors.Protocol + std.Portable + std.Storable + std.Clone + 
 priv fn apart<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>) -> u64 { actors.jobs_apart(p, Web.job_fetch(Request { url: "" })) }
 
 /// Sees to the web requests that the actors in `p` ask for, until the pool halts.
+/// With what encrypts: Blood's own, as in `http` until 0.0.27.
 priv fn fetches<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, options: Options) needs { actors.Room, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { std.sys.IoError } {
+    provide { tls.Unaudited } { fetches_by(p, options)? }
+}
+priv fn fetches_by<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, options: Options) needs { tls.Tls, actors.Room, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { std.sys.IoError } {
     let config = http.ClientReactorConfig {
         allow_http: options.plain, allow_private_ips: options.private, max_idle_per_host: 64, max_idle_total: 256,
         max_stream_body_bytes: .Some(options.longest),
@@ -211,7 +215,7 @@ priv fn prepare(config: http.ClientReactorConfig, roots: std.sync.Mutex<Option<s
 }
 
 /// The one thread that all pages come in on.
-priv fn fly<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, config: http.ClientReactorConfig, mut core: http.ClientReactorCore, ready: std.sync.Channel<Ready>, roots: std.sync.Mutex<Option<std.sync.Shared<tls.TrustStore>>>, left: std.sync.Atomic<u64>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+priv fn fly<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, config: http.ClientReactorConfig, mut core: http.ClientReactorCore, ready: std.sync.Channel<Ready>, roots: std.sync.Mutex<Option<std.sync.Shared<tls.TrustStore>>>, left: std.sync.Atomic<u64>) needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     let seats: Vec<Option<Flight>> = Vec.new_linear<Option<Flight>>()
     loop {
         while ready.try_recv() is .Ok(r) {
@@ -230,33 +234,29 @@ priv fn fly<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.
 
 priv fn told<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, ticket: u64, x: Fetched) { actors.job_done(p, ticket, actors.answer(x)) }
 
-priv fn take_off<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, config: http.ClientReactorConfig, mut core: http.ClientReactorCore, mut seats: Vec<Option<Flight>>, roots: std.sync.Mutex<Option<std.sync.Shared<tls.TrustStore>>>, move f: Flight) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
-    let t = match try prepare(config, roots, f.req, f.addrs, f.end) {
-        .Ok(x) => core.submit_open(if f.again { x.with_new_connection() } else { x }, std.sys.Clock.now())
+priv fn take_off<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, config: http.ClientReactorConfig, mut core: http.ClientReactorCore, mut seats: Vec<Option<Flight>>, roots: std.sync.Mutex<Option<std.sync.Shared<tls.TrustStore>>>, move f: Flight) needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let at = try { let x = prepare(config, roots, f.req, f.addrs, f.end)?; core.submit_open(if f.again { x.with_new_connection() } else { x }, std.sys.Clock.now())? }
+    let t = match at {
+        .Ok(t) => t
         .Err(e) => { told(p, f.ticket, .Failed { why: e.describe() }); return land(mut core, move f, true) }
-    }
-    if t.gen == 0u32 {
-        told(p, f.ticket, .Failed { why: "too many web requests at once" })
-        land(mut core, move f, true)
-        return ()
     }
     f.gen = t.gen
     sit(mut core, mut seats, t.slot, move f)
 }
 /// Gives `f` the seat of its slot.
-priv fn sit(mut core: http.ClientReactorCore, mut seats: Vec<Option<Flight>>, slot: u32, move f: Flight) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+priv fn sit(mut core: http.ClientReactorCore, mut seats: Vec<Option<Flight>>, slot: u32, move f: Flight) needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     let at = slot.to_u64()
     while seats.len_linear() <= at { seats.push_linear(Option<Flight>.None) }
     if std.mem.replace<Option<Flight>>(mut seats[at], .Some(move f)) is .Some(old) { land(mut core, move old, true) }
 }
 /// The end of `f`: its connection is kept for the next one, or not, if there may be more to come.
-priv fn land(mut core: http.ClientReactorCore, move f: Flight, abort: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+priv fn land(mut core: http.ClientReactorCore, move f: Flight, abort: bool) needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     let Flight { ticket: _, end: _, req: _, addrs: _, again: _, gen: _, body, page: _ } = move f
-    if move body is .Some(b) { let _ = core.submit_close(move b, abort, std.sys.Clock.now()) }
+    if move body is .Some(b) { let _ = try core.submit_close(move b, if abort { .Abort } else { .Graceful }, std.sys.Clock.now()) }
 }
 
 /// Sees to all that has happened. Requests to try again go out last, as they may take the place of one that has ended.
-priv fn events<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, config: http.ClientReactorConfig, mut core: http.ClientReactorCore, mut seats: Vec<Option<Flight>>, roots: std.sync.Mutex<Option<std.sync.Shared<tls.TrustStore>>>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+priv fn events<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, config: http.ClientReactorConfig, mut core: http.ClientReactorCore, mut seats: Vec<Option<Flight>>, roots: std.sync.Mutex<Option<std.sync.Shared<tls.TrustStore>>>) needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     while core.has_events() {
         let again = Vec.new_linear<Flight>()
         Vec.drain_with<http.ReactorEvent>(core.take_events(), |move ev: http.ReactorEvent| { on(p, mut core, mut seats, mut again, move ev) })
@@ -264,7 +264,7 @@ priv fn events<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bi
     }
 }
 
-priv fn on<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, mut core: http.ClientReactorCore, mut seats: Vec<Option<Flight>>, mut again: Vec<Flight>, move ev: http.ReactorEvent) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+priv fn on<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, mut core: http.ClientReactorCore, mut seats: Vec<Option<Flight>>, mut again: Vec<Flight>, move ev: http.ReactorEvent) needs { tls.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
     match move ev {
         .Opened { slot, gen, response } => {
             let (status, headers, body) = response.into_parts()
@@ -272,14 +272,14 @@ priv fn on<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.P
                 .Some(f) => {
                     f.page.status = status.to_u64()
                     for h in headers.entries() { f.page.headers.push(Header { name: h.name.clone(), value: std.text.from_utf8_lossy(h.value.view_of()) }) }
-                    let asked = core.submit_read(body, BITE, std.sys.Clock.now())
-                    if std.mem.replace<Option<http.BodyHandle>>(mut f.body, .Some(move body)) is .Some(old) { let _ = core.submit_close(move old, true, std.sys.Clock.now()) }
+                    let asked = try core.submit_read(body, BITE, std.sys.Clock.now())
+                    if std.mem.replace<Option<http.BodyHandle>>(mut f.body, .Some(move body)) is .Some(old) { let _ = try core.submit_close(move old, .Abort, std.sys.Clock.now()) }
                     match asked {
                         .Ok(_) => sit(mut core, mut seats, slot, move f)
                         .Err(e) => { told(p, f.ticket, .Failed { why: e.describe() }); land(mut core, move f, true) }
                     }
                 }
-                .None => { let _ = core.submit_close(move body, true, std.sys.Clock.now()) }
+                .None => { let _ = try core.submit_close(move body, .Abort, std.sys.Clock.now()) }
             }
         }
         .OpenFailed { slot, gen, err, retryable_stale } => if seat(mut seats, slot, gen) is .Some(f) {
@@ -289,7 +289,7 @@ priv fn on<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.P
         .ReadDone { slot, gen, chunk } => if seat(mut seats, slot, gen) is .Some(f) {
             f.page.body.append_move(move chunk.data)
             if chunk.done { told(p, f.ticket, .Page(f.page.clone())); land(mut core, move f, false); return () }
-            let asked = match f.body { .Some(b) => core.submit_read(b, BITE, std.sys.Clock.now()), .None => return land(mut core, move f, true) }
+            let asked = match f.body { .Some(b) => try core.submit_read(b, BITE, std.sys.Clock.now()), .None => return land(mut core, move f, true) }
             match asked {
                 .Ok(_) => sit(mut core, mut seats, slot, move f)
                 .Err(e) => { told(p, f.ticket, .Failed { why: e.describe() }); land(mut core, move f, true) }
