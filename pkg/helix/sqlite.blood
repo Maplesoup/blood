@@ -27,6 +27,9 @@ const TAIL: u64 = 4_096
 /// Bytes in one answer: who wants more asks for what comes after.
 const LIST_BYTES: u64 = 8_388_608
 
+fn bytes_of<T: bind.Pack>(x: T) -> Vec<u8> { let b: Vec<u8> = []; bind.Pack.pack(x, mut b.items); b }
+fn entry_of(b: Vec<u8>) -> Entry fails { Broken } { try { let r = bind.reader_with_limit(b.view_of(), 1_073_741_824)?; bind.Pack.unpack(b.view_of(), mut r)? } catch { _ => fail Broken { why: "an entry can not be read", rotten: true } } }
+fn none(at: u64) -> Broken { Broken { why: "entry $at is not there", rotten: true } }
 fn broken(e: bsqlite.Error) -> Broken { Broken { why: "$e", rotten: e is .Corrupt || e is .InvalidHeader || e is .Truncated } }
 fn int(n: u64) -> bsqlite.OwnedVal { .Int(n.to_i64()) }
 fn num(r: Vec<Vec<bsqlite.OwnedVal>>, row: u64, col: u64) -> u64 { (r[row][col].as_i64() ?? 0).to_u64() }
