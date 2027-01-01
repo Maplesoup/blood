@@ -43,7 +43,7 @@ priv fn uj_seal_pages(mut p: Pager, pages: [u32]) -> Sealed needs { std.sys.Fs }
 
 /// All bands of a sealed batch: (first band, record total, band count, union size).
 priv fn uj_band_totals(mut p: Pager, batch: Sealed, old: u32, gap: u32) -> (Band, u64, u64, u64) needs { std.sys.Fs } fails { Error } {
-    let it = bands(p, batch, old)?
+    let it = uj_bands(p, batch, old, true)?
     let first = Band { first: 0, last: 0 }
     let records = 0u64
     let count = 0u64
@@ -1425,8 +1425,9 @@ test "empty database writer defers stale journal unlink while a reader holds a s
         lp_seed(wpath, b"")?
         lp_seed("$wpath-wal", b"stale-wal")?
         let holder = std.sys.Fs.open(wpath, .ReadWrite)?
-        defer std.sys.close_quiet(move holder)
-        assert guard_try_main_lock(holder.borrow().raw_fd(), false)? is .Acquired
+        let holder_slot = adopt_fd(move holder)?
+        defer close_fd(mut holder_slot)
+        assert guard_try_main_lock(holder_slot, false)? is .Acquired
         assert (try open_table_count(wpath, .Reader)) is .Err(.Busy)
         assert lp_exists("$wpath-wal")?
     }

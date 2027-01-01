@@ -5,6 +5,13 @@ Package {
     version: "0.1.0"
     src: "."
     entry: "bterm.main"
+    windows: Windows {
+        icon: "assets/bterm.ico"
+        product: "Blood Terminal"
+        description: "Blood Terminal"
+        company: "Anomaly"
+        copyright: "Copyright (c) 2026 Anomaly"
+    }
     deps: [
         Dep { name: "ui.terminal", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "ui", allow_ffi: true }
@@ -14,6 +21,7 @@ Package {
         Dep { name: "vt" }
         Dep { name: "pty", allow_ffi: true }
         Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", caps: [.Fs] }
         Dep { name: "log", caps: [.Clock, .Env, .Fs, .Stdio] }
         Dep { name: "toml" }
     ]

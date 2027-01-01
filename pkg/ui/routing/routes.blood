@@ -96,7 +96,15 @@ pub fn Scene.bind_messages<Msg>(mut w: Scene<Msg>) {
 namespace ui.engine
 
 @derive(Copy)
-pub struct ScrollRange { key: u64, height: f32, most: f32, pub overscroll: ui.Overscroll = ui.Overscroll.None }
+pub struct ScrollRange {
+    key: u64
+    height: f32
+    most: f32
+    pub overscroll: ui.Overscroll = ui.Overscroll.None
+    /// Staged in `Routing.prepare_at`, published on `confirm(.Displayed)`;
+    /// does not affect geometric `scroll_range_below`.
+    pub reader_hidden: bool = false
+}
 
 /// Scroll node `i`'s viewport height as laid out, and how far its content can move in it.
 @budget(max_heap_allocs: 0)
@@ -122,7 +130,7 @@ pub struct FocusedInputRoute { target: ui.authority.Target, rect: ui.Rect }
 @derive(Copy, Eq)
 pub struct EditorTarget { field: ui.Id, document: ui.authority.Owner, target: ui.authority.Target }
 
-/// Presented single-line field geometry captured alongside its `FieldRoute` stops,
+/// Presented routed field geometry (single-line or `View.editor`) captured alongside its `FieldRoute` stops,
 /// so deferred-presentation hit-testing never mixes confirmed stops with an
 /// unconfirmed or dropped frame's rect, alignment, or horizontal scroll.
 @derive(Copy)
@@ -149,17 +157,22 @@ pub struct DisplayedKey { node: u32, overlay: bool, occluded: bool = false }
 pub struct FrameData {
     block: Option<u64> = .None
     focus: Option<ui.authority.Target> = .None
-    /// Focused, enabled, non-occluded single-line field clipped out of the visible viewport.
+    /// Focused, enabled, non-occluded routed field (single-line or `View.editor`) clipped out of the visible viewport.
     /// Kept separate from `RouteTable.rows` so offscreen controls stay unpickable with no
     /// displayed route (`Scene.control` stays `.None`) while typing and IME commits still route.
     focused_field: Option<ui.authority.FieldRoute> = .None
     priv focused_field_layer: Option<DisplayedKey> = .None
+    priv prepared_stops: u64 = 0
     focused_input: Option<FocusedInputRoute> = .None
     top_modal: Option<u32> = .None
     tabs: Vec<ui.authority.Target>
     scrolls: Vec<ScrollRange>
     editors: Vec<EditorTarget>
     fields: Vec<DisplayedField>
+    priv editor_views: Vec<DisplayedEditor> = []
+    priv editor_lines: Vec<EditorLine> = []
+    priv editor_stop_spans: Vec<EditorStopSpan> = []
+    priv editor_stops: Vec<ui.authority.GlyphStop> = []
     drags: Vec<DisplayedRect>
     inputs: Vec<DisplayedRect> = []
     keys: Vec<DisplayedKey>
@@ -177,6 +190,28 @@ fn FrameData.new(cap: u64) -> FrameData {
         keys: Vec.with_capacity(frame_keys_cap(cap))
         occluded: Vec.with_capacity(cap)
     }
+}
+
+priv fn FrameData.clear(mut f: FrameData) {
+    f.block = .None
+    f.focus = .None
+    f.focused_field = .None
+    f.focused_field_layer = .None
+    f.prepared_stops = 0
+    f.focused_input = .None
+    f.top_modal = .None
+    f.tabs.clear()
+    f.scrolls.clear()
+    f.editors.clear()
+    f.fields.clear()
+    f.editor_views.clear()
+    f.editor_lines.clear()
+    f.editor_stop_spans.clear()
+    f.editor_stops.clear()
+    f.drags.clear()
+    f.inputs.clear()
+    f.keys.clear()
+    f.occluded.clear()
 }
 
 @budget(max_heap_allocs: 0)
@@ -250,6 +285,10 @@ pub fn Routing.freeze_pointer(mut r: Routing, src: ui.authority.RouteTable) {
     r.pointer_frame.block = r.displayed.block
     copy_vec(mut r.pointer_frame.scrolls, r.displayed.scrolls)
     copy_vec(mut r.pointer_frame.fields, r.displayed.fields)
+    copy_displayed_editors(mut r.pointer_frame.editor_views, r.displayed.editor_views)
+    copy_vec(mut r.pointer_frame.editor_lines, r.displayed.editor_lines)
+    copy_vec(mut r.pointer_frame.editor_stop_spans, r.displayed.editor_stop_spans)
+    copy_vec(mut r.pointer_frame.editor_stops, r.displayed.editor_stops)
     copy_vec(mut r.pointer_frame.drags, r.displayed.drags)
     copy_vec(mut r.pointer_frame.inputs, r.displayed.inputs)
     r.pointer_frozen = true
@@ -260,29 +299,52 @@ fn push_field(mut r: Routing, target: ui.authority.Target, decl: Decl, laid: Lai
     for f in fields {
         if f.id.bits != target.owner.key { continue }
         if f.read_only { return }
-        let first_stop = r.scratch.stops.len().to_u32()
-        let first = f.first_stop.to_u64()
-        for k in first..first + f.stop_count.to_u64() { r.scratch.stops.push(stops[k]) }
+        let reused = Option<u32>.None
+        if f.stop_count > 0 {
+            for prev in r.scratch.fields {
+                if prev.target.owner.key == target.owner.key && prev.stop_count == f.stop_count {
+                    reused = .Some(prev.first_stop)
+                    break
+                }
+            }
+        }
+        let first_stop = match reused {
+            .Some(at) => at
+            .None => {
+                let at = if f.stop_count == 0 { 0u32 } else { r.scratch.stops.len().to_u32() }
+                let first = f.first_stop.to_u64()
+                for k in first..first + f.stop_count.to_u64() { r.scratch.stops.push(stops[k]) }
+                at
+            }
+        }
         r.scratch.fields.push(ui.authority.FieldRoute {
             target, kind: f.kind, text_rev: f.text_rev, first_stop, stop_count: f.stop_count
         })
-        if f.kind is .SingleLine {
+        if is_routed_field(f) {
             let i = f.node.to_u64()
             let at = if i < shown.presented.len() { shown.presented[i] } else { ui.Rect.zero() }
             let st = if i < shown.style.len() { shown.style[i] } else { decl.style_of(i) }
-            let text_rect = button_text_rect_in(at, st.pad, laid.is_cell_medium())
+            let single = f.kind is .SingleLine
+            let text_rect = if single {
+                button_text_rect_in(at, st.pad, laid.is_cell_medium())
+            } else {
+                editor_text_rect_in(at, st.pad, laid.is_cell_medium())
+            }
             let font = if i < decl.font.len() { decl.font[i] } else { ui.Font.body() }
-            let (slide_dx, slide_min_w) = field_slide_info(shown, i, mut slide)
+            let (slide_dx, slide_min_w) = if single { field_slide_info(shown, i, mut slide) } else { (0.0f32, 0.0f32) }
             r.staged.fields.push(DisplayedField {
                 target
                 text_rect
                 align: field_text_align(st, font)
                 slide_dx
-                wide_field: slide_min_w > text_rect.w
-                line_w: field_line_width(decl, laid, f, stops)
+                wide_field: single && slide_min_w > text_rect.w
+                line_w: if single { field_line_width(decl, laid, f, stops) } else { 0.0 }
                 value_len: f.value_len
                 layer: field_displayed_layer(shown, f)
             })
+            if is_scene_multiline(f) {
+                push_displayed_editor(mut r, target, decl, laid, shown, f)
+            }
         }
         if f.editor is .Some(link) { r.staged.editors.push(link) }
         return
@@ -320,10 +382,10 @@ fn push_region(mut r: Routing, h: Hit, m: Membership, decl: Decl, laid: Laid, sh
         ui.authority.Region { x: rect.x, y: rect.y, w: rect.w, h: rect.h, target: .None }
     }
     let node_ix = h.node.to_u64()
-    for k in 0u64..shown.card_count.to_u64() {
-        let c = shown.cards[k]
-        if !c.is_stretch() && node_ix >= c.from && node_ix < c.end {
-            let root = c.from
+    let cards = shown.cards()
+    for k in 0u64..cards.len() {
+        if !cards[k].is_stretch() && node_ix >= cards[k].from && node_ix < cards[k].to {
+            let root = cards[k].from
             let box = shown.presented[root]
             area.degrees = shown.style[root].rotation
             area.pivot_x = box.x + box.w * shown.style[root].anchor_x
@@ -378,10 +440,10 @@ priv fn node_in_disabled_subtree(d: Decl, node: u64) -> bool {
 
 @budget(max_heap_allocs: 0)
 priv fn focused_offscreen_field(window: u64, m: Membership, d: Decl, shown: Shown,
-    fields: [FieldBinding]) -> Option<(ui.authority.FieldRoute, DisplayedKey)> {
+    fields: [FieldBinding]) -> Option<(ui.authority.FieldRoute, DisplayedKey, Option<EditorTarget>)> {
     let n = std.num.min<u64>(d.len(), shown.live_row_len())
     for f in fields {
-        if !(f.kind is .SingleLine) || f.read_only { continue }
+        if !is_routed_field(f) || f.read_only { continue }
         let i = f.node.to_u64()
         if i >= n || i >= shown.state.len() || shown.id[i] != f.id { continue }
         if (shown.state[i] & FOCUS) == 0u8 { continue }
@@ -399,7 +461,7 @@ priv fn focused_offscreen_field(window: u64, m: Membership, d: Decl, shown: Show
             let route = ui.authority.FieldRoute {
                 target, kind: f.kind, text_rev: f.text_rev, first_stop: 0u32, stop_count: 0u32
             }
-            return .Some((route, field_displayed_layer(shown, f)))
+            return .Some((route, field_displayed_layer(shown, f), f.editor))
         }
         return .None
     }
@@ -471,34 +533,10 @@ fn Routing.prepare_at(mut r: Routing, mut latch: ui.authority.DisplayedLatch, m:
     r.revision += 1
     let stamp = ui.authority.Stamp { window: r.window, rev: r.revision }
     r.scratch.stamp = stamp
+    r.staged.clear()
     r.staged.block = r.current
-    r.staged.focus = .None
-    r.staged.focused_field = .None
-    r.staged.focused_field_layer = .None
-    r.staged.focused_input = .None
-    r.staged.top_modal = .None
-    r.staged.keys.clear()
-    r.staged.occluded.clear()
-    r.staged.scrolls.clear()
-    r.staged.editors.clear()
-    r.staged.fields.clear()
-    r.staged.drags.clear()
-    r.staged.inputs.clear()
-    r.staged.tabs.clear()
     r.overlays.clear()
     r.backdrops.clear()
-    let slide: u64 = 0u64
-    for h in hits { push_region(mut r, h, m, d, laid, shown, fields, stops, mut slide) }
-    // Reserve the maximum number of hover recipients outside pointer dispatch.
-    r.hover_path.clear()
-    r.published_path.clear()
-    r.hover_path.reserve(r.staged.inputs.len())
-    r.published_path.reserve(r.staged.inputs.len())
-    if focused_offscreen_field(r.window, m, d, shown, fields) is .Some((route, layer)) {
-        r.staged.focused_field = .Some(route)
-        r.staged.focused_field_layer = .Some(layer)
-    }
-    r.staged.focused_input = focused_offscreen_input(r.window, m, d, shown, focus, use_m_index)
     let live = shown.live_row_len()
     let aligned = d.len() == shown.exiting_from.to_u64()
     let top_modal = if aligned && d.has_overlay {
@@ -507,6 +545,51 @@ fn Routing.prepare_at(mut r: Routing, mut latch: ui.authority.DisplayedLatch, m:
         Option<u32>.None
     }
     let span = FrameSpan {}
+    let check_scroll_modal = r.backdrops.len() > 0 || (!aligned && d.has_overlay)
+    let scroll_modal: Option<ModalRange> = .None
+    let slide: u64 = 0u64
+    for h in hits {
+        let prev_scrolls = r.staged.scrolls.len()
+        push_region(mut r, h, m, d, laid, shown, fields, stops, mut slide)
+        if check_scroll_modal && r.staged.scrolls.len() > prev_scrolls {
+            let modal = match scroll_modal {
+                .Some(mr) => mr
+                .None => {
+                    let mr = active_modal_range(d, shown)
+                    scroll_modal = .Some(mr)
+                    mr
+                }
+            }
+            if modal.depth > 0u32 {
+                let ix = h.node.to_u64()
+                let hidden = !aligned || ix < modal.start || ix >= modal.end
+                    || d.id[ix] != h.id || shown.id[ix] != h.id
+                    || node_occluded_by_cached(d, shown, ix, r.backdrops.view_of(), mut span)
+                r.staged.scrolls[prev_scrolls].reader_hidden = hidden
+            }
+        }
+    }
+    // Reserve the maximum number of hover recipients outside pointer dispatch.
+    r.hover_path.clear()
+    r.published_path.clear()
+    r.hover_path.reserve(r.staged.inputs.len())
+    r.published_path.reserve(r.staged.inputs.len())
+    if focused_offscreen_field(r.window, m, d, shown, fields) is .Some((route, layer, editor)) {
+        r.staged.focused_field = .Some(route)
+        r.staged.focused_field_layer = .Some(layer)
+        // Scene.control remains .None for offscreen nodes, so Scene.editor_target stays
+        // onscreen-only while begin_edit_field can still verify the offscreen editor's identity.
+        if editor is .Some(link) {
+            r.staged.editors.push(link)
+            for f in fields {
+                if f.id == link.field && is_scene_multiline(f) {
+                    push_displayed_editor(mut r, route.target, d, laid, shown, f)
+                    break
+                }
+            }
+        }
+    }
+    r.staged.focused_input = focused_offscreen_input(r.window, m, d, shown, focus, use_m_index)
     if r.current is .Some(_) && d.keys.len() > 0 && aligned {
         r.staged.top_modal = top_modal
         for k in d.keys {
@@ -575,20 +658,17 @@ fn Routing.prepare_at(mut r: Routing, mut latch: ui.authority.DisplayedLatch, m:
     } else {
         .None
     }
+    let prepared_stops = r.scratch.stops.len()
     if !latch.prepare(mut r.scratch) {
         r.scratch.rows.clear()
         r.scratch.fields.clear()
         r.scratch.stops.clear()
-        r.staged.focused_field = .None
-        r.staged.focused_field_layer = .None
-        r.staged.focused_input = .None
-        r.staged.top_modal = .None
-        r.staged.keys.clear()
-        r.staged.occluded.clear()
+        r.staged.clear()
         r.prepared = .None
         return .None
     }
     r.prepared = .Some(stamp)
+    r.staged.prepared_stops = prepared_stops
     hover
 }
 
@@ -598,13 +678,7 @@ pub fn Routing.submit(mut r: Routing, mut latch: ui.authority.DisplayedLatch, re
     let old = move r.submitted
     r.submitted = move r.staged
     r.staged = move old
-    r.staged.focus = .None
-    r.staged.focused_field = .None
-    r.staged.focused_field_layer = .None
-    r.staged.focused_input = .None
-    r.staged.top_modal = .None
-    r.staged.keys.clear()
-    r.staged.occluded.clear()
+    r.staged.clear()
     r.prepared = .None
     true
 }
@@ -618,14 +692,7 @@ pub fn Routing.confirm(mut r: Routing, mut latch: ui.authority.DisplayedLatch,
         r.displayed = move r.submitted
         r.submitted = move old
     }
-    r.submitted.block = .None
-    r.submitted.focus = .None
-    r.submitted.focused_field = .None
-    r.submitted.focused_field_layer = .None
-    r.submitted.focused_input = .None
-    r.submitted.top_modal = .None
-    r.submitted.keys.clear()
-    r.submitted.occluded.clear()
+    r.submitted.clear()
     true
 }
 
@@ -696,6 +763,16 @@ pub fn Scene.control<Msg>(w: Scene<Msg>, id: ui.Id) -> Option<ui.authority.Pick>
     let p = ui.authority.lookup(w.latch.routes(), id.bits)?
     if p.target.action == ui.engine.Action.Secondary.to_u32() { return .None }
     if ui.authority.admit(w.authority, p) is .Some(_) { .Some(p) } else { .None }
+}
+
+/// Confirmed `ScrollRange` for `id` when its front-most displayed `Lane.Scroll` route passes live
+/// `admit`. Reads `latch.routes()` and `displayed.scrolls` (not `pointer_frame`); screen-reader
+/// callers should also check `reader_hidden`.
+pub fn Scene.scroll_range_of<Msg>(w: Scene<Msg>, id: ui.Id) -> Option<ui.engine.ScrollRange> {
+    if id.is_none() { return .None }
+    let p = ui.authority.lookup(w.latch.routes(), id.bits, .Scroll)?
+    if ui.authority.admit(w.authority, p) is .None { return .None }
+    ui.engine.scroll_in_list(w.routing.displayed.scrolls, id.bits)
 }
 
 @budget(max_heap_allocs: 0)
@@ -849,7 +926,7 @@ priv fn field_displayed_layer(shown: Shown, field: FieldBinding) -> DisplayedKey
     DisplayedKey { node: field.node, overlay: shown.style[index].overlay }
 }
 
-/// Returns the confirmed `(node, overlay)` layer of an onscreen or focused offscreen single-line
+/// Returns the confirmed `(node, overlay)` layer of an onscreen or focused offscreen routed
 /// field in `frame`, or `NO_NODE` when absent.
 priv fn displayed_field_layer(frame: FrameData, target: ui.authority.Target) -> DisplayedKey {
     if field_in_list(frame.fields, target) is .Some(displayed) { return displayed.layer }
@@ -951,7 +1028,7 @@ fn Scene.has_input_handlers<Msg>(w: Scene<Msg>) -> bool {
 @derive(Copy, Eq)
 priv enum RouteWalk { PrimaryOnly, IncludeSecondary }
 
-priv fn Scene.next_admitted_control<Msg>(w: Scene<Msg>, x: f32, y: f32, before: u64, walk: RouteWalk) -> Option<(ui.authority.Pick, u64)> {
+priv fn next_admitted_control<Msg>(w: Scene<Msg>, x: f32, y: f32, before: u64, walk: RouteWalk) -> Option<(ui.authority.Pick, u64)> {
     let hit = match walk {
         .PrimaryOnly => if w.routing.pointer_frozen {
             ui.engine.pick_primary_below(w.routing.pointer_routes, .Control, x, y, before)
@@ -982,7 +1059,7 @@ pub fn Scene.pick_input_below<Msg>(
 ) -> Option<(ui.authority.Pick, ui.Rect, u64)> {
     let cursor = before
     loop {
-        let (picked, idx) = w.next_admitted_control(x, y, cursor, .PrimaryOnly)?
+        let (picked, idx) = next_admitted_control(w, x, y, cursor, .PrimaryOnly)?
         if ui.engine.member_wants_input(w.members, picked.target.owner, mask) {
             if w.input_rect_for(picked.target.owner.key) is .Some(rect) {
                 return .Some((picked, rect, idx))
@@ -1008,7 +1085,7 @@ pub fn Scene.input_target_reachable_for_down<Msg>(w: Scene<Msg>, target: ui.engi
     let rc_block: Option<u64> = if walk is .IncludeSecondary { w.right_click_block() } else { .None }
     let cursor = w.pointer_routes_len()
     loop {
-        let .Some((picked, idx)) = w.next_admitted_control(x, y, cursor, walk) else { return false }
+        let .Some((picked, idx)) = next_admitted_control(w, x, y, cursor, walk) else { return false }
         let picked_tgt = ui.engine.InputTarget { owner: picked.target.owner, window: picked.target.window, epoch: picked.target.epoch }
         if picked_tgt == target {
             return w.input_rect_for(target.owner.key) is .Some(_)
@@ -1030,7 +1107,7 @@ pub fn Scene.pick_right_button_below<Msg>(w: Scene<Msg>, x: f32, y: f32, before:
     let block = w.right_click_block()
     let cursor = before
     loop {
-        let (picked, idx) = w.next_admitted_control(x, y, cursor, .IncludeSecondary)?
+        let (picked, idx) = next_admitted_control(w, x, y, cursor, .IncludeSecondary)?
         let self_rc: Option<ui.authority.Pick> = if w.has_active_right_click(block, picked.target.owner) {
             .Some(picked)
         } else { .None }

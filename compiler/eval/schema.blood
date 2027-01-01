@@ -1,9 +1,9 @@
 /// Seal the reflection graph reached by one derive stub, with session-indexed impl lookup (Eval v2 PR 4).
 namespace blood.eval;
 
-pub struct HeaderParams { target: blood.Hash, names: Vec<str> }
-pub struct TraitImpls { plain: Vec<blood.Hash> = [], generic: Vec<blood.Hash> = [] }
-pub struct ImplIndex { by_trait: Map<blood.Hash, TraitImpls> = Map.new<blood.Hash, TraitImpls>() }
+pub struct HeaderParams { pub target: blood.Hash, pub names: Vec<str> }
+pub struct TraitImpls { pub plain: Vec<blood.Hash> = [], pub generic: Vec<blood.Hash> = [] }
+pub struct ImplIndex { pub by_trait: Map<blood.Hash, TraitImpls> = Map.new<blood.Hash, TraitImpls>() }
 /// A derive target's type parameter as a schema type, with the traits the walk takes it to
 /// implement: its declared bounds, plus the derived trait when a field mentions it.
 priv struct ParamTy { ty: u64, traits: Vec<blood.Hash> }
@@ -164,7 +164,6 @@ priv struct ImplStateKey { trait_h: blood.Hash, is_root: bool }
 priv struct GenericImplRule {
     impl_idx: u64,
     impl_h: blood.Hash,
-    n: u64,
     bounds: Vec<Vec<blood.Hash>>,
 }
 
@@ -226,7 +225,7 @@ priv fn schema_impl_build_rules(w: World, trait_h: blood.Hash, generic_heads: Ve
                 if !valid { break }
                 bounds.push(bk)
             }
-            if valid { rules.push(GenericImplRule { impl_idx, impl_h: h, n, bounds }) }
+            if valid { rules.push(GenericImplRule { impl_idx, impl_h: h, bounds }) }
         }
     }
     rules
@@ -324,7 +323,7 @@ priv fn schema_impl_solve_ordered(w: World, idx: ImplIndex, s: SchemaBuild, stab
                 schema_impl_charge(mut work, 1u64)?
                 let rule_idx = states[si].rules[ri].impl_idx
                 let rule_h = states[si].rules[ri].impl_h
-                let n = states[si].rules[ri].n
+                let n = states[si].rules[ri].bounds.len()
                 let trait_h = states[si].trait_h
                 let is_root = states[si].is_root
                 let array_as_slice = states[si].array_as_slice
@@ -400,10 +399,6 @@ priv fn schema_impl_solve(w: World, idx: ImplIndex, s: SchemaBuild, stable: u64,
     schema_impl_solve_ordered(w, idx, s, stable, ptys, root_trait, root_ids, root_heads, mut order)?
 }
 
-priv fn schema_implemented_indexed(w: World, idx: ImplIndex, mut s: SchemaBuild, ptys: Vec<ParamTy>) -> Vec<std.meta.Ty> fails { Gap } {
-    let work: u64 = 0
-    schema_implemented_indexed_work(w, idx, mut s, ptys, mut work)?
-}
 
 priv fn schema_implemented_indexed_work(w: World, idx: ImplIndex, mut s: SchemaBuild, ptys: Vec<ParamTy>, mut work: u64) -> Vec<std.meta.Ty> fails { Gap } {
     let ids: Vec<u64> = []

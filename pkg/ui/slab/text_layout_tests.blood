@@ -258,7 +258,7 @@ test "P1-4 ScrollRange.most uses laid child heights for Len.Fill children with z
 }
 
 @derive(Copy)
-pub struct EmptyApp { with_s: bool }
+pub struct EmptyApp { pub with_s: bool }
 
 priv fn empty_app_draw(s: EmptyApp, mut v: ui.View<u64>) {
     v.col("root", ui.Box {}, |mut v| {
@@ -361,6 +361,17 @@ test "Font.set_lines ignores zero-pitch line_height and tracked widths stay fini
         let bad_ot = ui.OutlineText { line: bad_h, ..ot }
         assert ui.engine.TextSystem.line(bad_ot, tall, bytes, 0u32, 4u32).base == nat.base
     }
+    // Non-finite pitch, natural, or baseline (and non-positive natural) return 0.0,
+    // matching ui_line_inset in pkg/ui/ui_clips.h.
+    for bad in [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY] {
+        assert ui.line_inset(bad, 16.0, 12.0) == 0.0
+        assert ui.line_inset(24.0, bad, 12.0) == 0.0
+        assert ui.line_inset(24.0, 16.0, bad) == 0.0
+    }
+    assert ui.line_inset(24.0, 0.0, 12.0) == 0.0
+    assert ui.line_inset(24.0, -4.0, 12.0) == 0.0
+    assert ui.line_inset(24.0, 16.0, 12.0) == 6.0
+    assert ui.line_inset(12.0, 16.0, 12.0) == -1.0
 
     // OutlineText.line and wrap: non-finite spacing is ignored, negative clamps at 0,
     // and huge finite spacing saturates at MAX_LAYOUT_F32 instead of overflowing to +Inf.
@@ -420,8 +431,11 @@ test "Font.set_lines ignores zero-pitch line_height and tracked widths stay fini
     let fc_font = ui.Font { scale: ui.MAX_LAYOUT_F32, letter_spacing: -7.0 * ui.MAX_LAYOUT_F32 }
     let wc = ui.Scene.open<u64>(16u64, 200.0, 100.0)
     let shc = ui.FakeShell {}
-    let _ = wc.step_with(TrackFieldApp { font: fc_font }, mut shc, ot, track_field_draw)
+    let fc_app = TrackFieldApp { f: ui.TextField { value: "a" }, font: fc_font }
+    let _ = wc.step_with(fc_app, mut shc, ot, track_field_draw)
     let fbc = wc.slab.v.fields[0u64]
     let fc_w = ui.engine.field_line_width(wc.slab.v.decl, empty_laid, fbc, no_stops)
-    assert fc_w == ui.MAX_LAYOUT_F32
+    let want_fc = fc_font.effective_pt() * 0.6 + fc_font.letter_spacing
+    assert want_fc > 0.0 && want_fc < ui.MAX_LAYOUT_F32
+    assert fc_w == want_fc
 }

@@ -1,6 +1,6 @@
 # otel.http
 
-OTLP/HTTP trace exporter, W3C `http.ClientHeaders` propagation adapters, and an async-batched
+OTLP/HTTP exporter (traces, metrics, and logs), W3C `http.ClientHeaders` propagation adapters, and an async-batched
 `std.Log` sink (`LogSink`) over `http.Client`. This package never opens sockets directly:
 callers provide `http.Client`, `std.sys.Clock`, and (for `with_worker`) `std.tasks.Tasks`.
 
@@ -9,7 +9,7 @@ callers provide `http.Client`, `std.sys.Clock`, and (for `with_worker`) `std.tas
 `package.blood` declares `caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]`.
 `otel.http` itself uses `.Clock`, `.Env`, and `.Scheduler` (for `std.tasks.Tasks`); the remaining
 capabilities are declared for its `otel`, `http`, `log`, and `schedule` dependencies (`proto`
-takes no capabilities).
+with no capabilities and `tls` with `caps: [.Fs]` are test-only dependencies).
 
 ## Config and fetch policy
 
@@ -17,44 +17,58 @@ takes no capabilities).
 `endpoint: Config.Endpoint` (`.Base(url)` or `.Exact(url)`, default
 `.Base("http://127.0.0.1:4318")`), `protocol` (`.Protobuf` or `.Json`), `compression`
 (`otel.Compression.Identity` or `.Gzip`), `headers: Vec<otel.Header>` (values wrapped in
-`std.Redacted<str>` so `Show` and errors never leak them), `timeout` (default 10 s),
+`std.Redacted<str>` so `Show` and errors never leak them), `timeout` (total per-export deadline across attempts and backoff sleeps, default 10 s),
 `max_retries` (default 3), `initial_backoff` (default 100 ms), `max_backoff` (default 2 s),
-and `max_response_bytes` (default 1 MiB). `Config.url(signal)` resolves `.Base` with `traces_url`
-or `logs_url` and returns `.Exact` verbatim.
+`jitter` (full jitter on exponential backoff, default `true`), and `max_response_bytes` (default 1 MiB). `Config.url(signal)` (required `Signal`) resolves
+`.Base` with `traces_url`, `metrics_url`, or `logs_url` and returns `.Exact` verbatim.
 
-- `Protocol.Json` is traces-only. `Exporter` and `LogSink.Config.traces` accept `.Protobuf` and
-  `.Json`; `LogSink.Config.logs` supports `.Protobuf` only and rejects `.Json` with
-  `Error.UnsupportedProtocol` (`Config.from_env(.Logs)` parses `http/json` and defers rejection to
-  `LogSink.Config.validate` or log export).
-- `Config.from_env(signal = .Traces)` reads `OTEL_EXPORTER_OTLP_TRACES_*` (for `.Traces`) or
-  `OTEL_EXPORTER_OTLP_LOGS_*` (for `.Logs`), falling back to generic `OTEL_EXPORTER_OTLP_*` for
-  `ENDPOINT`, `PROTOCOL`, `COMPRESSION`, `HEADERS`, and `TIMEOUT`. It never reads the other
-  signal's variables, and skips `OTEL_EXPORTER_OTLP_ENDPOINT` when the signal-specific `ENDPOINT`
+- `Protocol.Json` is traces-only. `Exporter.export_traces`, `Exporter.export_spans`, and
+  `LogSink.Config.traces` accept `.Protobuf` and `.Json`; `.Metrics` and `.Logs` support
+  `.Protobuf` only and reject `.Json` with `Error.UnsupportedProtocol` in `Config.from_env`,
+  `LogSink.Config.validate`, `Exporter.export_metrics`, and `Exporter.export_logs`.
+- `Config.from_env(signal = .Traces)` reads `OTEL_EXPORTER_OTLP_TRACES_*` (`.Traces`),
+  `OTEL_EXPORTER_OTLP_METRICS_*` (`.Metrics`), or `OTEL_EXPORTER_OTLP_LOGS_*` (`.Logs`), falling
+  back to generic `OTEL_EXPORTER_OTLP_*` for `ENDPOINT`, `PROTOCOL`, `COMPRESSION`, `HEADERS`,
+  and `TIMEOUT`. It never reads another signal's variables, and skips
+  `OTEL_EXPORTER_OTLP_ENDPOINT` when the signal-specific `ENDPOINT`
   is set (`.Exact` for signal overrides, `.Base` with trailing slashes stripped for generic).
   Values are trimmed of ASCII space and tab (OWS) only so CR/LF are caught by `Config.validate`;
   OWS-only values count as unset.
-- `LogSink.Config` holds separate `logs: Config` and `traces: Config` fields (both defaulting to
-  `Config {}`). `LogSink.Config.from_env` loads `logs` from `LOGS_*` / `OTLP_*` and `traces` from
-  `TRACES_*` / `OTLP_*` independently (plus `OTEL_SERVICE_NAME`), so trace-scoped headers and
-  settings are never sent to the logs collector and vice versa.
+- `LogSink.Config` holds `resource: otel.Resource = otel.Resource {}` plus separate `logs: Config`
+  and `traces: Config` fields (both defaulting to `Config {}`). `LogSink.Config.from_env()` takes
+  no arguments and loads `resource` via `otel.resource_from_env()` (`OTEL_SERVICE_NAME` and
+  `OTEL_RESOURCE_ATTRIBUTES`), `logs` from `LOGS_*` / `OTLP_*`, and `traces` from
+  `TRACES_*` / `OTLP_*` independently, so trace-scoped headers and settings are never sent to the
+  logs collector and vice versa. Both log and trace exports merge `resource` over
+  `otel.Resource.standard()` once per drain or worker via `otel.Resource.merge`, defaulting
+  `service.name` to `"unknown_service"`, keeping `telemetry.sdk.*`, and preserving `schema_url`
+  and `dropped_attributes_count`; an explicit empty `service.name` in `resource` wins as `""`.
 - `Config.validate` rejects non-HTTP(S) schemes, userinfo (including `http://@host`), empty
   hosts, port 0, query strings, fragments, invalid durations (including `timeout <= 0` and
-  `max_backoff < initial_backoff`), and invalid header names/values. `from_env` validates eagerly;
-  `Exporter` and `run_worker` run `Config.validate` once on the first non-empty export per signal
-  (stateless `drain_once` and `with_worker`'s final drain validate per call; call
-  `LogSink.Config.validate` to check sink-level queue, batch, and interval fields on literals).
-- `traces_url` and `logs_url` trim OWS, strip trailing slashes, and append `/v1/traces` or
-  `/v1/logs` unless already present.
+  `max_backoff < initial_backoff`), and invalid request headers via `http.is_valid_request_header`
+  (including writer-owned framing headers `Host`, `Content-Length`, and `Transfer-Encoding`, plus
+  invalid `Connection` token lists). `from_env` validates eagerly; `Exporter` runs
+  `Config.validate` once on the first non-empty export (checking protocol compatibility before
+  encoding); `drain_once`, `run_worker`, and `with_worker` run `LogSink.Config.validate` upfront
+  (checking `batch_size`, `flush_interval`, `shutdown_timeout`, `logs.protocol`, and both signal
+  configs) and fail with `Error` before popping, forking, or running `body`.
+- `traces_url`, `metrics_url`, and `logs_url` trim OWS, strip trailing slashes, and append
+  `/v1/traces`, `/v1/metrics`, or `/v1/logs` unless already present.
 - `Content-Type` and `Content-Encoding` are managed by the transport; caller-supplied headers
   with those names are still syntax-checked by `Config.validate` (rejecting malformed values such
   as CR/LF), then ignored in favor of the transport-managed values (case-insensitively).
-  Duplicate custom headers are kept.
+  Duplicate custom headers are kept. `User-Agent` defaults to `otel.USER_AGENT` when no caller
+  header sets `User-Agent` (case-insensitively); caller-supplied `User-Agent` headers are kept as
+  given.
 - Responses are read in chunks up to `http.CLIENT_READ_CHUNK_BYTES` (16 KiB) and capped at
   `max_response_bytes`. A 2xx response exceeding `max_response_bytes` fails immediately without
   retrying (`"OTLP response too large"`).
-- Retries apply to `429`, `502`, `503`, `504` (honoring integer `Retry-After` seconds capped at
-  `max_backoff`) and transient transport/DNS/connect/timeout/body-read errors (including a
-  transient body-read failure on a 2xx response). Retries are best-effort at-least-once (OTLP does
+- Retries apply to `429`, `502`, `503`, `504` (honoring RFC 9110 `Retry-After` delay-seconds and
+  HTTP-dates via `http.parse_retry_after_ns`, capped at `max_backoff` and never shortened by
+  jitter) and transient transport/DNS/connect/timeout/body-read errors (including a transient
+  body-read failure on a 2xx response). Backoff uses full jitter in `[0, delay]` when `jitter` is
+  `true`, each attempt's timeout is clamped to the remaining `timeout` budget, and any backoff
+  sleep that would reach or pass the deadline is skipped. Retries are best-effort at-least-once (OTLP does
   not guarantee deduplication by trace or span ID); any completely read 2xx response, including
   `partialSuccess` with rejected items, is terminal and never retried.
 
@@ -67,16 +81,19 @@ destinations. Every other endpoint keeps the fail-closed default policy (includi
 `http`'s live transports currently reject IPv6 addresses). The returned `ClientFetchConfig` widens
 `allow_http` and `allow_private_ips` **scope-wide** for that `ClientFetch` layer, not as a
 per-host allowlist, so keep it dedicated to OTLP or shadow it with `http.Client.Live` inside
-`body` for outbound application calls. For remote HTTPS collectors, use `http.Client.Live` (note
-that `pkg/tls` is unaudited).
+`body` for outbound application calls. Both `http.ClientFetch` and `http.Client.Live` require a
+`tls.Tls` layer (no default): provide `tls.Disabled` for cleartext loopback, or a TLS backend
+such as `tls.Unaudited` with `http.Client.Live` for remote HTTPS collectors (note that `pkg/tls`
+is unaudited).
 
 ## Exporter
 
-`Exporter` exports `otel` traces with reusable encoding, gzip, DEFLATE scratch, and batch-drain
-buffers:
+`Exporter` exports `otel` traces, metrics, and logs with reusable trace-encoding, gzip, DEFLATE
+scratch, and batch-drain buffers:
 
 - `Exporter.new(config)`
-- `Exporter.export_traces(req)` and `Exporter.export_spans(resource, spans)`
+- `Exporter.export_traces(req)` and `Exporter.export_spans(resource, spans)` (Protobuf or JSON)
+- `Exporter.export_metrics(req)` and `Exporter.export_logs(req)` (Protobuf only)
 - `Exporter.flush_batch(mut batch)` and `Exporter.flush_all(mut batch)` for `otel.BatchProcessor`
 - `Exporter.flush_shared_batch(shared)` and `Exporter.flush_shared_all(shared)` for
   `otel.SharedBatchProcessor` (`flush_shared_all` is capped at `shared.len()` at entry)
@@ -98,22 +115,28 @@ when `capacity == 0`); consume it with `Queue.close`, or call `Queue.shutdown` t
 keeping `dropped()`, `failed()`, and `last_error()` readable.
 
 `LogSink(queue, min_level)` is a self-wrapping `std.Log` layer that queues log events and
-completed spans while forwarding every operation downstream. Spans are encoded with core
-`otel`'s Protobuf or JSON trace codec (preserving `parent_is_remote` from `std.Log.span_at`);
-log events use a package-private OTLP v1 Protobuf encoder. Collector `partial_success`
+completed sampled spans while forwarding every operation downstream. Unsampled spans (W3C sampled
+flag clear) stay tracked for child-span and log correlation and are skipped at enqueue without
+incrementing `Queue.dropped()`, matching `otel.BatchProcessor.on_end`. Spans are encoded with core
+`otel`'s Protobuf or JSON trace codec (mapping `std.Log.span_at`'s remote-parent flag to `parent_locality`);
+log events are encoded with core `otel.encode_export_logs_request` (and responses decoded with
+`otel.decode_export_logs_response`). Collector `partial_success`
 `error_message` text is discarded so redacted headers cannot be echoed into `Queue.last_error()`.
 
-`drain_once` pops one batch without waiting for new queue items, then runs the HTTP export and
-any retry backoff sleeps synchronously. `run_worker` loops on the queue with `flush_interval` and
-`shutdown_timeout` (returning immediately when `owner_tid` matches the current thread while the
-queue is open, guarding against inline `fork`). `with_worker` forks a worker, then shuts down,
+`drain_once` validates `config` and pops one batch without waiting for new queue items, then runs
+the HTTP export and any retry backoff sleeps synchronously (`fails { Error }`). `run_worker`
+validates `config` upfront and loops on the queue with `flush_interval` and `shutdown_timeout`
+(returning immediately when `owner_tid` matches the current thread while the queue is open,
+guarding against inline `fork`; `fails { Error }`). `with_worker` validates `config` upfront,
+forks a worker, then shuts down,
 joins, and drains remaining items on `defer`. `LogSink` caps each retry backoff sleep at 30 s and
 slices it into 50 ms steps to observe shutdown promptly.
 
-An already-in-flight steady-state HTTP request may finish up to `config.logs.timeout` or
-`config.traces.timeout` (default 10 s) past `config.shutdown_timeout` (and an active backoff
-sleep slice up to 50 ms), while response-body reads and subsequent retries/batches obey the
-shared `config.shutdown_timeout` deadline.
+An already-in-flight steady-state HTTP request may finish up to the remaining `config.logs.timeout`
+or `config.traces.timeout` (default 10 s total per export) past `config.shutdown_timeout` (and an
+active backoff sleep slice up to 50 ms), while response-body reads and subsequent retries obey the
+earlier of the per-export `timeout` and the shared `config.shutdown_timeout` deadline (and
+subsequent batches obey `config.shutdown_timeout`).
 
 Because Blood's `provide` is lexically scoped and topologically sorts distinct-service layers
 inside a single `provide { ... }`, always provide `std.Log.Null` and `http.Client` in an
@@ -121,15 +144,18 @@ inside a single `provide { ... }`, always provide `std.Log.Null` and `http.Clien
 logging `http.Client` cannot wire to `LogSink` and recurse:
 
 ```blood
-provide { std.sys.Host, std.Log.Null, http.DnsLookup, http.ClientFetch(config.client_fetch_config()), std.tasks.PoolTasks } {
+provide { std.sys.Host, std.Log.Null, tls.Disabled, http.DnsLookup, http.ClientFetch(config.client_fetch_config()), std.tasks.PoolTasks } {
     otel.http.with_worker<u64>(queue, config, { =>
         provide { otel.http.LogSink(queue, config.min_level) } {
             std.Log.info("hello")
             0u64
         }
-    })
+    })?
 }
 ```
+
+Replace `tls.Disabled` with a TLS backend such as `tls.Unaudited` (unaudited) when exporting over
+HTTPS; callers must declare a direct `tls` dependency to name `tls.Disabled` or `tls.Unaudited`.
 
 Active spans are tracked per job (`std.tasks.job_id()`, falling back to `std.perf.thread_id()`
 only when `job_id()` returns `0`); spans crossing `fork` need an explicit `std.Log.span_at`

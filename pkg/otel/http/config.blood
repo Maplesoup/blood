@@ -20,13 +20,14 @@ pub enum Error {
 @derive(std.Eq, std.Show, Copy)
 pub enum Signal {
     Traces,
+    Metrics,
     Logs,
 }
 
 /// OTLP/HTTP wire serialization format.
-/// `Protocol.Json` is traces-only: `LogSink.Config.logs` supports `.Protobuf` only and rejects
-/// `.Json` with `Error.UnsupportedProtocol`, while `Exporter` and `LogSink.Config.traces` accept
-/// both `.Protobuf` and `.Json`.
+/// `Protocol.Json` is traces-only: `Exporter.export_traces`, `Exporter.export_spans`, and
+/// `LogSink.Config.traces` accept `.Protobuf` and `.Json`, while `.Metrics` and `.Logs` accept
+/// `.Protobuf` only and reject `.Json` with `Error.UnsupportedProtocol`.
 @derive(std.Eq, std.Show, Copy)
 pub enum Protocol {
     Protobuf,
@@ -43,8 +44,8 @@ pub fn Protocol.content_type(p: Protocol) -> str {
 }
 
 /// Target URL for a single-signal `Config`.
-/// `.Base` appends `/v1/traces` or `/v1/logs` (via `traces_url` / `logs_url`) when resolved for a
-/// `Signal`; `.Exact` is sent verbatim with no path suffix appended.
+/// `.Base` appends `/v1/traces`, `/v1/metrics`, or `/v1/logs` (via `traces_url`, `metrics_url`, or
+/// `logs_url`) when resolved for a `Signal`; `.Exact` is sent verbatim with no suffix appended.
 @derive(std.Eq, std.Show)
 pub enum Config.Endpoint {
     Base(str),
@@ -53,6 +54,10 @@ pub enum Config.Endpoint {
 
 /// Single-signal OTLP/HTTP transport configuration for `Exporter` and each signal of
 /// `LogSink.Config` (`logs` and `traces`).
+/// `timeout` is the total per-export deadline across all attempts and retry backoff sleeps.
+/// When `jitter` is `true`, exponential backoff delays use full jitter (`[0, delay]`);
+/// server-supplied `Retry-After` delays are never shortened by jitter (only capped at
+/// `max_backoff` and checked against the remaining deadline).
 /// Header values use `std.Redacted<str>`, so `Show` redacts them safely and `Eq` is omitted.
 /// Construct defaults with `Config {}`.
 @derive(std.Show)
@@ -65,22 +70,16 @@ pub struct Config {
     pub max_retries: u32 = 3,
     pub initial_backoff: std.time.Duration = std.time.millis(100),
     pub max_backoff: std.time.Duration = std.time.millis(2_000),
+    pub jitter: bool = true,
     pub max_response_bytes: u64 = 1_048_576,
 }
 
-/// Reads environment variable `name`, trimming only ASCII space and horizontal tab (OWS) so
-/// CR/LF remain visible to `validate()`. Returns `.None` when unset or OWS-only.
-priv fn read_env_ows(name: str) -> Option<str> needs { std.sys.Env } {
-    let raw: str = std.sys.Env.var(name)?
-    let trimmed: str = std.text.trim_matches(raw, " \t")
-    if trimmed.len() == 0u64 { .None } else { .Some(trimmed) }
-}
-
 /// Reads OWS-trimmed `primary`, falling back to `fallback` when `primary` is unset or OWS-only.
-priv fn env_var_ows(primary: str, fallback: str) -> Option<str> needs { std.sys.Env } {
-    match read_env_ows(primary) {
+/// Fails with `otel.Error.InvalidConfig` if `primary` (or, when read, `fallback`) is not valid UTF-8.
+priv fn env_var_ows(primary: str, fallback: str) -> Option<str> needs { std.sys.Env } fails { otel.Error } {
+    match otel.internal.read_env_ows(primary)? {
         .Some(v) => .Some(v),
-        .None => read_env_ows(fallback),
+        .None => otel.internal.read_env_ows(fallback)?,
     }
 }
 
@@ -159,18 +158,25 @@ priv fn parse_validated_endpoint(endpoint: str) -> bool fails { Error } {
     is_http && parsed.host == "127.0.0.1"
 }
 
+priv fn validate_signal_protocol(signal: Signal, protocol: Protocol) fails { Error } {
+    if !(signal is .Traces) && protocol is .Json {
+        fail Error.UnsupportedProtocol
+    }
+}
+
 priv fn config_from_env_unvalidated(signal: Signal) -> Config needs { std.sys.Env } fails { otel.Error } {
     let prefix: str = match signal {
         .Traces => "OTEL_EXPORTER_OTLP_TRACES_",
+        .Metrics => "OTEL_EXPORTER_OTLP_METRICS_",
         .Logs => "OTEL_EXPORTER_OTLP_LOGS_",
     }
     let cfg: Config = Config {}
-    if read_env_ows("${prefix}ENDPOINT") is .Some(ep) {
+    if otel.internal.read_env_ows("${prefix}ENDPOINT")? is .Some(ep) {
         cfg.endpoint = .Exact(ep)
-    } else if read_env_ows("OTEL_EXPORTER_OTLP_ENDPOINT") is .Some(base) {
+    } else if otel.internal.read_env_ows("OTEL_EXPORTER_OTLP_ENDPOINT")? is .Some(base) {
         cfg.endpoint = .Base(strip_trailing_slashes(base))
     }
-    if env_var_ows("${prefix}PROTOCOL", "OTEL_EXPORTER_OTLP_PROTOCOL") is .Some(p) {
+    if env_var_ows("${prefix}PROTOCOL", "OTEL_EXPORTER_OTLP_PROTOCOL")? is .Some(p) {
         if std.text.eq_ignore_ascii_case(p, "http/protobuf") {
             cfg.protocol = .Protobuf
         } else if std.text.eq_ignore_ascii_case(p, "http/json") {
@@ -179,38 +185,42 @@ priv fn config_from_env_unvalidated(signal: Signal) -> Config needs { std.sys.En
             fail otel.Error.InvalidConfig { detail: "unsupported OTLP protocol: $p" }
         }
     }
-    if env_var_ows("${prefix}COMPRESSION", "OTEL_EXPORTER_OTLP_COMPRESSION") is .Some(c) {
+    if env_var_ows("${prefix}COMPRESSION", "OTEL_EXPORTER_OTLP_COMPRESSION")? is .Some(c) {
         cfg.compression = otel.Compression.parse(c)?
     }
-    if env_var_ows("${prefix}HEADERS", "OTEL_EXPORTER_OTLP_HEADERS") is .Some(h) {
+    if env_var_ows("${prefix}HEADERS", "OTEL_EXPORTER_OTLP_HEADERS")? is .Some(h) {
         cfg.headers = otel.parse_headers_env(h)?
     }
-    if env_var_ows("${prefix}TIMEOUT", "OTEL_EXPORTER_OTLP_TIMEOUT") is .Some(t) {
+    if env_var_ows("${prefix}TIMEOUT", "OTEL_EXPORTER_OTLP_TIMEOUT")? is .Some(t) {
         cfg.timeout = otel.parse_timeout_env(t)?
     }
     cfg
 }
 
 /// Loads and validates a single-signal `Config` from standard OpenTelemetry environment variables
-/// for `signal` (`OTEL_EXPORTER_OTLP_TRACES_*` or `OTEL_EXPORTER_OTLP_LOGS_*`), falling back to
-/// generic `OTEL_EXPORTER_OTLP_*` for `ENDPOINT`, `PROTOCOL`, `COMPRESSION`, `HEADERS`, and
-/// `TIMEOUT`. Never reads another signal's variables, and skips `OTEL_EXPORTER_OTLP_ENDPOINT`
-/// when the signal-specific `ENDPOINT` is set (stored as `.Exact`; generic is stored as `.Base`
-/// with trailing slashes stripped).
+/// for `signal` (`OTEL_EXPORTER_OTLP_TRACES_*`, `OTEL_EXPORTER_OTLP_METRICS_*`, or
+/// `OTEL_EXPORTER_OTLP_LOGS_*`), falling back to generic `OTEL_EXPORTER_OTLP_*` for `ENDPOINT`,
+/// `PROTOCOL`, `COMPRESSION`, `HEADERS`, and `TIMEOUT`. Never reads another signal's variables,
+/// and skips `OTEL_EXPORTER_OTLP_ENDPOINT` when the signal-specific `ENDPOINT` is set (stored as
+/// `.Exact`; generic is stored as `.Base` with trailing slashes stripped).
 ///
-/// Values are trimmed of ASCII space and tab (OWS) only; OWS-only values count as unset. Unknown
-/// protocol strings fail with `otel.Error.InvalidConfig` (while `LogSink.Config.validate` rejects
-/// `Protocol.Json` on `logs` with `Error.UnsupportedProtocol`). Calls `Config.validate` before
-/// returning.
+/// Values are trimmed of ASCII space and tab (OWS) only; OWS-only values count as unset.
+/// Non-UTF-8 values and unknown protocol strings fail with `otel.Error.InvalidConfig`; `http/json` on `.Metrics` or `.Logs`
+/// fails eagerly with `Error.UnsupportedProtocol`. Calls `Config.validate` before returning.
 pub fn Config.from_env(signal: Signal = .Traces) -> Config needs { std.sys.Env } fails { otel.Error, Error } {
     let cfg: Config = config_from_env_unvalidated(signal)?
+    validate_signal_protocol(signal, cfg.protocol)?
     cfg.validate()?
     cfg
 }
 
-/// Validates `config.endpoint`, durations, and all configured header names and values (including
-/// caller-supplied `Content-Type` and `Content-Encoding`, which are replaced on the wire after
-/// validation) without leaking header values, userinfo, query strings, or fragments.
+/// Validates `config.endpoint`, durations, and all configured header names and values via
+/// `http.is_valid_request_header` (rejecting writer-owned framing headers `Host`,
+/// `Content-Length`, `Transfer-Encoding`, and invalid `Connection` token lists, while still
+/// syntax-checking caller-supplied `Content-Type` and `Content-Encoding` before the transport
+/// replaces them) without cloning or leaking header values, userinfo, query strings, or fragments.
+/// Signal-specific `Protocol.Json` rejection for `.Metrics` and `.Logs` is enforced by
+/// `Config.from_env`, `LogSink.Config.validate`, and `Exporter.export_{metrics,logs}`.
 pub fn Config.validate(config: Config) fails { Error } {
     match config.endpoint {
         .Base(ep) | .Exact(ep) => {
@@ -226,12 +236,9 @@ pub fn Config.validate(config: Config) fails { Error } {
     if config.max_backoff.ns < 0i64 || config.max_backoff.ns < config.initial_backoff.ns {
         fail Error.InvalidDuration { field: "max_backoff" }
     }
-    let checked: http.ClientHeaders = http.ClientHeaders.new()
-    for i in 0u64..config.headers.len() {
-        let name: str = config.headers[i].name.clone()
-        let value: str = std.Redacted.expose<str>(config.headers[i].value).to_owned()
-        if (try checked.append(name, value)) is .Err {
-            fail Error.InvalidHeader { name: name.clone() }
+    for header in config.headers {
+        if !http.is_valid_request_header(header.name, std.Redacted.expose<str>(header.value)) {
+            fail Error.InvalidHeader { name: header.name.clone() }
         }
     }
 }
@@ -248,6 +255,12 @@ pub fn traces_url(endpoint: str) -> str {
     signal_url(endpoint, "/v1/traces")
 }
 
+/// OTLP/HTTP metrics URL for `endpoint`, trimming OWS, stripping trailing slashes, and appending
+/// `/v1/metrics` unless already present.
+pub fn metrics_url(endpoint: str) -> str {
+    signal_url(endpoint, "/v1/metrics")
+}
+
 /// OTLP/HTTP logs URL for `endpoint`, trimming OWS, stripping trailing slashes, and appending
 /// `/v1/logs` unless already present.
 pub fn logs_url(endpoint: str) -> str {
@@ -255,12 +268,13 @@ pub fn logs_url(endpoint: str) -> str {
 }
 
 /// Resolves `config.endpoint` to the target URL for `signal` (`.Exact` verbatim; `.Base` via
-/// `traces_url` or `logs_url`).
-pub fn Config.url(config: Config, signal: Signal = .Traces) -> str {
+/// `traces_url`, `metrics_url`, or `logs_url`).
+pub fn Config.url(config: Config, signal: Signal) -> str {
     match config.endpoint {
         .Exact(ep) => ep.clone(),
         .Base(base) => match signal {
             .Traces => traces_url(base),
+            .Metrics => metrics_url(base),
             .Logs => logs_url(base),
         },
     }
@@ -328,6 +342,7 @@ priv fn clone_http_config(config: Config) -> Config {
         max_retries: config.max_retries,
         initial_backoff: config.initial_backoff,
         max_backoff: config.max_backoff,
+        jitter: config.jitter,
         max_response_bytes: config.max_response_bytes,
     }
 }

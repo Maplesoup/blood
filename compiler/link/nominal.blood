@@ -39,13 +39,18 @@ priv fn nominal_check_linear(ownership: blood.DeclOwnership, linear: LinearPolic
     is_lin
 }
 
-pub fn nominal_struct_def_origin(def: u32, origin: blood.NominalOrigin, move fields: Vec<compiler.BirField>, move ranges: Vec<Option<compiler.WrappingRange>>, repr: blood.StructRepr, align: u32, flags: NominalStructFlags) -> compiler.BirStructDef fails { blood.Unsupported } {
+pub fn nominal_struct_def_origin(def: u32, origin: blood.NominalOrigin, move fields: Vec<compiler.BirField>, move ranges: Vec<Option<compiler.WrappingRange>>, repr: blood.StructRepr, align: u32, flags: NominalStructFlags, types: Vec<compiler.BirTypeNode>) -> compiler.BirStructDef fails { blood.Unsupported } {
     let n = fields.len()
     let checked = nominal_ranges(n, ranges)?
     let field_ranges = if repr is blood.StructRepr.Default { checked } else { Vec.filled(n, Option<compiler.WrappingRange>.None) }
     // The explicit four-byte minimum identifies the dedicated allocator ABI. Tagged Box already
     // has pointer alignment, so its BIR uses natural alignment (including for the Option niche).
-    let native_box = origin == blood.STD_BOX_ORIGIN && n == 1u64 && repr is blood.StructRepr.Default && align == 4u32 && !flags.linear && !flags.interior_mut && !flags.copy && field_ranges.len() == 1u64 && field_ranges[0] is Option.None
+    let native_box = origin == blood.STD_BOX_ORIGIN && n == 1 && repr is .Default
+        && align == 4 && !flags.linear && !flags.interior_mut && !flags.copy
+        && fields[0].private && fields[0].align == 0 && fields[0].name == "slot"
+        && field_ranges.len() == 1 && field_ranges[0] is .None
+        && fields[0].ty.to_u64() < types.len()
+        && types[fields[0].ty.to_u64()] is compiler.BirTypeNode.Buf
     if native_box {
         field_ranges[0] = Option.Some(compiler.STD_BOX_FIELD_RANGE)
     }
@@ -55,6 +60,15 @@ pub fn nominal_struct_def_origin(def: u32, origin: blood.NominalOrigin, move fie
         && field_ranges.len() == 1 && field_ranges[0] is .None
     {
         field_ranges[0] = .Some(compiler.STD_FFI_CTX_FIELD_RANGE)
+    }
+    if origin == blood.STD_NON_EMPTY_VEC_ORIGIN && n == 1 && repr is .Default
+        && align == 0 && !flags.linear && !flags.interior_mut && !flags.copy
+        && fields[0].private && fields[0].align == 0 && fields[0].name == "items"
+        && field_ranges.len() == 1 && field_ranges[0] is .None
+        && fields[0].ty.to_u64() < types.len()
+        && types[fields[0].ty.to_u64()] is compiler.BirTypeNode.Buf
+    {
+        field_ranges[0] = .Some(compiler.STD_NON_EMPTY_VEC_FIELD_RANGE)
     }
     let brepr: compiler.BirRepr = if n == 1 && repr is blood.StructRepr.Transparent {
         match blood.check.foreign_target_int_origin(origin) {
@@ -113,7 +127,7 @@ priv fn nominal_layout_from_sig_with_cbs(
             let is_copy = ownership.is_copy()
             let fs = [compiler.BirField { name: f.name.clone(), ty: cx_sig_type_with_cbs_named(sig.types, f.ty, row, env, named_ids, mut cx)?, align: f.align, private: f.private } for f in fields]
             let rs = [sig_field_range(sig.types, f.ty, row, env) for f in fields]
-            let compiler.BirStructDef { fields: sfs, field_ranges, repr: brepr, align: balign, .. } = nominal_struct_def_origin(0, origin, move fs, move rs, repr, align, NominalStructFlags { linear: is_lin, interior_mut, copy: is_copy })?
+            let compiler.BirStructDef { fields: sfs, field_ranges, repr: brepr, align: balign, .. } = nominal_struct_def_origin(0, origin, move fs, move rs, repr, align, NominalStructFlags { linear: is_lin, interior_mut, copy: is_copy }, cx.types)?
             NominalLayout.Struct { id, fields: sfs, field_ranges, types: cx.types, defs: cx.layout_defs, repr: brepr, align: balign, linear: is_lin, interior_mut, copy: is_copy }
         }
         blood.SigNode.Enum { variants, ownership, repr, align } => {
@@ -1139,6 +1153,12 @@ pub fn nominal_closure_stamp(roots: Vec<LayoutId>, keys: Vec<CanonInstKey>, mut 
         if nominal_check_group_budget(sccs, edges, scan.is_enum)? {
             for i in 0..count {
                 if scan.is_enum[i] && sccs.in_cycle[i] {
+                    for v in scan.shapes[i] {
+                        if nominal_scan_is_cell(v.tops, i.to_u32(), sccs) {
+                            scan.bits |= rt_need_bit(RtNeed.BoxAlloc) | rt_need_bit(RtNeed.BufGlue)
+                            break
+                        }
+                    }
                     edges[i] = nominal_scan_edges(
                         scan.shapes[i], i.to_u32(), .Some(sccs), mut out_seen,
                     )

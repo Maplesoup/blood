@@ -102,7 +102,8 @@ pub fn CfgBuilder.redefine(mut b: CfgBuilder, temp: blood.cfg.TempId, dst: blood
         blood.cfg.Op.Read { site, .. } => blood.cfg.Op.Read { dst, site }
         blood.cfg.Op.Make { shape, parts, .. } => blood.cfg.Op.Make { dst, shape, parts }
         blood.cfg.Op.Call { callee, args, type_args, evidence, conventions, .. } => blood.cfg.Op.Call { dst, callee, args, type_args, evidence, conventions }
-        blood.cfg.Op.Intrinsic { row, args, type_args, .. } => blood.cfg.Op.Intrinsic { dst, row, args, type_args }
+        blood.cfg.Op.Intrinsic { row, args, type_args, closure, .. } =>
+            blood.cfg.Op.Intrinsic { dst, row, args, type_args, closure }
         blood.cfg.Op.Pure { scalar, args, traps, .. } => blood.cfg.Op.Pure { dst, scalar, args, traps }
         blood.cfg.Op.Closure { closure, captures, .. } => blood.cfg.Op.Closure { dst, closure, captures }
         other => other
@@ -871,8 +872,14 @@ pub fn CfgBuilder.reservation_reaches(b: CfgBuilder, site: blood.cfg.UseId, targ
         if cursor == 0 || !seen[i - first] {
             if i >= first { seen[i - first] = true }
             // A defer run or a settle-later gap still Open goes on to its continuation: an edge
-            // escaping past it is still an escape.
-            for to in b.successors(i) {
+            // escaping past it is still an escape, except for the active block currently being
+            // filled (whose `open_cont` exits the enclosing gap rather than the reservation).
+            let next = if b.blocks[i].term is .Open && b.at is .Some(cur) && cur == at {
+                b.side_successors(i)
+            } else {
+                b.successors(i)
+            }
+            for to in next {
                 if blood.Ordinal.index(to) >= first_block { work.push(to) }
             }
         }

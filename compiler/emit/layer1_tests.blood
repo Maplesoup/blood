@@ -17,23 +17,23 @@ priv fn l1t_sample_soname() -> str {
 /// Build a minimal x86_64 `ET_DYN` ELF64 for Layer 1 tests, emitting `DT_SONAME` when `soname` is
 /// non-empty and embedding `tag` in `.dynstr` so callers can vary the file digest.
 pub fn emit_test_mock_layer1_elf(soname: str, tag: u8) -> Vec<u8> {
-    let strtab = binfmt.ByteSink.new()
-    strtab.push_u8(0u8)
+    let strtab = Vec.new<u8>()
+    strtab.push(0u8)
     let name_bytes = std.bytes.of_str(soname)
     strtab.push_bytes(name_bytes.view_of())
-    strtab.push_u8(0u8)
-    strtab.push_u8(tag)
-    strtab.push_u8(0u8)
+    strtab.push(0u8)
+    strtab.push(tag)
+    strtab.push(0u8)
     let dyn_off: u64 = 64u64 + 2u64 * 56u64
     let str_off: u64 = dyn_off + 64u64
     let str_len: u64 = strtab.len()
     let total: u64 = str_off + str_len
-    let out = binfmt.ByteSink.with_capacity(total)
+    let out = Vec.with_capacity<u8>(total)
     out.push_u32_le(binfmt.ELF_MAGIC)
-    out.push_u8(binfmt.ELF_CLASS64)
-    out.push_u8(binfmt.ELF_DATA_2LSB)
-    out.push_u8(binfmt.ELF_VERSION_CURRENT)
-    out.zeros(9u64)
+    out.push(binfmt.ELF_CLASS64)
+    out.push(binfmt.ELF_DATA_2LSB)
+    out.push(binfmt.ELF_VERSION_CURRENT)
+    binfmt.push_zeros(mut out, 9u64)
     out.push_u16_le(binfmt.ET_DYN)
     out.push_u16_le(binfmt.EM_X86_64)
     out.push_u32_le(1u32)
@@ -78,8 +78,8 @@ pub fn emit_test_mock_layer1_elf(soname: str, tag: u8) -> Vec<u8> {
     }
     out.push_u64_le(0u64)
     out.push_u64_le(0u64)
-    out.push_bytes(strtab.view())
-    out.into_vec()
+    out.push_bytes(strtab.view_of())
+    out
 }
 
 priv fn l1t_sample_manifest() -> blood.dev.Layer1Exports {
@@ -171,6 +171,8 @@ test "layer1: exports encode/decode round-trip and reject malformed manifests" {
 
 test "layer1: start and boundary IR validate inputs, omit @main/@blood_dev_plt, and branch ret_u8" {
     let start_full = blood.dev_x64.layer1_start_ir("x86_64-unknown-linux-gnu", true, true)?
+    let start_hdr = compiler.target_header(.X86_64Linux, "x86_64-unknown-linux-gnu")
+    assert start_full.starts_with("source_filename = \"blood_layer1_start\"\n${start_hdr}")
     assert !start_full.contains("define i32 @main") && !start_full.contains("@blood_dev_plt")
     assert start_full.contains("define void @blood_dev_start_main(")
     assert start_full.contains("call void @__blood_rt_init()")
@@ -233,8 +235,8 @@ priv fn l1t_symlink(target: str, link: str) needs { std.os.Libc, std.sys.Process
     assert out.status == .Code(0)
 }
 
+@target(os: "linux")
 test "layer1: load_verified_layer1 verifies digest and rejects tamper, wrong digest, mode, and symlinks" {
-    if !std.os.linux() { return }
     provide { std.os.Libc, std.sys.Host } {
         let tmp = std.os.temp_dir(provide { std.sys.SystemEnv } { std.sys.Env.var("TMPDIR") } ?? "/tmp", "blood-layer1-verify")?
         defer { std.sys.Fs.remove_tree(tmp) ?? () }
@@ -477,8 +479,8 @@ test "layer1: layer1_index indexes units, glue, direct bridges, and RT_SIGS expo
     assert !layer1_has_shim_bridges(fidx, true, true)
 }
 
+@target(os: "linux")
 test "layer1: ensure_layer1_cache_root creates fresh provider parent at 0700 under umask 022" {
-    if !std.os.linux() { return }
     provide { std.os.Libc, std.sys.Host, L1tUmaskSys } {
         let prev_umask = L1tUmaskSys.umask(18u32) & 511u32 // 0022
         defer { let _ = L1tUmaskSys.umask(prev_umask) }
@@ -489,8 +491,8 @@ test "layer1: ensure_layer1_cache_root creates fresh provider parent at 0700 und
         let resolved_child = ensure_layer1_cache_root(child.clone())?
         assert resolved_child == std.sys.Fs.resolve(child.clone())?
         assert (std.sys.Fs.lstat("$tmp/fresh/dev-x64")?.mode & 511u16) == 493u16
-        assert std.sys.stat_mode(std.os.lstat(prov.clone())?).to_u32() == blood.dev.PRIVATE_DIR_MODE
-        assert std.sys.stat_mode(std.os.lstat(child)?).to_u32() == blood.dev.PRIVATE_DIR_MODE
+        assert std.sys.stat_mode(std.os.lstat(prov.clone())?).to_u32() == blood.host.PRIVATE_DIR_MODE
+        assert std.sys.stat_mode(std.os.lstat(child)?).to_u32() == blood.host.PRIVATE_DIR_MODE
         assert blood.dev_x64.cache_root(prov)? == std.sys.Fs.resolve("$tmp/fresh/dev-x64/provider")?
 
         // A pre-existing 0755 provider parent fails closed without creating the layer1 child.
@@ -506,8 +508,8 @@ test "layer1: ensure_layer1_cache_root creates fresh provider parent at 0700 und
     }
 }
 
+@target(os: "linux")
 test "layer1: load_verified_layer1_at verifies pinned DirFd across path swap and checks private mode" {
-    if !std.os.linux() { return }
     provide { std.os.Libc, std.sys.Host } {
         let tmp = std.os.temp_dir(provide { std.sys.SystemEnv } { std.sys.Env.var("TMPDIR") } ?? "/tmp", "blood-layer1-at-fd")?
         defer { std.sys.Fs.remove_tree(tmp) ?? () }

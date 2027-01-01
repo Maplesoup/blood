@@ -34,6 +34,11 @@ priv const MIN_LFS_POINTER_BYTES: u64 = 126
 /// Longest canonical extension-free Git LFS v1 pointer (`size 9223372036854775807\n`: 19 digits).
 priv const MAX_LFS_POINTER_BYTES: u64 = 144
 
+/// Ceiling on uncompressed object and delta-chain bytes while probing a candidate Git LFS pointer
+/// (1 MiB): generous for a 126..144-byte pointer delta-packed against a larger base, while keeping
+/// oversized non-pointer packed deltas from inflating up to the 64 MiB default.
+priv const MAX_LFS_POINTER_OBJECT_BYTES: u64 = 1_048_576
+
 /// Effective `filter` attribute state for one `.gitattributes` rule.
 @derive(Copy)
 priv enum FilterAttr {
@@ -245,6 +250,7 @@ priv fn read_lfs_pointer_from(
         store.read_blob(oid)?
     } catch {
         git.Error.ObjectNotFound => return .None,
+        git.Error.ObjectTooLarge { .. } => return .None,
         _ => ?,
     }
     let .Some(ptr) = parse_lfs_pointer(raw.view_of()) else { return .None }
@@ -267,7 +273,18 @@ priv fn git.internal.WorktreeCheck.read_lfs_pointer(
             git.object.Store.open(repo)?
         },
     }
-    let parsed = read_lfs_pointer_from(mut store, oid)?
+    let prev_max = store.max_object_bytes
+    store.max_object_bytes = std.num.min<u64>(prev_max, MAX_LFS_POINTER_OBJECT_BYTES)
+    let parsed = try {
+        read_lfs_pointer_from(mut store, oid)?
+    } catch {
+        e => {
+            store.max_object_bytes = prev_max
+            check.store = .Some(move store)
+            fail e
+        },
+    }
+    store.max_object_bytes = prev_max
     check.store = .Some(move store)
     parsed
 }
@@ -435,11 +452,13 @@ priv fn retain_dir_filter_rules(
 }
 
 /// Evicts every cached directory that is not `active_dir` or one of its `'/'`-bounded ancestors
-/// in one full scan of the cached keys (cloning keys and removing each non-ancestor from the map).
+/// in one full scan of the cached keys, cloning only non-ancestor keys for removal.
 priv fn evict_non_ancestors(mut attrs: FilterAttrs, active_dir: [u8]) {
-    let keys = attrs.dirs.keys_cloned()
-    for k in keys {
-        if is_dir_ancestor_or_eq(k, active_dir) { continue }
+    let stale: Vec<str> = []
+    attrs.dirs.for_each { k, _ =>
+        if !is_dir_ancestor_or_eq(k, active_dir) { stale.push(k.clone()) }
+    }
+    for k in stale {
         if attrs.dirs.remove(k) is .Some(evicted) {
             let freed = filter_rules_cost(k.len(), evicted)
             attrs.retained_bytes = attrs.retained_bytes.saturating_sub(freed)
@@ -544,18 +563,18 @@ priv fn parse_filter_line(line: [u8], mut out: FilterRuleSet) {
     if line[i] == '"' {
         let .Some((unquoted, after)) = unquote_c_pattern(line, i) else { return }
         let .Some(attr) = parse_filter_tokens(line, after) else { return }
-        push_filter_rule(unquoted.view_of(), attr, mut out)
+        push_filter_rule(mut out, unquoted.view_of(), attr)
         return
     }
     let pat_start = i
     while i < n && !is_git_space(line[i]) { i += 1 }
     let .Some(attr) = parse_filter_tokens(line, i) else { return }
-    push_filter_rule(line[pat_start..i], attr, mut out)
+    push_filter_rule(mut out, line[pat_start..i], attr)
 }
 
 /// Validates a `gitattributes(5)` pattern and appends its raw bytes to `out` for matching via
 /// `walk.glob_at_plain_bytes` (literal braces, non-UTF-8 bytes, and `.MultiStar` globstars).
-priv fn push_filter_rule(pat: [u8], attr: FilterAttr, mut out: FilterRuleSet) {
+priv fn push_filter_rule(mut out: FilterRuleSet, pat: [u8], attr: FilterAttr) {
     let n = pat.len()
     if n == 0 || pat[0] == '!' || pat[n - 1] == '/' { return }
     // Checked after unquoting so quoted `"[attr]name"` macro lines are skipped too; bare `[attr]`
