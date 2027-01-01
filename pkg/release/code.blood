@@ -112,6 +112,12 @@ pub fn system_hash(all: Vec<Member>, with: Vec<str>) -> str needs { std.sys.Fs }
 
 // ---- What each kind can reach ----
 
+/// Whether `blood` takes these, as they are. It keeps what it has read, and what is asked after it is answered at once.
+pub fn sound(dirs: Vec<str>) -> bool needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let args: Vec<str> = ["check"]
+    for d in dirs { args.push(d.clone()) }
+    try { let r = std.sys.Process.run_status(std.sys.Command { program: "blood", args, cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 600_000_000_000u64 })?; r.status is .Code { code } && code == 0u8 } catch { _ => true }
+}
 /// What `blood` answers, or "".
 priv fn blood_says(move args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let r = try { std.sys.Process.run_status(std.sys.Command { program: "blood", args, cwd: "", stdout: .Capture, stderr: .Capture, timeout_ns: 600_000_000_000u64 })? } catch { _ => return "" }
@@ -123,10 +129,8 @@ priv fn blood_says(move args: Vec<str>) -> str needs { std.sys.Process, std.sys.
 pub struct Web { names: Vec<str>, kinds: Vec<str>, hashes: Vec<str>, forms: std.Map<str, str>, uses: Vec<Vec<u64>>, impls: Vec<Vec<u64>> }
 
 pub fn web_of(all: Vec<Member>, with: Vec<str>, also: str) -> Option<Web> needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
-    let (args, first): (Vec<str>, Vec<str>) = (["map"], ["check"])
-    for m in all { if !is_system(m.name, with) { args.push(m.dir.clone()); first.push(m.dir.clone()) } }
-    // It keeps what it has read, and what is asked after it is answered at once.
-    let _ = blood_says(move first)
+    let args: Vec<str> = ["map"]
+    for m in all { if !is_system(m.name, with) { args.push(m.dir.clone()) } }
     for a in ["--names", "--all", "--json"] { args.push(a.clone()) }
     let rows: Vec<MapRow> = try { std.json.decode<Vec<MapRow>>(blood_says(move args))? } catch { _ => return .None }
     if rows.len() < 2u64 { return .None }
@@ -136,7 +140,7 @@ pub fn web_of(all: Vec<Member>, with: Vec<str>, also: str) -> Option<Web> needs 
     let from = 0u64
     while from < w.names.len() {
         // Never one alone, which is answered in another form.
-        let to = if from + 301u64 >= w.names.len() { w.names.len() } else { from + 300u64 }
+        let to = if from + 2_001u64 >= w.names.len() { w.names.len() } else { from + 2_000u64 }
         let (a, b): (Vec<str>, Vec<str>) = (["show", "--json"], ["show", "--callers", "--json"])
         for i in from..to { a.push(w.names[i].clone()); b.push(w.names[i].clone()) }
         let shown = try { std.json.decode<ShowAll>(blood_says(move a))? } catch { _ => return .None }

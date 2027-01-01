@@ -21,7 +21,7 @@ jobs:
         id: had
         with:
           path: ${{ runner.temp }}/blood-dev-build
-          key: blood-proto-${{ hashFiles('compiler/**', 'std/**') }}
+          key: blood-proto-release-${{ hashFiles('compiler/**', 'std/**') }}
       - name: Make room
         if: steps.had.outputs.cache-hit != 'true'
         run: |
@@ -47,7 +47,7 @@ jobs:
           seed=$(find "$RUNNER_TEMP/seed" -name blood -type f | head -1); chmod +x "$seed"; "$seed" --version
           cd "$RUNNER_TEMP/ws"
           ( while sleep 20; do echo "[$(date +%T)] $(free -m | awk '/Mem/{print "used "$3"MB"} /Swap/{print "swap "$3"MB"}' | tr '\n' ' ') disk $(df -m / | awk 'END{print $4}')MB"; done ) & watch=$!
-          /usr/bin/time -v "$seed" build --dev blood.drive.main -o "$RUNNER_TEMP/blood-dev-build" || { kill $watch; exit 1; }
+          /usr/bin/time -v "$seed" build --release blood.drive.main -o "$RUNNER_TEMP/blood-dev-build" || { kill $watch; exit 1; }
           kill $watch
           ls -la "$RUNNER_TEMP/blood-dev-build"; "$RUNNER_TEMP/blood-dev-build" --version
       - uses: actions/upload-artifact@v4
@@ -92,7 +92,8 @@ jobs:
             echo "== $t"; "$B" test "$t" 2>&1 | tail -60 | cut -c1-600; [ "${PIPESTATUS[0]}" = 0 ] || fail=1
           done
           exit $fail
-  # Only when the commit message says [checks]: our own packages, and whole programs that are killed, cut short and upgraded.
+  # Only when the commit message says [checks]: our own packages, and whole programs that are killed, cut short and upgraded. What has passed with the same code, as
+  # `.github/proto-inputs.py` sees it, is not done again, unless the message says [all].
   checks:
     needs: build
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[checks]')
@@ -120,14 +121,29 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: What it depends on
+        id: inputs
+        env:
+          RUN: ${{ matrix.run }}
+        run: echo "key=passed-$(python3 .github/proto-inputs.py $RUN)" >> "$GITHUB_OUTPUT"; echo passed > "$RUNNER_TEMP/passed"
+      - uses: actions/cache/restore@v4
+        id: before
+        if: "!contains(github.event.head_commit.message, '[all]')"
+        with:
+          path: ${{ runner.temp }}/passed
+          key: ${{ steps.inputs.outputs.key }}
+          lookup-only: true
       - uses: ./.github/actions/install-clang-23
+        if: steps.before.outputs.cache-hit != 'true'
         with:
           packages: clang-23 lld-23 llvm-23
       - uses: actions/download-artifact@v4
+        if: steps.before.outputs.cache-hit != 'true'
         with:
           name: blood-proto
           path: ${{ runner.temp }}
       - name: Run
+        if: steps.before.outputs.cache-hit != 'true'
         env:
           BLOOD_JOBS: 4
           RUN: ${{ matrix.run }}
@@ -140,7 +156,12 @@ jobs:
             git clone -q --depth 1 --branch v0.11.0 https://github.com/containers/bubblewrap "$RUNNER_TEMP/bw"
             (cd "$RUNNER_TEMP/bw"; meson setup _b -Dtests=false -Dman=disabled > /dev/null; ninja -C _b > /dev/null; cp _b/bwrap "$RUNNER_TEMP/bin/"); bwrap --version ;; esac
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          set -o pipefail; $RUN 2>&1 | tee "$RUNNER_TEMP/out.log" | cut -c1-600
+          set -o pipefail; $RUN 2>&1 | tee "$RUNNER_TEMP/out.log" | stdbuf -oL cut -c1-600
+      - uses: actions/cache/save@v4
+        if: steps.before.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/passed
+          key: ${{ steps.inputs.outputs.key }}
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
