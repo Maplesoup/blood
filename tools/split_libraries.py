@@ -110,7 +110,7 @@ for lib, (dirs, about) in LIBS.items():
     put = lambda name, text: open(f"{repo}/{name}", "w").write(text)
     put("README.md", readme(lib))
     if os.path.exists(f"pkg/{lib}/GUIDE.md"): put("GUIDE.md", links(open(f"pkg/{lib}/GUIDE.md").read(), lib, ""))
-    shutil.copy2("LICENSE", f"{repo}/LICENSE")
+    put("LICENSE", open("LICENSE").read().replace("Copyright (c) 2026 Anomaly", "Copyright (c) 2026 Maplesoup\nCopyright (c) 2026 Anomaly, for what comes from Blood and opencode"))
     others, mine = needed(dirs), {}
     for d in others: mine.setdefault(owner.get(d, "blood"), []).append(d)
     mine.setdefault("blood", []).insert(0, "std")
