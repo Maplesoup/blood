@@ -394,8 +394,8 @@ Asking somebody else, such as a web service, is a job like any other, with Blood
         }
     }
 
-and in the actor `ctx.run(Prices.job_look("tea"), std.time.seconds(10), Shops.then_seen())`. Each job that waits has a thread, so about 200 can be under way on a machine at a time, and the
-others wait for their turn. A key belongs in the layer, where no actor sees it.
+and in the actor `ctx.run(Prices.job_look("tea"), std.time.seconds(10), Shops.then_seen())`. Each job that waits has a thread, and a program has about 250 of them. Allow 100 at a
+time or fewer, as two releases run side by side for a moment: the others wait for their turn. A key belongs in the layer, where no actor sees it.
 
 How anything gets in is up to you: an API, a clock, a queue. From there `actors.pool_send(p, id, msg)` tells an actor something, and `actors.pool_ask(p, id, msg, within)` waits for its answer.
 

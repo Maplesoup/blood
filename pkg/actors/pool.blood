@@ -822,7 +822,7 @@ pub fn next_apart<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
 }
 pub struct Apart { pub ticket: u64, pub left: u64, pub job: RawJob }
 
-/// Does the jobs actors ask for, `at_once` of them at a time, until the pool halts. `work` is the `perform` of the
+/// Does the jobs actors ask for, up to `at_once` of them at a time, until the pool halts. Each that is under way has a thread, and there are about 250 in a program. `work` is the `perform` of the
 /// service whose jobs they are. It may use any service at hand, block or trap: a trap costs that one job, whose
 /// actor hears `Down`. A job still under way when its time is up is cancelled: whatever it waits for ends, a sleep or the network,
 /// but not a loop that waits for nothing.
@@ -839,33 +839,41 @@ priv fn jobs_by<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
     let under = Vec.new_linear<std.sync.Mutex<Under>>()
     for _ in 0u64..at_once { under.push_linear(std.sync.Mutex.new(Under { at: std.u64.MAX, stop: .None })) }
     let bell: std.sync.Channel<bool> = std.sync.Channel.new(0u64)
+    // How many wait for a job. There is always one, and no more threads than that took.
+    let free = std.sync.Atomic.new(0u64)
     provide { std.tasks.Tasks = std.tasks.ThreadTasks } {
         scope {
             let ts: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new()
-            for k in 0u64..at_once {
-                ts.push(fork {
-                    while next_of(p, of) is .Some(j) {
-                        let stop = std.tasks.CancelSource.new()
-                        put_under(under[k], j.at, .Some(stop.share()))
-                        let _ = bell.try_send(true)
-                        stop.token().stops() {
-                            // One that was stopped is too late, whatever it says.
-                            let trap = std.tasks.catch_trap { => let a = work(j.raw); if !std.tasks.CancelSource.is_cancelled(stop) { job_done(p, j.ticket, move a) } }
-                            if trap != 0u8 { job_done(p, j.ticket, .Down) }
+            // Stops those whose time is up. The bell says that one has begun, or that a loop has ended.
+            let (begun, left) = (0u64, 0u64)
+            loop {
+                if begun < at_once && read(free) == 0u64 {
+                    let k = begun
+                    begun += 1u64
+                    left += 1u64
+                    bump(free, 1u64)
+                    ts.push(fork {
+                        while next_of(p, of) is .Some(j) {
+                            lower(free, 1u64)
+                            let stop = std.tasks.CancelSource.new()
+                            put_under(under[k], j.at, .Some(stop.share()))
+                            let _ = bell.try_send(true)
+                            stop.token().stops() {
+                                // One that was stopped is too late, whatever it says.
+                                let trap = std.tasks.catch_trap { => let a = work(j.raw); if !std.tasks.CancelSource.is_cancelled(stop) { job_done(p, j.ticket, move a) } }
+                                if trap != 0u8 { job_done(p, j.ticket, .Down) }
+                            }
+                            put_under(under[k], std.u64.MAX, .None)
+                            std.tasks.CancelSource.close(move stop)
+                            bump(free, 1u64)
                         }
-                        put_under(under[k], std.u64.MAX, .None)
-                        std.tasks.CancelSource.close(move stop)
-                    }
-                    let _ = bell.try_send(false)
-                })
-            }
-            // Stops those whose time is up. The bell says that there is another, or that a loop has ended.
-            let left = at_once
-            while left > 0u64 {
+                        let _ = bell.try_send(false)
+                    })
+                }
                 let now = Room.now()
                 let next = 1_000_000_000u64
-                for k in 0u64..at_once { next = std.num.min(next, stop_late(under[k], now)) }
-                if bell.recv_timeout(next) is .Ok(more) && !more { left -= 1u64 }
+                for k in 0u64..begun { next = std.num.min(next, stop_late(under[k], now)) }
+                if bell.recv_timeout(next) is .Ok(more) && !more { left -= 1u64; if left == 0u64 { break } }
             }
             for t in move ts { std.tasks.Task.join_ok(move t) }
         }
