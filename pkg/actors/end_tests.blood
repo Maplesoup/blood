@@ -84,3 +84,34 @@ prop "the pretended world knows of ends too" {
     w.run(no_trouble())
     w.check(w.look(inn, Inns.msg_told()) == [13, 13, 0, 3], "that all guests are gone,")
 }
+
+@derive(bind.Pack) pub struct Lamp { rings: u64, first: bool }
+@derive(Actor) priv service Lamps {
+    fn start(_me: Id<Lamp>, n: u64) -> Lamp { Lamp { rings: n, first: true } }
+    fn started(mut s: Lamp, mut ctx: Context<Lamp>) { s.rings *= 10; ctx.after(std.time.millis(1), Lamps.msg_ring()) }
+    fn ring(mut s: Lamp, mut ctx: Context<Lamp>) { s.rings += 1; if s.rings % 10 < 5 { ctx.after(std.time.millis(1), Lamps.msg_ring()) } }
+    fn rings(s: Lamp) -> u64 { s.rings }
+}
+test "one that is started begins by itself, before anything else, and once" {
+    let p: Pool<Lamps.Msg> = provide { std.sys.Clock.Live, Room.Plain } { pool_new<Lamps.Msg>(10u64, 2u64, Limits {}) }
+    pool_open_all(p)
+    provide { std.sys.Clock.Live, Room.Plain, std.tasks.Tasks = std.tasks.PoolTasks } {
+        scope {
+            let r = fork { pool_run(p) }
+            let a = pool_start_as(p, 1, Lamps.msg_start(3))
+            // It is there already.
+            let _ = pool_start_as(p, 1, Lamps.msg_start(4))
+            assert pool_ask(p, a, Lamps.msg_rings(), std.time.seconds(5)) is .Got(n) && n >= 30 && n <= 35
+            while !(pool_ask(p, a, Lamps.msg_rings(), std.time.seconds(5)) is .Got(35)) { nap(1_000_000u64) }
+            pool_halt(p)
+            std.tasks.Task.join_ok(move r)
+        }
+    }
+    provide { std.sys.Clock.Live, Room.Plain } { pool_drop(move p) }
+}
+prop "one that is started begins by itself in the pretended world, too" {
+    let w: World<Lamps.Msg> = world()
+    let a = w.start(Lamps.msg_start(3))
+    w.run(no_trouble())
+    w.check(w.look(a, Lamps.msg_rings()) == 35, "that it rang five times,")
+}

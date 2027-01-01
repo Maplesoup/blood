@@ -195,6 +195,16 @@ pub fn Context.start_as<S, T>(mut c: Context<S>, number: u64, move m: Start<T>) 
     id_at<T>(key)
 }
 
+/// The start of an actor of some kind, for a library that starts what it knows nothing of. It can be kept and sent to other machines as the bytes that [[pool_seed]] makes of it.
+@derive(bind.Pack) pub struct AnyStart { release: u64, kind: u64, priv data: Parcel }
+/// `m` for whoever takes an [[AnyStart]] on this machine.
+pub fn Context.any_start<S, T>(c: Context<S>, move m: Start<T>) -> AnyStart {
+    let Start { data } = move m
+    AnyStart { release: if c.kit.births is .Some(b) { std.sync.Shared.with(b) { b => read(b.release) } } else { 0u64 }, kind: next_kind(data), data }
+}
+/// The question `m`, whose answer is an actor, where it is known of which kind that is.
+pub fn asked_id<S, T>(move m: Asked<S, AnyId>) -> Asked<S, Id<T>> { let Asked { data } = move m; Asked<S, Id<T>> { data } }
+
 /// Ends an actor for good, on whichever machine it is: `ctx.stop(ctx.me)` for the one at work. It finishes what it is at, and what it has sent goes out. What still waits for it is
 /// dropped, whoever asked hears `Down`, and its kids end with it. A number that it was started as is free again. It is no crash, so nobody restarts it.
 pub fn Context.stop<S, T>(mut c: Context<S>, who: Id<T>) { note(mut c.raw, .Stop { key: key_of(who) }) }
@@ -220,6 +230,14 @@ pub fn Context.pay<S, R: bind.Pack>(mut c: Context<S>, owed: Owed<R>, x: R) {
     let bytes: Vec<u8> = []
     bind.Pack.pack(answer(x), mut bytes.items)
     // `pour` counts on a number in whatever is sent.
+    pack_in_word(mut c.raw.data, 0u64)
+    pack_in_blob(mut c.raw.data, move bytes)
+}
+/// Gives up on an answer that is owed: whoever asked hears `Down`.
+pub fn Context.refuse<S, R>(mut c: Context<S>, owed: Owed<R>) {
+    note(mut c.raw, .Pay { to: owed.to })
+    let bytes: Vec<u8> = []
+    bind.Pack.pack(Answer.Down, mut bytes.items)
     pack_in_word(mut c.raw.data, 0u64)
     pack_in_blob(mut c.raw.data, move bytes)
 }
@@ -317,6 +335,7 @@ pub trait Protocol {
     fn sort(m: Self) -> u64;
     fn handle(mut s: Self, key: u64, move m: Self, mut out: RawOut, code: release.Code);
     fn family(key: u64, code: release.Code) -> Family;
+    /// What the pool tells it of `child`, or for 0 that it has been started.
     fn child_fell(key: u64, child: u64, code: release.Code) -> Option<Self>;
     /// The code of each kind that is compiled here, by its number, for a later release that leaves it out: see `kept.blood`.
     fn bodies() -> Vec<(u64, std.hot.Sealed)>;

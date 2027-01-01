@@ -29,7 +29,8 @@ priv const DAWN: u64 = 1_767_225_600_000_000_000u64
 priv fn born_key(node: u64, shard: u64, count: u64) -> u64 { if count > NUMBER { corrupt<()>() }; ((node + 1u64) << BORN_NODE) | (shard << BORN_SHARD) | count }
 
 pub struct Births {
-    node: std.sync.Atomic<u64>, ready: std.sync.Atomic<u64>, turn: std.sync.Atomic<u64>
+    /// `release`: of this program.
+    release: std.sync.Atomic<u64>, node: std.sync.Atomic<u64>, ready: std.sync.Atomic<u64>, turn: std.sync.Atomic<u64>
     /// Of each shard: its count, whether it is here to stay, and how many workers are starting actors in it.
     at: Vec<std.sync.Atomic<u64>>, open: Vec<std.sync.Atomic<u64>>, out: Vec<std.sync.Atomic<u64>>
     /// In which shards each worker is doing that, a bit each.
@@ -38,7 +39,7 @@ pub struct Births {
     there: Vec<std.sync.Atomic<u64>>
 }
 pub fn births_new(lanes: u64) -> Births {
-    Births { node: std.sync.Atomic.new(0u64), ready: std.sync.Atomic.new(0u64), turn: std.sync.Atomic.new(0u64), at: atomics(SHARDS), open: atomics(SHARDS), out: atomics(SHARDS), held: atomics(lanes * STEP), there: atomics(2u64) }
+    Births { release: std.sync.Atomic.new(0u64), node: std.sync.Atomic.new(0u64), ready: std.sync.Atomic.new(0u64), turn: std.sync.Atomic.new(0u64), at: atomics(SHARDS), open: atomics(SHARDS), out: atomics(SHARDS), held: atomics(lanes * STEP), there: atomics(2u64) }
 }
 pub fn machines_note(b: Births, all: (u64, u64)) { set(b.there[0u64], all.0); set(b.there[1u64], all.1) }
 /// In order, the one of `b` among them.

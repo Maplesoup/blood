@@ -147,7 +147,7 @@ priv fn plan_actor(s: std.meta.Schema) -> (std.meta.Ty, Vec<Op>) fails { std.met
                 let parts: Vec<Part> = []
                 let args: Vec<(u64, std.meta.Convention)> = []
                 for i in 1u64..ps.len() {
-                    if std.meta.is_instance(s, ps[i].ty, "actors.Context", 1u64) { fail no(name, "`start` cannot send: it takes `me` and what the actor begins with. Have whoever starts it send it a first message, too") }
+                    if std.meta.is_instance(s, ps[i].ty, "actors.Context", 1u64) { fail no(name, "`start` cannot send: it takes `me` and what the actor begins with. What it is to do first goes in `fn started(mut s: State, mut ctx: actors.Context<State>)`") }
                     if reply_in(s, ps[i].ty) is .Some(_) { fail no(name, "`start` gets no answers") }
                     args.push((i - 1u64, ps[i].convention))
                     parts.push(part_of(s, name, ps[i])?)
@@ -189,6 +189,7 @@ priv fn plan_actor(s: std.meta.Schema) -> (std.meta.Ty, Vec<Op>) fails { std.met
             if role != .Told || parts.len() != 1u64 || !is_named(s, parts[0].ty, "actors.AnyId") { fail no(name, "`child_fell` takes the state and `child: actors.AnyId`, and returns nothing") }
             role = .ChildFell
         }
+        if name == "started" && (role != .Told || parts.len() != 0u64) { fail no(name, "`started` is called once the actor has been started: it takes the state and `mut ctx: actors.Context<State>`, and returns nothing. What it is to know goes to `start`") }
         out.push(Op { name: name.clone(), role, parts, args, ret, ret_kind: kind_of(s, ret), state: ps[0].convention, later, answers })
     }
     (st, out)
@@ -464,6 +465,13 @@ priv fn protocol_impl(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.I
         let kid = run_fn(mut b, u.s, "actors.any_at", [], [rd(p1)])?
         let m = variant(mut b, u.msg, o.name, [init(o.parts[0].name, kid)])
         fell = std.meta.push_expr(mut b, .EnumInit { ty: opt, type_args: [u.msg_ty], variant: "Some", fields: [init("value", m)] })
+    }
+    // No child is 0: that is for `started`.
+    for o in ops {
+        if o.name != "started" { continue }
+        let m = variant(mut b, u.msg, o.name, [])
+        let begun = std.meta.push_expr(mut b, .EnumInit { ty: opt, type_args: [u.msg_ty], variant: "Some", fields: [init("value", m)] })
+        fell = choose(mut b, p1, [numbered_arm(mut b, 0u64, begun), anything(mut b, fell)])
     }
     fns.push(std.meta.ImplFn { name: "child_fell", overflow: .Default, body: fell })
     let k2 = number(mut b, u.kind)

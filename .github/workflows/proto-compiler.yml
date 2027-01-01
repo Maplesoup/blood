@@ -111,6 +111,8 @@ jobs:
           - sh apps/release/check_actors.sh
           - sh apps/release/check_nodes.sh
           - sh apps/quorum/check.sh
+          - sh apps/horde/check.sh
+          - blood test pkg/horde
           - sh apps/agents/check.sh
           - sh apps/agents/check_claude.sh
           - sh apps/agents/check_elsewhere.sh

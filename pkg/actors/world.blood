@@ -312,7 +312,9 @@ pub fn World.start_as<M: Protocol + std.Storable + std.Clone, T>(mut w: World<M>
 priv fn World.begin<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, from: u64, key: u64, move msg: M) {
     w.sorts.insert(key, Protocol.sort(msg))
     w.note("${w.name(key)} <- ${w.name(from)}: ${Protocol.told_as(msg)}")
+    let new = !w.begun.contains(key)
     let _ = w.handle(key, move msg)
+    if new { if move Protocol.child_fell<M>(key, 0u64, release.no_code()) is .Some(m) { let raw = w.handle(key, move m); w.post(key, Asker {}, move raw) } }
 }
 priv fn World.letter<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, from: u64, move m: Mail<M>) {
     let Mail { key, msg } = move m
