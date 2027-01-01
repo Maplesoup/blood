@@ -4,8 +4,9 @@ namespace quorum
 
 /// `file`: where the copy is. `place`: what this machine goes down with, so that copies are kept apart. `copies`: how many there are to be, the same on all. `gone`: seconds
 /// after which a machine that is silent is replaced. `backup`: a folder that gets all there is once an hour, or "". `compare`: milliseconds between two looks at a part of the
-/// records, of which there are 64. `look`: for how many seconds a machine that has nothing looks for a group before it founds one with others.
-pub struct Spec { file: str, place: str = "", copies: u64 = 3, gone: u64 = 300, backup: str = "", backup_every: u64 = 3_600, compare: u64 = 10_000, look: u64 = 10 }
+/// records, of which there are 64. `look`: for how many seconds a machine that has nothing looks for a group before it founds one with others. That is less than
+/// whoever saves something waits, so that the first thing can be said at once.
+pub struct Spec { file: str, place: str = "", copies: u64 = 3, gone: u64 = 300, backup: str = "", backup_every: u64 = 3_600, compare: u64 = 10_000, look: u64 = 3 }
 
 /// What may be wanted of whoever leads. `id`: another one for each, so that it is done once even if it comes twice.
 @derive(bind.Pack) pub enum Wish { Write { id: u64, ops: Vec<Op> }, Ask { what: Look }, How }

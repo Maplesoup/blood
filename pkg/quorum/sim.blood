@@ -69,7 +69,7 @@ fn act(d: Vec<std.sync.Shared<std.sync.Mutex<Shelf>>>, mut w: Ring, i: u64, load
                 .Some(.Read { who, low, key }) => { w.tag = tag; w.tags.insert(tag, (who, low, key.clone())); ask(mut n, tag, .Get { key: key.clone() }) }
             }
             settle(mut n, now)?
-            w.sites[i].data = has_records()?
+            if !w.sites[i].data { w.sites[i].data = has_records()? }
             if may_go(n, now) { goes = true }
             for at in w.sites[i].applied + 1..n.applied + 1 {
                 if at < n.first { continue }

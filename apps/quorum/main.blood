@@ -13,7 +13,7 @@ pub fn run(seat: release.Seat) needs { actors.Host } {
         let keeps = s.file is .Some(_)
         scope {
             let o = fork { door.serve(DOOR, { => actors.pool_over(p) }, { words => let t = told(p, keeps, words); door.Said { ok: t.starts_with("0 "), text: t[2u64..t.len()].clone() } }) }
-            if s.file is .Some(file) { quorum.beside(p, quorum.Spec { file: file.clone(), place: s.place ?? "", copies: s.copies ?? 3, gone: s.gone ?? 300, compare: s.compare ?? 10_000, look: s.look ?? 10, backup: s.backup ?? "", backup_every: s.backup_every ?? 3_600 }) }
+            if s.file is .Some(file) { quorum.beside(p, quorum.Spec { file: file.clone(), place: s.place ?? "", copies: s.copies ?? 3, gone: s.gone ?? 300, compare: s.compare ?? 10_000, look: s.look ?? 3, backup: s.backup ?? "", backup_every: s.backup_every ?? 3_600 }) }
             std.tasks.Task.join_ok(move o)
         }
     }
