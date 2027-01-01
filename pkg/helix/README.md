@@ -99,7 +99,7 @@ one SQLite file (written by [bsqlite](../bsqlite), read by any), which waits for
 - `blood test pkg/helix --seeds 0:200` runs as many pretended groups in which machines crash, lose disks, have them rot and are cut apart.
 - `sh apps/helix/check.sh`: five real ones and one that writes. A new release takes over meanwhile, the one that leads is killed over and over, disks are lost, one rots, all are lost and come back from a backup.
 
-On one computer with four cores and six machines on it: 3.3 ms for a save, 0.6 ms for a read, 2,200 saves a second from 32 at once.
+On one computer with four cores and six machines on it: 2.5 ms for a save, 0.4 ms for a read, 3,000 saves a second from 32 at once.
 
 ## What it does not do
 
