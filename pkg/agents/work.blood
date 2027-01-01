@@ -150,6 +150,12 @@ const PATIENCE: u64 = 30_000
 pub service Board {
     fn start(_me: actors.Id<Jobs>) -> Jobs { Jobs {} }
 
+    /// For whatever is not an actor, see [[tell]] and [[talk]].
+    fn tell(_s: Jobs, agent: u64, i: Input, mut ctx: actors.Context<Jobs>) -> actors.Later<bool> { ctx.run(Outside.job_put(agent, i.clone()), std.time.seconds(10), Board.then_told()) }
+    fn told(_s: Jobs, reply: actors.Reply<bool>) -> bool { reply is .Got(true) }
+    fn talk(_s: Jobs, agent: u64, mut ctx: actors.Context<Jobs>) -> actors.Later<Option<Saved>> { ctx.run(Outside.job_read(agent), std.time.seconds(10), Board.then_talked()) }
+    fn talked(_s: Jobs, reply: actors.Reply<Option<Saved>>) -> Option<Saved> { if reply is .Got(s) { s.clone() } else { .None } }
+
     /// Pieces that are to be done. With `true` one was out already, as far as its order knows.
     fn post(mut s: Jobs, all: Vec<(Piece, bool)>) {
         for (p, out) in all {

@@ -1,0 +1,7 @@
+/// For the check scripts of `apps/quorum`, `apps/horde` and `apps/agents` only.
+Package {
+    name: "poke"
+    src: "."
+    caps: [.Clock, .Fs, .Scheduler]
+    test_caps: [.Env, .Random]
+}

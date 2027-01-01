@@ -97,7 +97,10 @@ It works as a check, too: `"check": "elsewhere npm test"`.
 
 ## In a program of your own
 
-`beside.blood` begins with a whole program. An actor says something to agent 7 with `ctx.run(agents.Outside.job_put(7, agents.Input { key, text, settings }), std.time.seconds(10), ..)`, which
+`beside.blood` begins with a whole program. How something gets in, by an API, a clock or a queue, is up to you. From there it is `agents.tell(p, 7, text, settings)`, which is `true` once it
+is saved, and `agents.talk(p, 7)`, with `agents.shown` for people and `agents.rests` to see whether it is done. The commands above are an example of that, in `apps/agents`.
+
+An actor says something to agent 7 with `ctx.run(agents.Outside.job_put(7, agents.Input { key, text, settings }), std.time.seconds(10), ..)`, which
 answers `true` once it is saved. The same `key` counts once, so ask again if no answer comes.
 
 ## Work

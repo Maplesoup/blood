@@ -1,10 +1,11 @@
-/// Lets a command talk to a program that runs, when both are started in the same folder. Only who may write there gets a word in, and nothing is open to a network.
+/// How the check scripts here talk to the programs that they try: by way of files in the folder that both are started in. It is no library: how a program of your own hears
+/// from outside is its own business, and from there `actors.pool_send` and `actors.pool_ask` go on.
 ///
 ///     // In the program, beside whatever it does:
-///     door.serve(".shop", { => actors.pool_over(p) }, { words => if words[0] == "sold" { door.Said { text: "$n\n" } } else { door.Said { ok: false, text: "what?\n" } } })
+///     poke.serve(".shop", { => actors.pool_over(p) }, { words => if words[0] == "sold" { poke.Said { text: "$n\n" } } else { poke.Said { ok: false, text: "what?\n" } } })
 ///     // In the command:
-///     let said = door.ask(".shop", ["sold"], 10)
-namespace door
+///     let said = poke.ask(".shop", ["sold"], 10)
+namespace poke
 
 pub struct Said { ok: bool = true, text: str }
 
@@ -59,7 +60,7 @@ pub fn ask(folder: str, words: Vec<str>, seconds: u64) -> Said needs { std.sys.F
 
 test "what is asked is answered, whatever is in it" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.sys.Clock.Live } {
-        let d = std.test.TempDir.with_prefix("door")?
+        let d = std.test.TempDir.with_prefix("poke")?
         defer std.test.TempDir.close_quiet(move d)
         let folder = std.test.TempDir.join(d, "x")?
         let over = std.sync.Atomic.new(0u64)

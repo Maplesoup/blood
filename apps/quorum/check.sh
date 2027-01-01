@@ -6,7 +6,7 @@ P1=""; P2=""; P3=""; P4=""; P5=""; P6=""; trap 'kill -9 $P1 $P2 $P3 $P4 $P5 $P6 
 if [ -n "$OLD" ]; then cp -r "$OLD/release" "$OLD/quorum" "$OLD/releases" "$OLD/release.pub" "$OLD/.release" "$D/"; cd "$D"; else
   blood build releasectl.main --release --export-rt -o "$D/release" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
   blood build quorumapp.main --release -o "$D/quorum" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
-  cd "$D"; mkdir -p src/pkg src/apps; cp -r "$R/std" src/; for p in quorum actors release bsqlite door verify; do cp -r "$R/pkg/$p" src/pkg/; done; cp -r "$R/apps/quorum" src/apps/
+  cd "$D"; mkdir -p src/pkg src/apps; cp -r "$R/std" src/; for p in quorum actors release bsqlite verify; do cp -r "$R/pkg/$p" src/pkg/; done; cp -r "$R/apps/quorum" "$R/apps/poke" src/apps/
   cd src; echo 'Workspace { members: ["std", "pkg/*", "apps/*"] }' > workspace.blood; "$D/release" key > ../said; "$D/release" group > ../said; "$D/release" build apps/quorum > ../said 2>&1 || { cat ../said; exit 1; }
   # Another release, in which the actor remembers one thing more.
   sed -i 's/^    ticking: bool = false,/    mood: u64 = 0\n&/' pkg/quorum/records.blood; if "$D/release" build apps/quorum > ../said 2>&1; then echo "a step has to be written"; exit 1; fi

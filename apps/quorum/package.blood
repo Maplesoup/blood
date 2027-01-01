@@ -4,5 +4,5 @@ Package {
     src: "."
     version: "0.1.0"
     entry: "quorumapp.main"
-    deps: [Dep { name: "door", caps: [.Clock, .Fs, .Scheduler] }, Dep { name: "release" }, Dep { name: "actors", allow_ffi: true }, Dep { name: "quorum", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }]
+    deps: [Dep { name: "poke", caps: [.Clock, .Fs, .Scheduler] }, Dep { name: "release" }, Dep { name: "actors", allow_ffi: true }, Dep { name: "quorum", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }]
 }

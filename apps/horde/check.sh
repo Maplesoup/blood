@@ -6,7 +6,7 @@ P1=""; P2=""; P3=""; trap 'kill -9 $P1 $P2 $P3 2>/dev/null || true' EXIT
 if [ -n "$OLD" ]; then cp -r "$OLD/release" "$OLD/horde" "$OLD/releases" "$OLD/release.pub" "$OLD/.release" "$D/"; cd "$D"; else
   blood build releasectl.main --release --export-rt -o "$D/release" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
   blood build hordeapp.main --release -o "$D/horde" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
-  cd "$D"; mkdir -p src/pkg src/apps; cp -r "$R/std" src/; for p in horde actors release door verify; do cp -r "$R/pkg/$p" src/pkg/; done; cp -r "$R/apps/horde" src/apps/
+  cd "$D"; mkdir -p src/pkg src/apps; cp -r "$R/std" src/; for p in horde actors release verify; do cp -r "$R/pkg/$p" src/pkg/; done; cp -r "$R/apps/horde" "$R/apps/poke" src/apps/
   cd src; echo 'Workspace { members: ["std", "pkg/*", "apps/*"] }' > workspace.blood; "$D/release" key > ../said; "$D/release" group > ../said; "$D/release" build apps/horde > ../said 2>&1 || { cat ../said; exit 1; }
   # Another release, in which whoever says something says it a hundred times.
   sed -i 's/s.said += 1/s.said += 100/' apps/horde/main.blood; "$D/release" build apps/horde > ../said 2>&1 || { cat ../said; exit 1; }

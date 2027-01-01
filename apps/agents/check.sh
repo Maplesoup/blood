@@ -7,7 +7,7 @@ trap 'kill -9 $P1 $P2 $P3 $PM 2>/dev/null || true' EXIT
 if [ -n "$OLD" ]; then cp -r "$OLD/release" "$OLD/agents" "$OLD/releases" "$OLD/release.pub" "$OLD/.release" "$D/"; cd "$D"; else
   blood build releasectl.main --release --export-rt -o "$D/release" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
   blood build agentsapp.main --release -o "$D/agents" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
-  cd "$D"; mkdir -p src/pkg; cp -r "$R/std" src/; for p in agents quorum bsqlite door actors sandbox walk git release web http tls html diff schedule verify; do cp -r "$R/pkg/$p" src/pkg/; done; mkdir src/apps; cp -r "$R/apps/agents" src/apps/
+  cd "$D"; mkdir -p src/pkg; cp -r "$R/std" src/; for p in agents quorum bsqlite actors sandbox walk git release web http tls html diff schedule verify; do cp -r "$R/pkg/$p" src/pkg/; done; mkdir src/apps; cp -r "$R/apps/agents" "$R/apps/poke" src/apps/
   cd src; echo 'Workspace { members: ["std", "pkg/*", "pkg/tls/io", "pkg/git/config", "apps/*"] }' > workspace.blood
   "$D/release" key > ../said; "$D/release" group > ../said; "$D/release" build apps/agents > ../said 2>&1 || { cat ../said; exit 1; }
   # Another release: an agent that remembers one thing more, and a tool that says something else.

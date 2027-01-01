@@ -5,5 +5,5 @@ Package {
     version: "0.1.0"
     src: "."
     entry: "agentsapp.main"
-    deps: [Dep { name: "release" }, Dep { name: "actors", allow_ffi: true }, Dep { name: "web", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }, Dep { name: "agents", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }, Dep { name: "quorum", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }, Dep { name: "door", caps: [.Clock, .Fs, .Scheduler] }]
+    deps: [Dep { name: "release" }, Dep { name: "actors", allow_ffi: true }, Dep { name: "web", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }, Dep { name: "agents", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }, Dep { name: "quorum", caps: [.Clock, .Env, .Fs, .Net, .Random, .Scheduler, .Stdio], allow_ffi: true }, Dep { name: "poke", caps: [.Clock, .Fs, .Scheduler] }]
 }

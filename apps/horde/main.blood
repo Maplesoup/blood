@@ -22,7 +22,7 @@ pub fn run(seat: release.Seat) needs { actors.Host } {
     actors.system<All>(seat, 100_000u64, actors.Limits {}) { p =>
         let most = std.num.parse_u64((std.sys.Fs.read_text("most_of") ?? "0").trim()) ?? 0
         scope {
-            let d = fork { door.serve(DOOR, { => actors.pool_over(p) }, { words => let t = told(p, words); door.Said { ok: t.starts_with("0 "), text: t[2u64..t.len()].clone() } }) }
+            let d = fork { poke.serve(DOOR, { => actors.pool_over(p) }, { words => let t = told(p, words); poke.Said { ok: t.starts_with("0 "), text: t[2u64..t.len()].clone() } }) }
             let j = fork { diary(p) }
             horde.beside(p, horde.Spec { most_of: most })
             std.tasks.Task.join_ok(move d)
@@ -67,7 +67,7 @@ const USAGE: str = "in the folder of a machine that runs:\nhorde say NAME      g
 pub fn main() -> u8 needs { std.sys.Host } {
     let args: Vec<str> = [b.to_str() ?? "" for b in std.os.args_bytes()]
     if args.is_empty() { let _ = try std.sys.Stdio.write_err_bytes(USAGE); return 1 }
-    let r = door.ask(DOOR, args, 60)
+    let r = poke.ask(DOOR, args, 60)
     let _ = if r.ok { let _ = try std.sys.Stdio.write_out(r.text) } else { let _ = try std.sys.Stdio.write_err_bytes(r.text) }
     if r.ok { 0 } else { 1 }
 }

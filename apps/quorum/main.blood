@@ -12,7 +12,7 @@ pub fn run(seat: release.Seat) needs { actors.Host } {
         let s = setup()
         let keeps = s.file is .Some(_)
         scope {
-            let o = fork { door.serve(DOOR, { => actors.pool_over(p) }, { words => let t = told(p, keeps, words); door.Said { ok: t.starts_with("0 "), text: t[2u64..t.len()].clone() } }) }
+            let o = fork { poke.serve(DOOR, { => actors.pool_over(p) }, { words => let t = told(p, keeps, words); poke.Said { ok: t.starts_with("0 "), text: t[2u64..t.len()].clone() } }) }
             if s.file is .Some(file) { quorum.beside(p, quorum.Spec { file: file.clone(), place: s.place ?? "", copies: s.copies ?? 3, gone: s.gone ?? 300, compare: s.compare ?? 10_000, look: s.look ?? 3, backup: s.backup ?? "", backup_every: s.backup_every ?? 3_600 }) }
             std.tasks.Task.join_ok(move o)
         }
@@ -138,7 +138,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         if std.sys.Fs.exists(args[2]) ?? true { return wrong("there is such a file already\n") }
         return match try quorum.book_restore(args[1], args[2], std.num.parse_u64(args[3].clone()) ?? 1, if args.len() > 4 { args[4].clone() } else { "" }, me, me ^ 0x5bd1_e995u64) { .Ok(_) => 0, .Err(e) => wrong("${e.why}\n") }
     }
-    let r = door.ask(DOOR, args, 200)
+    let r = poke.ask(DOOR, args, 200)
     if r.ok { said(r.text) } else { wrong(r.text) }
 }
 fn wrong(t: str) -> u8 needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_err_bytes(t); 1 }

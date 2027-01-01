@@ -7,7 +7,7 @@ if [ -n "$OLD" ]; then cp -r "$OLD/bin" "$OLD/release" "$OLD/agents" "$OLD/relea
   blood build releasectl.main --release --export-rt -o "$D/release" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
   blood build agentsapp.main --release -o "$D/agents" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
   mkdir "$D/bin"; blood build sandboxapp.main --release -o "$D/bin/sandbox" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
-  cd "$D"; mkdir -p src/pkg src/apps; cp -r "$R/std" src/; for p in agents quorum bsqlite door actors sandbox walk git release web http tls html diff schedule verify; do cp -r "$R/pkg/$p" src/pkg/; done; cp -r "$R/apps/agents" src/apps/
+  cd "$D"; mkdir -p src/pkg src/apps; cp -r "$R/std" src/; for p in agents quorum bsqlite actors sandbox walk git release web http tls html diff schedule verify; do cp -r "$R/pkg/$p" src/pkg/; done; cp -r "$R/apps/agents" "$R/apps/poke" src/apps/
   cd src; echo 'Workspace { members: ["std", "pkg/*", "pkg/tls/io", "pkg/git/config", "apps/*"] }' > workspace.blood
   "$D/release" key > ../said; "$D/release" group > ../said; "$D/release" build apps/agents > ../said 2>&1 || { cat ../said; exit 1; }
   cp -r releases release.pub .release ../; cd ..; fi
