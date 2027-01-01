@@ -38,7 +38,7 @@ pub service Client {
 
 @derive(Actor)
 pub service Union {
-    fn start(_me: Id<Guild>, mut ctx: Context<Guild>) -> Guild { Guild { fell: [], shops: [ctx.start_child(Outlet.msg_start()) for _ in 0u64..2u64] } }
+    fn start(_me: Id<Guild>, mut ctx: Context<Guild>) -> Guild { Guild { fell: [], shops: [ctx.start(Outlet.msg_start()) for _ in 0u64..2u64] } }
     fn family() -> Family { Family { how: .All } }
     fn shops(s: Guild) -> Vec<Id<Store>> { s.shops.clone() }
     fn child_fell(mut s: Guild, child: AnyId) { s.fell.push(child) }

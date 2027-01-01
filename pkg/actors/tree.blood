@@ -1,7 +1,7 @@
 /// Trees of actors: who looks after whom, and what happens when one falls.
 ///
 ///     // In a service `Shop`:
-///     fn start(_me: actors.Id<Till>, mut ctx: actors.Context<Till>) -> Till { Till { clerk: ctx.start_child(Clerks.msg_start("Ann")) } }
+///     fn start(_me: actors.Id<Till>, mut ctx: actors.Context<Till>) -> Till { Till { clerk: ctx.start(Clerks.msg_start("Ann")) } }
 ///     // Only if more than the one that fell is to start afresh:
 ///     fn family() -> actors.Family { actors.Family { how: .All } }
 ///
@@ -118,7 +118,7 @@ priv fn afresh<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack
 }
 /// Has one that came here without a state start.
 priv fn rouse<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, i: u64) { if move starter(p, i) is .Some(m) { tell(p, read(p.slots[i].key), move m) } }
-priv fn stop_kids<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, lane: u64, i: u64) { for kid in p.slots[i].book.with({ mut b => std.mem.take(mut b.kids) }) { order(p, lane, kid, STOP) } }
+priv fn stop_kids<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, lane: u64, i: u64) { for kid in p.slots[i].book.with({ mut b => let all = in_order(b.kids); if all.len() > 0u64 { b.kids = std.Map.new<u64, u64>() }; all }) { order(p, lane, kid, STOP) } }
 priv fn to_front<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, i: u64, move m: M) {
     p.slots[i].book.with { mut b => b.first = true }
     bump(p.busy[peek(p.slots[i].shard)], 1u64)
@@ -140,7 +140,7 @@ priv fn fell<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
         let many = b.falls.len() > f.max
         if many { b.falls = [] } else {
             let on = f.how == .All
-            for k in b.kids { if k == key { if f.how == .Rest { on = true } } else if on { out.push(k) } }
+            for k in in_order(b.kids) { if k == key { if f.how == .Rest { on = true } } else if on { out.push(k) } }
         }
         (many, out)
     }
@@ -156,6 +156,9 @@ priv fn kind_key<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pa
     if move state_from<M>(begun_of(p, i)) is .Some(m) { Protocol.sort(m) << 48u64 } else { 0u64 }
 }
 
+/// As they were started.
+priv fn in_order(kids: std.Map<u64, u64>) -> Vec<u64> { let all = kids.entries(); all.sort_by { a, b => a.1.cmp(b.1) }; [k for (k, _) in all] }
+
 /// Starts a child of the actor `me`.
 priv fn bear<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, lane: u64, me: u64, key: u64, move msg: M) {
     let shard = shard_of(key)
@@ -163,6 +166,6 @@ priv fn bear<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
     if how != 1u64 { bump(p.dead, 1u64); drop_message(p, move msg); return }
     p.slots[i].book.with { mut b => b.parent = me }
     let at = place_of(p, me)
-    if at != NOBODY { p.slots[at].book.with { mut b => b.kids.push(key) } }
+    if at != NOBODY { p.slots[at].book.with { mut b => b.births += 1u64; let _ = b.kids.insert(key, b.births) } }
     if Mailbox.send<Mail<M>, Option<Seat<M>>>(p.slots[i].mail, Mail<M> { key, msg }, p.limits.cap) is .Wake { enqueue(p, lane, i) }
 }

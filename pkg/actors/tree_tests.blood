@@ -9,7 +9,7 @@ pub service Leaves {
     fn count(s: Leafy) -> u64 { s.count }
 }
 @derive(bind.Pack) pub struct Branchy { kids: Vec<Id<Leafy>>, fell: Vec<AnyId>, rings: u64 }
-fn branch<S>(mut ctx: Context<S>) -> Branchy { Branchy { kids: [ctx.start_child(Leaves.msg_start(n)) for n in 0u64..5u64], fell: [], rings: 0 } }
+fn branch<S>(mut ctx: Context<S>) -> Branchy { Branchy { kids: [ctx.start(Leaves.msg_start(n)) for n in 0u64..5u64], fell: [], rings: 0 } }
 @derive(Actor)
 pub service Ones {
     fn start(_me: Id<Branchy>, _n: u64, mut ctx: Context<Branchy>) -> Branchy { ctx.after(std.time.millis(1_200), Ones.msg_ring()); branch(mut ctx) }
@@ -38,7 +38,7 @@ pub service Rests {
 @derive(bind.Pack) pub struct Trunk { one: Id<Branchy>, fell: u64 }
 @derive(Actor)
 pub service Trunks {
-    fn start(_me: Id<Trunk>, mut ctx: Context<Trunk>) -> Trunk { Trunk { one: ctx.start_child(Ones.msg_start(1)), fell: 0 } }
+    fn start(_me: Id<Trunk>, mut ctx: Context<Trunk>) -> Trunk { Trunk { one: ctx.start(Ones.msg_start(1)), fell: 0 } }
     fn family() -> Family { Family { max: 2, window: std.time.seconds(1_000) } }
     fn child_fell(mut s: Trunk, child: AnyId) { s.fell += if any(s.one) == child { 1 } else { 100 } }
     fn one(s: Trunk) -> Id<Branchy> { s.one }

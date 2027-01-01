@@ -20,7 +20,7 @@ Every machine of the program runs this beside its actors, and lists `Names` amon
 
 ## Which actors get a name
 
-One that others have to find, or that has to go on when its machine dies. An actor that only whoever started it talks to needs none: `ctx.start_child`, or `ctx.start`. Of a tree of actors only the one at the top
+One that others have to find, or that has to go on when its machine dies. An actor that only whoever started it talks to needs none: `ctx.start`. Of a tree of actors only the one at the top
 has a name, and its `start` makes the rest, on whichever machine that is.
 
 - There is one way to find and to start: `horde.start`. Whoever comes first starts it, and all others get the same one. What they say it is to start with is not looked at then.

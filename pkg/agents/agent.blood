@@ -15,6 +15,8 @@ namespace agents
     asked: u64 = 0, tries: u64 = 0, place: u64 = 0
     /// Calls that have been handed out, and those of them that nobody had before.
     sent: Vec<str> = [], fresh: Vec<str> = []
+    /// Who sees to each call, as long as this life of it lasts.
+    works: Map<str, actors.Id<Work>> = Map.new()
     /// An answer of the model that came before what was saved had been read.
     early: Option<(u64, Said)> = .None
     settled: Vec<str> = []
@@ -134,7 +136,7 @@ pub service Agents {
         }
         let open = false
         for o in s.talk.open { if o.call.id == call && o.result is .None { open = true } }
-        if !open { return true }
+        if !open { let _ = s.works.remove(call); return true }
         end_call(mut s, call, text, failed)
         go(mut s, mut ctx)
         false
@@ -184,7 +186,7 @@ fn go(mut s: Mind, mut ctx: actors.Context<Mind>) {
                     let c = think_call(s.talk.steps)
                     if s.sent.contains(c) { return }
                     s.sent = [c.clone()]
-                    ctx.ask(ctx.start_as(number_for(ctx.me.number, c), Works.msg_start()), Works.msg_begin(order_for_claude(s.talk, ctx.me.number), !s.fresh.contains(c)), std.time.seconds(20), Agents.then_handed(c.clone()))
+                    ctx.ask(work_for(mut s, c, mut ctx), Works.msg_begin(order_for_claude(s.talk, ctx.me.number), !s.fresh.contains(c)), std.time.seconds(20), Agents.then_handed(c.clone()))
                     s.fresh = []
                     return
                 }
@@ -205,10 +207,17 @@ fn go(mut s: Mind, mut ctx: actors.Context<Mind>) {
     save(s, mut ctx)
 }
 
+/// The one that sees to this call. If this agent crashes that goes with it, and the next one finds what has been done meanwhile under the same number.
+fn work_for(mut s: Mind, call: str, mut ctx: actors.Context<Mind>) -> actors.Id<Work> {
+    if s.works.lookup(call) is .Some(w) { return w }
+    let w = ctx.start(Works.msg_start(number_for(ctx.me.number, call)))
+    s.works.insert(call.clone(), w)
+    w
+}
 fn hand_out(mut s: Mind, c: Call, mut ctx: actors.Context<Mind>) {
     let me = ctx.me.number
     match order_for(c, s.talk.settings, me) {
-        .Order { order } => ctx.ask(ctx.start_as(number_for(me, c.id), Works.msg_start()), Works.msg_begin(order, !s.fresh.contains(c.id)), std.time.seconds(20), Agents.then_handed(c.id.clone()))
+        .Order { order } => ctx.ask(work_for(mut s, c.id, mut ctx), Works.msg_begin(order, !s.fresh.contains(c.id)), std.time.seconds(20), Agents.then_handed(c.id.clone()))
         .Tell { to, text } => ctx.run(Outside.job_put(to, Input { key: "$me/${c.id}", text: "Agent $me says: $text", steer: true }), SAVE, Agents.then_told(c.id.clone()))
         .Helper { text, settings } => ctx.run(Outside.job_help(number_for(me, c.id), Input { key: "$me/${c.id}", text, back: me, call: c.id.clone(), settings: .Some(settings) }), SAVE, Agents.then_helped(c.id.clone()))
         .Bad { why } => { end_call(mut s, c.id, why, true) }

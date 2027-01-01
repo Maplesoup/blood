@@ -41,8 +41,7 @@ And these are used with
 
 | in an actor, with `mut ctx: actors.Context<Account>` | outside actors |
 |---|---|
-| `ctx.start(Bank.msg_start())`, which answers its id | `actors.pool_start(pool, Bank.msg_start())` |
-| `ctx.start_child(Bank.msg_start())`: the same, and it looks after it | |
+| `ctx.start(Bank.msg_start())`, which answers its id and looks after it | `actors.pool_start(pool, Bank.msg_start())` |
 | `ctx.stop(who)`, `ctx.watch(who, Bank.msg_gone(..))`, see below | |
 | `ctx.send(to, Bank.msg_pay(5))` | `actors.pool_send(pool, to, Bank.msg_pay(5))` |
 | `ctx.ask(to, Bank.msg_balance(), within, then)` | `actors.pool_ask(pool, to, Bank.msg_balance(), within)`, which waits and returns the `Reply` |
@@ -100,11 +99,10 @@ stays with the actor that asks: the other is only told where to send its answer.
 
 Every actor is started, and never by a message to it:
 
-- `ctx.start(Wallet.msg_start(100))` starts a new one and answers its id. No two in the whole cluster ever get the same. Keep the id, or pass it on.
-- `ctx.start_child(..)` does the same for one that this actor looks after: see [Children](#children).
+- `ctx.start(Wallet.msg_start(100))` starts a new one and answers its id. No two in the whole cluster ever get the same. It belongs to the actor that started it, and goes when that does: see [Children](#children).
 - One that others have to find has a name: `horde.start(..)` of `pkg/horde` finds it on any machine or starts it, and starts it again elsewhere if its machine dies.
 
-So: **if it has a name, `horde`. If only whoever starts it needs it, `ctx.start_child`, or `ctx.start` if it is to go on by itself.**
+So: **if others have to find it, or it is to outlive whoever starts it, `horde`. If not, `ctx.start`.**
 
       fn start(_me: actors.Id<Purse>, money: u64) -> Purse { Purse { money } }      // in the service `Wallet`
 
@@ -431,10 +429,10 @@ Fetching a page is a job that is ready to use, and takes no thread while it wait
 
 ## Children
 
-An actor looks after those that it starts with `ctx.start_child`:
+An actor looks after those that it starts:
 
     fn start(_me: actors.Id<Plan>, mut ctx: actors.Context<Plan>) -> Plan {       // in the service `Team`
-        Plan { writer: ctx.start_child(Member.msg_start("Ann")), reader: ctx.start_child(Member.msg_start("Bob")) }
+        Plan { writer: ctx.start(Member.msg_start("Ann")), reader: ctx.start(Member.msg_start("Bob")) }
     }
 
 That answers the id, which is the child's for as long as the parent has it: a child that crashes starts again as who it was. Nothing else has to be said. They are on the machine of their parent.
@@ -447,6 +445,9 @@ That answers the id, which is the child's for as long as the parent has it: a ch
 
 **Children that must outlive a crash of whoever uses them get a parent that does nothing else**: a service with no more than a `start`, as above, and a function that answers their ids. With nothing to do it has
 nothing to crash on. Those that only help with the work of one actor are its own children, and go when it does.
+
+What an actor had outside of Blood, such as a command that runs or a request to another machine, may go on after it has crashed or was stopped: nobody can promise otherwise. So whoever does such a thing makes
+sure that it can be begun again, for instance under a number that stays the same.
 
 Where one child is no use without another, the parent says so, and then every crash counts as a fall:
 

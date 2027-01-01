@@ -83,6 +83,9 @@ pub fn World.look<M: Protocol + std.Storable + std.Clone, T, R: bind.Pack>(mut w
 }
 priv const LOOK: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
 
+/// Whether this actor is there: it has been started and has not ended.
+pub fn World.there<M: Protocol + std.Storable + std.Clone, T>(w: World<M>, who: Id<T>) -> bool { w.begun.contains(key_of(who)) }
+
 /// Lets things happen until nothing more would: all mail handled, all questions ended, all timers rung.
 pub fn World.run<M: Protocol + std.Storable + std.Clone>(mut w: World<M>, trouble: Trouble) needs { std.test.Asserts, std.Gen } {
     w.run_with(trouble, { _job => .None })

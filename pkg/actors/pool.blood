@@ -153,10 +153,10 @@ pub struct Seat<M> { key: u64, shard: u64, state: M }
 /// While a release is on trial, `safe` is what the actor was as it came here, or as its parent restarted it. If it `fell` since, a crash
 /// having cost it its state, the release before gets that back when this one is taken back.
 ///
-/// `first`: what it is at, or comes next, is its start, and `tries` counts crashes in that as `attempts` does in a message. `falls`: when its children fell.
+/// `first`: what it is at, or comes next, is its start, and `tries` counts crashes in that as `attempts` does in a message. `kids`: its children, and which number each was, of `births`. `falls`: when they fell.
 ///
 /// `watching`: whose end it is to hear of, and what it is told then. `watchers`: who is to hear of its own.
-priv struct Book<M> { begun: Vec<u8> = [], keep: Option<M> = .None, attempts: u64 = 0u64, tries: u64 = 0u64, crashes: u64 = 0u64, since: u64 = 0u64, safe: Vec<u8> = [], fell: bool = false, first: bool = false, parent: u64 = 0u64, kids: Vec<u64> = [], falls: Vec<u64> = [], watching: Vec<(u64, Vec<u8>)> = [], watchers: Vec<u64> = [] }
+priv struct Book<M> { begun: Vec<u8> = [], keep: Option<M> = .None, attempts: u64 = 0u64, tries: u64 = 0u64, crashes: u64 = 0u64, since: u64 = 0u64, safe: Vec<u8> = [], fell: bool = false, first: bool = false, parent: u64 = 0u64, kids: std.Map<u64, u64> = std.Map.new<u64, u64>(), births: u64 = 0u64, falls: Vec<u64> = [], watching: Vec<(u64, Vec<u8>)> = [], watchers: Vec<u64> = [] }
 
 /// A place for one actor, or for nobody while its `key` is 0. Mail says whom it is for, as somebody may still send to the one before. `owed` counts messages finished but not yet taken off the shard's `busy`.
 pub struct Slot<M> {
@@ -977,7 +977,7 @@ priv fn pack_state<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
     let what = if seat is .Some(_) { LIVE } else { BLANK }
     if seat is .Some(at) { bind.Pack.pack(at.state, mut state.items) }
     let (begun, safe) = p.slots[i].book.with { mut b => (b.begun.clone(), if b.fell { b.safe.clone() } else { let none: Vec<u8> = []; none }) }
-    let (watching, watchers, parent, kids) = p.slots[i].book.with { mut b => (b.watching.clone(), b.watchers.clone(), b.parent, b.kids.clone()) }
+    let (watching, watchers, parent, kids) = p.slots[i].book.with { mut b => (b.watching.clone(), b.watchers.clone(), b.parent, in_order(b.kids)) }
     Kept { version: peek(p.slots[i].version), what, state: move state, begun, safe, watching, watchers, parent, kids }
 }
 
@@ -1455,7 +1455,7 @@ pub fn shard_open<M: Protocol + std.Portable + std.Storable + std.Clone + bind.P
         put(p.slots[i].shard, shard)
         let _ = Mailbox.swap_own<Mail<M>, Option<Seat<M>>>(p.slots[i].mail, move seat)
         put(p.slots[i].version, k.version)
-        p.slots[i].book.with { mut b => b.parent = k.parent; b.kids = k.kids.clone(); b.begun = k.begun.clone(); b.watching = k.watching.clone(); b.watchers = k.watchers.clone(); if read(p.trial) != 0u64 { b.fell = k.safe.len() > 0u64; b.safe = if b.fell { k.safe.clone() } else { k.state.clone() } } }
+        p.slots[i].book.with { mut b => b.parent = k.parent; b.kids = std.Map.new<u64, u64>(); for k2 in k.kids { b.births += 1u64; let _ = b.kids.insert(k2, b.births) }; b.begun = k.begun.clone(); b.watching = k.watching.clone(); b.watchers = k.watchers.clone(); if read(p.trial) != 0u64 { b.fell = k.safe.len() > 0u64; b.safe = if b.fell { k.safe.clone() } else { k.state.clone() } } }
         Mailbox.restart<Mail<M>, Option<Seat<M>>>(p.slots[i].mail)
         p.doors[shard].with { mut d => let _ = d.map.insert(key, i) }
     }
@@ -1520,7 +1520,7 @@ priv fn end<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p
     stop_kids(p, lane, i)
     let sup = p.slots[i].book.with { mut b => b.parent }
     let up = if sup == 0u64 { NOBODY } else { place_of(p, sup) }
-    if up != NOBODY { p.slots[up].book.with { mut b => b.kids.retain { k => k != key } } }
+    if up != NOBODY { p.slots[up].book.with { mut b => let _ = b.kids.remove(key) } }
     for who in p.slots[i].book.with({ mut b => std.mem.take(mut b.watchers) }) { call(p, .Gone { key: who, who: key }) }
     let seat = Mailbox.swap_own<Mail<M>, Option<Seat<M>>>(p.slots[i].mail, .None)
     // Before its memory goes.

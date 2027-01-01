@@ -165,9 +165,9 @@ test "a job knows whose it is" {
 pub service Nest {
     fn start(_me: Id<Kin8>, first: u64) -> Kin8 { Kin8 { n: first } }
     fn add(mut s: Kin8, n: u64) -> u64 { s.n += n; s.n }
-    /// Starts number `n` here, whether or not there is one.
-    fn hatch(_s: Kin8, n: u64, first: u64, mut ctx: Context<Kin8>) -> Later<u64> { let kid = ctx.start_as(n, Nest.msg_start(first)); ctx.ask(kid, Nest.msg_add(1), S5, Nest.then_hatched(kid)) }
-    fn hatched(_s: Kin8, reply: Reply<u64>, kid: Id<Kin8>) -> u64 { if reply is .Got(n) && kid.number == 5 && kid.machine() == 1 { n } else { 0 } }
+    /// Starts one of its own each time.
+    fn hatch(_s: Kin8, first: u64, mut ctx: Context<Kin8>) -> Later<u64> { let kid = ctx.start(Nest.msg_start(first)); ctx.ask(kid, Nest.msg_add(1), S5, Nest.then_hatched(kid)) }
+    fn hatched(_s: Kin8, reply: Reply<u64>, kid: Id<Kin8>) -> u64 { if reply is .Got(n) && kid.machine() == 1 { n } else { 0 } }
 }
 @derive(bind.Pack) pub struct Kin8 { n: u64 }
 
@@ -177,10 +177,10 @@ test "one that was not started is not there, and one that is there is not starte
             let before = pool_ask(p, Nest.at(1, 5), Nest.msg_add(1), S5) is .Down
             let other = pool_ask(p, Nest.at(1, 6), Nest.msg_add(1), S5) is .Down
             let old = pool_start(p, Nest.msg_start(1))
-            let one = pool_ask(p, old, Nest.msg_hatch(5, 10), S5) is .Got(11)
-            let two = pool_ask(p, old, Nest.msg_hatch(5, 70), S5) is .Got(12)
-            let three = pool_start_as(p, 5, Nest.msg_start(90)) == Nest.at(1, 5) && pool_ask(p, Nest.at(1, 5), Nest.msg_add(1), S5) is .Got(13)
-            before && other && one && two && three && pool_ask(p, Nest.at(1, 6), Nest.msg_add(1), S5) is .Down && pool_actors(p) == 2
+            let one = pool_ask(p, old, Nest.msg_hatch(10), S5) is .Got(11)
+            let two = pool_ask(p, old, Nest.msg_hatch(70), S5) is .Got(71)
+            let three = pool_start_as(p, 5, Nest.msg_start(90)) == Nest.at(1, 5) && pool_ask(p, Nest.at(1, 5), Nest.msg_add(1), S5) is .Got(91) && pool_start_as(p, 5, Nest.msg_start(7)) == Nest.at(1, 5) && pool_ask(p, Nest.at(1, 5), Nest.msg_add(1), S5) is .Got(92)
+            before && other && one && two && three && pool_ask(p, Nest.at(1, 6), Nest.msg_add(1), S5) is .Down && pool_actors(p) == 4
         }
         assert ok
     }

@@ -174,32 +174,13 @@ pub fn no_jobs(_job: RawJob) -> Answer { .Down }
     pour(mut c.raw.data, move data)
 }
 
-/// Starts a new actor, once the function that says so has finished, and answers who it will be: an actor that nobody else has or
-/// will ever be given. It runs on this node to begin with.
+/// Starts an actor, once the function that says so has finished, and answers who it will be: an actor that nobody else has or will ever be given. It is a child of this one, which looks after it: it is
+/// stopped when this one is stopped or starts afresh, and keeps its id until then, also if it crashes. See `tree.blood`. One that is to outlive whoever starts it, or that others have to find, has a name: see `pkg/horde`.
 pub fn Context.start<S, T>(mut c: Context<S>, move m: Start<T>) -> Id<T> {
     let Start { data } = move m
     let home = shard_of(key_of(c.me))
     let key = kit_next(mut c.kit, home)
-    note(mut c.raw, .To { key })
-    pour(mut c.raw.data, move data)
-    id_at<T>(key)
-}
-
-/// The same for one that this actor looks after: see `tree.blood`. It is stopped when this one is stopped or starts afresh, and until then it has the id that this answers, also if it crashes.
-pub fn Context.start_child<S, T>(mut c: Context<S>, move m: Start<T>) -> Id<T> {
-    let Start { data } = move m
-    let home = shard_of(key_of(c.me))
-    let key = kit_next(mut c.kit, home)
     note(mut c.raw, .Child { key })
-    pour(mut c.raw.data, move data)
-    id_at<T>(key)
-}
-
-/// Starts an actor that others can find by a number of its own on this machine, `Kind.at(machine, number)`, and answers who it is. If there is one already, it is that one, as it is, and nothing is started.
-pub fn Context.start_as<S, T>(mut c: Context<S>, number: u64, move m: Start<T>) -> Id<T> {
-    let Start { data } = move m
-    let key = (next_kind(data) << 48u64) | numbered(machine_of(key_of(c.me)), number)
-    note(mut c.raw, .To { key })
     pour(mut c.raw.data, move data)
     id_at<T>(key)
 }
@@ -215,7 +196,7 @@ pub fn Context.any_start<S, T>(c: Context<S>, move m: Start<T>) -> AnyStart {
 pub fn asked_id<S, T>(move m: Asked<S, AnyId>) -> Asked<S, Id<T>> { let Asked { data } = move m; Asked<S, Id<T>> { data } }
 
 /// Ends an actor for good, on whichever machine it is: `ctx.stop(ctx.me)` for the one at work. It finishes what it is at, and what it has sent goes out. What still waits for it is
-/// dropped, whoever asked hears `Down`, and its kids end with it. A number that it was started as is free again. It is no crash, so nobody restarts it.
+/// dropped, whoever asked hears `Down`, and its kids end with it. It is no crash, so nobody restarts it.
 pub fn Context.stop<S, T>(mut c: Context<S>, who: Id<T>) { note(mut c.raw, .Stop { key: key_of(who) }) }
 /// Sends `m` to this actor itself, once, when `who` is no more: it was stopped, its machine is gone, or it was never there. One that crashes starts afresh and is still there. What was
 /// sent to it before and was not handled is lost by then.

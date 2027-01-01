@@ -188,10 +188,10 @@ fn ready_for_elsewhere(b: sandbox.Box, dir: str) needs { std.sys.Fs } fails { sa
 
 /// Where the contents of a sandbox are: those of the copy it was made of, and the last one that was read.
 struct Contents { snap: str, base: Map<str, str>, hash: str, bytes: Vec<u8> }
-struct Going { id: str, work: u64, order: Order, asked: u64, brings: bool, back: Vec<(str, str)> }
+struct Going { id: str, work: u64, by: actors.Id<Work>, order: Order, asked: u64, brings: bool, back: Vec<(str, str)> }
 
 /// Sees to what is asked for in `dir`, until `over`. What lies there may be anything: contents are only passed on if they are what they are called.
-fn serve<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, name: str, folder: str, dir: str, over: std.sync.Mutex<bool>) needs { actors.Room, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+fn serve<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, name: str, folder: str, dir: str, over: std.sync.Mutex<bool>) needs { actors.Room, std.tasks.Tasks, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let home = actors.machine(p)
     let going: Vec<Going> = []
     let c = Contents { snap: "", base: Map.new(), hash: "", bytes: [] }
@@ -207,11 +207,12 @@ fn serve<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
                 needs.append_cloned(a.on.clone())
                 let one: Vec<str> = [""]
                 let o = Order { agent: 0, call: id.clone(), what: .Away { state: a.state.clone(), len: a.len, command: a.command.clone(), bring: a.bring.clone() }, items: if a.items.is_empty() { one } else { a.items.clone() }, folder: folder.clone(), needs, limit: a.seconds * 1_000, repeat: true, single: a.items.is_empty() }
-                going.push(Going { id, work: number_for(now, "$name/${e.name}"), order: o, asked: 0, brings: !a.bring.is_empty(), back: [] })
+                let work = number_for(now, "$name/${e.name}")
+                going.push(Going { id, work, by: actors.pool_start(p, Works.msg_start(work)), order: o, asked: 0, brings: !a.bring.is_empty(), back: [] })
             }
             let _ = try std.sys.Fs.remove("$dir/${e.name}")
         }
-        for g in going { if g.asked == 0 { let _ = actors.pool_start_as(p, g.work, Works.msg_start()); for n in [g.work, back_of(g.work)] { let _ = actors.pool_start_as(p, n, Parcels.msg_start()) } } }
+        for g in going { if g.asked == 0 { for n in [g.work, back_of(g.work)] { let _ = actors.pool_start_as(p, n, Parcels.msg_start()) } } }
         for i in 0..going.len() {
             let w = going[i].work
             if actors.pool_ask(p, Parcels.at(home, w), Parcels.msg_asked(""), std.time.seconds(5)) is .Got(all) {
@@ -222,16 +223,16 @@ fn serve<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
                 if try { fetch_all(p, home, back_of(w), who, state, len, dir)?; true } catch { _ => false } { going[i].back.retain { b => b.0 != who }; going[i].back.push((who.clone(), state.clone())); actors.pool_send(p, Parcels.at(home, back_of(w)), Parcels.msg_got(who.clone(), state.clone())) }
             } } }
             // It may have been forgotten with the node that it was on.
-            if now - going[i].asked > 2_000 { let _ = actors.pool_ask(p, Works.at(home, w), Works.msg_begin(going[i].order, going[i].asked != 0), std.time.seconds(5)); going[i].asked = now }
+            if now - going[i].asked > 2_000 { let _ = actors.pool_ask(p, going[i].by, Works.msg_begin(going[i].order, going[i].asked != 0), std.time.seconds(5)); going[i].asked = now }
         }
         if now - looked > 100 {
             looked = now
             let done: Vec<str> = []
             for g in going {
-                if actors.pool_ask(p, Works.at(home, g.work), Works.msg_outcome(), std.time.seconds(5)) is .Got(.Some(x)) {
+                if actors.pool_ask(p, g.by, Works.msg_outcome(), std.time.seconds(5)) is .Got(.Some(x)) {
                     let (ok, text) = x
                     let back: Vec<str> = [s.clone() for (_, s) in g.back]
-                    if try { std.sys.Fs.write_atomic("$dir/${g.id}.done", packed((ok, text, back)))?; true } catch { _ => false } { done.push(g.id.clone()) }
+                    if try { std.sys.Fs.write_atomic("$dir/${g.id}.done", packed((ok, text, back)))?; true } catch { _ => false } { done.push(g.id.clone()); actors.pool_send(p, g.by, Works.msg_drop()) }
                 }
             }
             going.retain { g => !done.contains(g.id) }

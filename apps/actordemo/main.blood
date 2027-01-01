@@ -15,7 +15,7 @@ pub service Bank {
     fn start(_me: actors.Id<Account>) -> Account { Account { paid: 0u64, seen: 0u64, memo: "" } }
     /// The children of an account start afresh together.
     fn family() -> actors.Family { actors.Family { how: .All, max: 1_000u64 } }
-    fn raise(mut s: Account, mut ctx: actors.Context<Account>) { for _ in 0u64..4u64 { let kid = ctx.start_child(Bank.msg_start()); ctx.send(kid, Bank.msg_pay(1u64)); s.kids.push(kid) } }
+    fn raise(mut s: Account, mut ctx: actors.Context<Account>) { for _ in 0u64..4u64 { let kid = ctx.start(Bank.msg_start()); ctx.send(kid, Bank.msg_pay(1u64)); s.kids.push(kid) } }
     fn lose(s: Account, mut ctx: actors.Context<Account>) { ctx.send(s.kids[1], Bank.msg_bust(1000u64)) }
     fn pay(mut s: Account, amount: u64) { s.seen += 1u64; s.paid += amount }
     fn balance(s: Account) -> u64 { s.paid }

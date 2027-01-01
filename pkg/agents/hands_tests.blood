@@ -1,8 +1,8 @@
 /// The tools on real files, what is saved in real files, and how Anthropic's format is written and read.
 namespace agents
 
-fn on_file(folder: str, tool: str, input: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process } { perform(Piece { work: 1, home: 1, item: 0, name: "", what: .File { tool: tool.clone(), input: input.clone() }, folder: folder.clone(), needs: [], limit: 5_000, repeat: true }) }
-fn on_shell(folder: str, command: str, name: str, limit: u64) -> (bool, str) needs { std.sys.Fs, std.sys.Process } { perform(Piece { work: 1, home: 1, item: 0, name: name.clone(), what: .Shell { command: command.clone() }, folder: folder.clone(), needs: [], limit, repeat: true }) }
+fn on_file(folder: str, tool: str, input: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process } { perform(Piece { work: 1, home: 1, by: Works.at(1, 1), item: 0, name: "", what: .File { tool: tool.clone(), input: input.clone() }, folder: folder.clone(), needs: [], limit: 5_000, repeat: true }) }
+fn on_shell(folder: str, command: str, name: str, limit: u64) -> (bool, str) needs { std.sys.Fs, std.sys.Process } { perform(Piece { work: 1, home: 1, by: Works.at(1, 1), item: 0, name: name.clone(), what: .Shell { command: command.clone() }, folder: folder.clone(), needs: [], limit, repeat: true }) }
 
 test "files are written, read, edited and found" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live } {

@@ -142,7 +142,7 @@ priv fn plan_actor(s: std.meta.Schema) -> (std.meta.Ty, Vec<Op>) fails { std.met
         let name = o.sig.name
         let ps = o.sig.params
         if name == "start" || name == "family" {
-            if name == "family" && ps.len() > 0u64 { fail no(name, "`family` takes nothing: it says how any actor of this kind looks after the children that it starts with `ctx.start_child`") }
+            if name == "family" && ps.len() > 0u64 { fail no(name, "`family` takes nothing: it says how any actor of this kind looks after the children that it starts with `ctx.start`") }
             if name == "start" && (ps.len() == 0u64 || !is_own_id(s, ps[0].ty, st)) { fail no(name, "`start` takes `me: actors.Id<State>` first, where `State` is what it returns") }
             if name == "start" {
                 let parts: Vec<Part> = []
