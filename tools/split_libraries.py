@@ -34,7 +34,7 @@ inside = lambda f, d: f == d or f.startswith(d + "/")
 
 
 def needed(dirs):
-    """The folders, `pkg/x` or `apps/x`, that these need and do not have."""
+    """The folders, `pkg/x` or `apps/x`, that these need and do not have, and those of all packages."""
     todo, seen = [n for n, (d, _) in pack.items() if any(inside(d, x) for x in dirs)], set()
     # Whatever is checked as a whole program is built with graft, with what its check copies.
     for d in dirs:
@@ -49,7 +49,7 @@ def needed(dirs):
         if n in seen or n not in pack: continue
         seen.add(n); todo += pack[n][1]
     tops = {"/".join(pack[n][0].split("/")[:2]) for n in seen}
-    return sorted(t for t in tops if t not in dirs)
+    return sorted(t for t in tops if t not in dirs), sorted({pack[n][0] for n in seen} - {"std"})
 
 
 GET = '''#!/bin/sh
@@ -71,7 +71,7 @@ sh setup.sh                    # fetches what it is built with into this folder
 blood test pkg/{lib}
 ```
 
-{checks}Your own program goes into a folder under `apps`, with {dep} in its `package.blood`.
+{checks}Your own program goes into a folder under `apps`. It is listed in `workspace.blood`, and has {dep} in its `package.blood`.
 
 '''
 STOCK = "Install [Blood](https://blood-lang.org) 0.0.30, and [bubblewrap](https://github.com/containers/bubblewrap) 0.11 or later."
@@ -111,7 +111,7 @@ for lib, (dirs, about) in LIBS.items():
     put("README.md", readme(lib))
     if os.path.exists(f"pkg/{lib}/GUIDE.md"): put("GUIDE.md", links(open(f"pkg/{lib}/GUIDE.md").read(), lib, ""))
     put("LICENSE", open("LICENSE").read().replace("Copyright (c) 2026 Anomaly", "Copyright (c) 2026 Maplesoup\nCopyright (c) 2026 Anomaly, for what comes from Blood and opencode"))
-    others, mine = needed(dirs), {}
+    (others, members), mine = needed(dirs), {}
     for d in others: mine.setdefault(owner.get(d, "blood"), []).append(d)
     mine.setdefault("blood", []).insert(0, "std")
     s = GET
@@ -120,7 +120,7 @@ for lib, (dirs, about) in LIBS.items():
         s += f"get {'https://github.com/anomalyco/blood' if stock else OWNER + '/blood' + ('' if o == 'blood' else '-' + o)} {run('git', 'rev-parse', 'v0.0.30^{commit}') if stock else head if o == 'blood' else at[o]} {' '.join(ds)}\n"
     put("setup.sh", s + 'echo "ready"\n'); os.chmod(f"{repo}/setup.sh", 0o755)
     put(".gitignore", "# What setup.sh fetches, and what is built.\n" + "".join(f"/{d}/\n" for d in ["std"] + others) + "/releases/\n/.graft/\n")
-    put("workspace.blood", 'Workspace { members: ["std", "pkg/**", "apps/*"] }\n')
+    put("workspace.blood", "/// A program of your own is one more of these.\nWorkspace {\n    members: [\n" + "".join(f'        "{m}",\n' for m in ["std"] + members) + "    ]\n}\n")
     git = lambda *a: run("git", "-C", repo, *a)
     git("add", "-A")
     if git("status", "--porcelain"): git("-c", "user.name=Maplesoup", "-c", "user.email=Maplesoup@users.noreply.github.com", "commit", "-q", "-m", f"From Maplesoup/blood at {head[:9]}")
