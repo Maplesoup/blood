@@ -96,15 +96,16 @@ pub fn Mailbox.put_back<T: std.Portable + std.Storable, S: std.Portable>(m: Mail
     if m.mine_len.load(std.sync.Ordering.Relaxed) != 0u64 { return false }
     if m.roomy.load(std.sync.Ordering.Relaxed) != 0u64 { m.roomy.store(0u64, std.sync.Ordering.Relaxed); let _ = m.mine.swap(std.VecDeque.new<T>()); let q = mail_spill_out(m); if q.len() == 0u64 { q = std.VecDeque.new<T>() }; let _ = m.spill.swap(.Some(move q)) }
     let empty = m.head.load(std.sync.Ordering.Relaxed) << MAIL_SHIFT
-    let (_, won) = m.tail.compare_exchange(empty, empty | MAIL_IDLE, std.sync.Ordering.AcqRel, std.sync.Ordering.Relaxed)
+    let (_, won) = m.tail.compare_exchange(empty, empty | MAIL_IDLE, std.sync.Ordering.SeqCst, std.sync.Ordering.Relaxed)
     won
 }
 pub fn Mailbox.stop<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) -> u64 { let _ = m.tail.fetch_or(MAIL_STOPPED, std.sync.Ordering.AcqRel); let n = 0u64; while Mailbox.take(m) is .Some(_) { n += 1u64 }; n }
 @inline pub fn Mailbox.swap_own<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>, move v: S) -> S { m.own.swap(move v) }
 pub fn Mailbox.claim<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) -> bool {
-    let t = m.tail.load(std.sync.Ordering.Acquire)
+    // In one order with [[Mailbox.idle]] and with what the two of them look at besides, as `order` and `rest` of the pool need.
+    let t = m.tail.load(std.sync.Ordering.SeqCst)
     if (t & MAIL_IDLE) == 0u64 { return false }
-    let (_, won) = m.tail.compare_exchange(t, t ^ MAIL_IDLE, std.sync.Ordering.AcqRel, std.sync.Ordering.Relaxed)
+    let (_, won) = m.tail.compare_exchange(t, t ^ MAIL_IDLE, std.sync.Ordering.SeqCst, std.sync.Ordering.Relaxed)
     won
 }
 @inline pub fn Mailbox.stopped<T: std.Portable + std.Storable, S: std.Portable>(m: Mailbox<T, S>) -> bool { (m.tail.load(std.sync.Ordering.Acquire) & MAIL_STOPPED) != 0u64 }

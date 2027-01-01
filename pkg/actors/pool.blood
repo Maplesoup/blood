@@ -988,7 +988,6 @@ priv fn rest<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
     put(p.slots[i].owed, 0u64)
     if Mailbox.idle<Mail<M>, Option<Seat<M>>>(p.slots[i].mail) {
         // Whoever left an order meanwhile took this one to be at work.
-        std.sync.fence(std.sync.Ordering.SeqCst)
         if read(p.slots[i].order) == NONE || !Mailbox.claim<Mail<M>, Option<Seat<M>>>(p.slots[i].mail) {
             if owed > 0u64 { lower(p.busy[shard], owed) }
             return true
@@ -1103,8 +1102,9 @@ priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
         let .Some(one) = move got else { return false }
         if one.key != key { astray(p, move one); continue }
         let Mail { msg, .. } = move one
-        let starts = Protocol.is_blank(seat.state) && Protocol.begins(msg)
+        let starts = false
         if Protocol.is_blank(seat.state) {
+            starts = Protocol.begins(msg)
             // It starts before it hears anything else, also if it lost its state or came without one.
             if !starts {
                 if move starter(p, i) is .Some(m) { Mailbox.put_back<Mail<M>, Option<Seat<M>>>(p.slots[i].mail, Mail<M> { key, msg: move msg }); to_front(p, i, move m); continue }
