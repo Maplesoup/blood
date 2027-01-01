@@ -153,10 +153,10 @@ pub struct Seat<M> { key: u64, shard: u64, state: M }
 /// While a release is on trial, `safe` is what the actor was as it came here, or as its parent restarted it. If it `fell` since, a crash
 /// having cost it its state, the release before gets that back when this one is taken back.
 ///
-/// `first`: what it is at, or comes next, is its start. `falls`: when its children fell.
+/// `first`: what it is at, or comes next, is its start, and `tries` counts crashes in that as `attempts` does in a message. `falls`: when its children fell.
 ///
 /// `watching`: whose end it is to hear of, and what it is told then. `watchers`: who is to hear of its own.
-priv struct Book<M> { begun: Vec<u8> = [], keep: Option<M> = .None, attempts: u64 = 0u64, crashes: u64 = 0u64, since: u64 = 0u64, safe: Vec<u8> = [], fell: bool = false, first: bool = false, parent: u64 = 0u64, kids: Vec<u64> = [], falls: Vec<u64> = [], watching: Vec<(u64, Vec<u8>)> = [], watchers: Vec<u64> = [] }
+priv struct Book<M> { begun: Vec<u8> = [], keep: Option<M> = .None, attempts: u64 = 0u64, tries: u64 = 0u64, crashes: u64 = 0u64, since: u64 = 0u64, safe: Vec<u8> = [], fell: bool = false, first: bool = false, parent: u64 = 0u64, kids: Vec<u64> = [], falls: Vec<u64> = [], watching: Vec<(u64, Vec<u8>)> = [], watchers: Vec<u64> = [] }
 
 /// A place for one actor, or for nobody while its `key` is 0. Mail says whom it is for, as somebody may still send to the one before. `owed` counts messages finished but not yet taken off the shard's `busy`.
 pub struct Slot<M> {
@@ -1132,8 +1132,8 @@ priv fn turn<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
         }
         if raw.going.one is .Some(_) { going_clear(mut raw.going) }
         if raw.kit.used { raw.kit.used = false; std.sync.Shared.with(p.births) { b => births_done(b, me) } }
-        if starts { p.slots[i].book.with { mut b => b.first = false } }
-        if p.limits.retry > 0u64 { settled(p.slots[i].book) }
+        // What is tried again after a crash comes after the start, and that it starts says nothing of how that will go.
+        if starts { p.slots[i].book.with { mut b => b.first = false; b.keep = .None; b.tries = 0u64 } } else if p.limits.retry > 0u64 { settled(p.slots[i].book) }
         put(p.slots[i].owed, peek(p.slots[i].owed) + 1u64)
         put(p.tallies[me * STEP], peek(p.tallies[me * STEP]) + 1u64)
         left -= 1u64
@@ -1155,9 +1155,8 @@ priv fn book_crash<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
     b.with { mut s =>
         if s.crashes == 0u64 || (now - s.since > ns_of(limits.window) && s.crashes <= limits.max) { s.crashes = 0u64; s.since = now }
         s.crashes += 1u64
-        s.attempts += 1u64
         let keep = std.mem.replace(mut s.keep, Option<M>.None)
-        if s.attempts > limits.retry { s.attempts = 0u64; keep = .None }
+        if s.first { s.tries += 1u64; if s.tries > limits.retry { s.tries = 0u64; keep = .None } } else { s.attempts += 1u64; if s.attempts > limits.retry { s.attempts = 0u64; keep = .None } }
         (move keep, s.crashes)
     }
 }
@@ -1193,6 +1192,8 @@ priv fn recover<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
     // If it crashed as it started, that is what it tries again, or tries after a rest.
     if first && lost == 0u64 { stop_kids(p, me, i) } else {
         p.slots[i].book.with { mut b => b.first = false }
+        // Nobody waits for one that can not start.
+        if first { while move Mailbox.take<Mail<M>, Option<Seat<M>>>(p.slots[i].mail) is .Some(m) { let Mail { msg, .. } = move m; bump(p.dead, 1u64); drop_message(p, move msg); lower(p.busy[shard], 1u64) } }
         afresh(p, me, i, !first) }
     if up != NOBODY && row > limits.max { p.slots[i].book.with { mut b => b.crashes = 0u64 }; fell(p, me, i, sup) }
     if !rest(p, i, shard) { enqueue(p, me, i) }

@@ -445,6 +445,9 @@ That answers the id, which is the child's for as long as the parent has it: a ch
   function. `actors.any(id)` makes an `actors.AnyId` of any id, to compare it with.
 - If children fall more than 3 times within 5 seconds, the parent falls itself: it starts afresh with new children, and its own parent sees to that. One that has no parent does so after a second.
 
+**Children that must outlive a crash of whoever uses them get a parent that does nothing else**: a service with no more than a `start`, as above, and a function that answers their ids. With nothing to do it has
+nothing to crash on. Those that only help with the work of one actor are its own children, and go when it does.
+
 Where one child is no use without another, the parent says so, and then every crash counts as a fall:
 
     fn family() -> actors.Family { actors.Family { how: .All } }      // all children start afresh; `.Rest`: that one and those started after it

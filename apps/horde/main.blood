@@ -5,7 +5,7 @@ namespace hordeapp
 
 @derive(actors.Actor)
 pub service Rooms {
-    fn start(_me: actors.Id<Room>, move name: str, mut ctx: actors.Context<Room>) -> Room { ctx.send(ctx.me, Rooms.msg_tick()); Room { name, said: 0 } }
+    fn start(_me: actors.Id<Room>, move name: str, mut ctx: actors.Context<Room>) -> Room { if !name.starts_with("bench/") { ctx.send(ctx.me, Rooms.msg_tick()) }; Room { name, said: 0 } }
     fn tick(s: Room, mut ctx: actors.Context<Room>) { ctx.run(Diary.job_note(s.name.clone(), ctx.me.machine()), std.time.seconds(5), Rooms.then_noted()); ctx.after(std.time.millis(100), Rooms.msg_tick()) }
     fn noted(_s: Room, reply: actors.Reply<bool>) { let _ = reply }
     fn say(mut s: Room) -> u64 { s.said += 1; s.said }
@@ -20,7 +20,7 @@ layer Diary.File(f: std.sync.Mutex<std.os.Fd>): Diary needs { std.sys.Fs, std.sy
 
 pub fn run(seat: release.Seat) needs { actors.Host } {
     actors.system<All>(seat, 100_000u64, actors.Limits {}) { p =>
-        let most = std.num.parse_u64(std.sys.Fs.read_text("most_of") ?? "0") ?? 0
+        let most = std.num.parse_u64((std.sys.Fs.read_text("most_of") ?? "0").trim()) ?? 0
         scope {
             let d = fork { door.serve(DOOR, { => actors.pool_over(p) }, { words => let t = told(p, words); door.Said { ok: t.starts_with("0 "), text: t[2u64..t.len()].clone() } }) }
             let j = fork { diary(p) }

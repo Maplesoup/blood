@@ -13,13 +13,15 @@ if [ -n "$OLD" ]; then cp -r "$OLD/release" "$OLD/horde" "$OLD/releases" "$OLD/r
   cp -r releases release.pub .release ../; cd ..; fi
 A="$D/release"; B=${BASE:-7810}; L1="$D/releases/hordeapp-1.so"
 bad() { echo "FAILED: $1"; for i in 1 2 3; do q $i list || true; done; tail -n 4 n*/run.log; exit 1; }
-q() { n=$1; shift; (cd "$D/n$n" && timeout 60 "$D/horde" "$@"); }
+q() { n=$1; shift; (cd "$D/n$n" && timeout 30 "$D/horde" "$@"); }
 up() { (cd "$D/n$1"; exec "$A" run >> run.log 2>&1) & eval "P$1=$!"; }
 first() { i=$1; shift; (cd "$D/n$i"; exec "$A" run "$L1" --at 127.0.0.1 --port $((B+10*i)) "$@" > run.log 2>&1) & eval "P$i=$!"; sleep 1.5; }
 begin() { rm -rf n1 n2 n3; for i in 1 2 3; do mkdir -p n$i/.release; cp release.pub n$i/; cp .release/group n$i/.release/; echo "$1" > n$i/most_of; done; first 1; first 2 --join 127.0.0.1:$((B+10)); first 3 --join 127.0.0.1:$((B+10)); }
 # All of these see so many names, and the same.
-same() { N=$1; shift; t=0; while :; do ok=1; L=""; for i in "$@"; do X=$(q $i list 2>/dev/null || true); [ "$(echo "$X" | grep -c .)" = "$N" ] || ok=0; [ -z "$L" ] || [ "$L" = "$X" ] || ok=0; L=$X; done; [ $ok = 1 ] && break; sleep 0.2; t=$((t+1)); [ $t -lt 150 ] || bad "$* should see the same $N names"; done; }
+same() { N=$1; shift; t=0; while :; do ok=1; L=""; for m in "$@"; do X=$(q $m list 2>/dev/null || true); [ "$(echo "$X" | grep -c .)" = "$N" ] || ok=0; [ -z "$L" ] || [ "$L" = "$X" ] || ok=0; L=$X; done; [ $ok = 1 ] && break; sleep 0.2; t=$((t+1)); [ $t -lt 150 ] || bad "$* should see the same $N names"; done; }
 on() { q $1 list | grep -c " $2\$" || true; }
+# Nothing is on that machine any more, as another one sees it.
+left() { t=0; while [ "$(on $2 $1)" != 0 ]; do sleep 0.2; t=$((t+1)); [ $t -lt 100 ] || bad "others should have taken over from $1"; done; }
 # How long each name was without an actor, and with two: from what they wrote down.
 cat > when.py <<'X'
 import glob,sys
@@ -39,21 +41,22 @@ for name,v in w.items():
         while k<len(v) and v[k][1]!=v[i][1]: k+=1
         if j<len(v) and k<len(v): over=max(over,min(v[k][0]-v[j][0],v[k][0]-v[j][0]))
 print(f"   {len(w)} names, the longest time without an actor {gap} ms")
-for a in sys.argv[1:]: assert gap<int(a),gap
+assert gap<int(sys.argv[1]),gap
+if len(sys.argv)>2: assert gap>int(sys.argv[2]),'others did not wait'
 X
 echo "twenty names, wanted on all three at the same moment"; begin 0
 for i in 1 2 3; do (for k in $(seq 20); do q $i say r$k > /dev/null || echo "$i $k" >> missed; done) & eval "W$i=$!"; done; wait $W1 $W2 $W3; [ ! -e missed ] || bad "some had no answer"
 same 20 1 2 3; for i in 1 2 3; do [ "$(on 1 $i)" -gt 0 ] || bad "machine $i should have some"; done; for k in 1 7 20; do [ "$(q 2 say r$k | cut -d' ' -f2)" = 4 ] || bad "r$k should have heard four"; done
 q 1 leave r20; same 19 1 2 3; q 1 bench; 
 echo "a machine is killed, comes back, and the next one is"
-for i in 2 3 1; do eval "kill -9 \$P$i"; o=$(( i % 3 + 1 )); same 1019 $o $(( o % 3 + 1 )); up $i; same 1019 1 2 3; done; [ "$(q 1 say r1 | cut -d' ' -f2)" -ge 1 ] || bad "r1 should be there"; python3 -I when.py 15000
+for i in 2 3 1; do eval "kill -9 \$P$i"; o=$(( i % 3 + 1 )); left $i $o; same 1019 $o $(( o % 3 + 1 )); up $i; same 1019 1 2 3; done; [ "$(q 1 say r1 | cut -d' ' -f2)" -ge 1 ] || bad "r1 should be there"; python3 -I when.py 15000
 echo "another release takes over, and then a machine is killed"
 (cd n1; timeout 300 "$A" upgrade "$D/releases/hordeapp-2.so" --trial 1) > said 2>&1 || { cat said; bad upgrade; }
-sleep 1; kill -9 $P2; same 1019 1 3; up 2; same 1019 1 2 3; q 3 say r1 > /dev/null || bad "r1 should be there"
+sleep 1; kill -9 $P2; left 2 1; same 1019 1 3; up 2; same 1019 1 2 3; q 3 say r1 > /dev/null || bad "r1 should be there"
 for i in 1 2 3; do eval "kill -9 \$P$i"; done; sleep 0.5
 echo "only one may run: a machine stands still for ten seconds"; begin 3
 for k in $(seq 12); do q 1 say s$k > /dev/null || bad "s$k"; done; same 12 1 2 3; N=$(on 1 2); [ "$N" -gt 0 ] || bad "machine 2 should have some"
-kill -STOP $P2; same 12 1 3; [ "$(on 1 2)" = 0 ] || bad "others should have taken over"; sleep 2; kill -CONT $P2; same 12 1 2 3; python3 -I when.py 15000
+kill -STOP $P2; left 2 1; same 12 1 3; sleep 2; kill -CONT $P2; same 12 1 2 3; python3 -I when.py 15000 5000
 python3 -I - <<'X'
 import glob
 # Two at the same time: one writes between two lines of the other. When the one that stood still wakes it may say one thing more.

@@ -108,12 +108,12 @@ priv fn obey<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(
     false
 }
 
-/// The actor in place `i` has lost its state: its children go, and it starts again, now or after a rest.
+/// The actor in place `i` has lost its state: its children go, and it starts again, now or after a rest that nobody has to wait for.
 priv fn afresh<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, lane: u64, i: u64, now: bool) needs { Room } {
     put(p.slots[i].life, peek(p.slots[i].life) + 1u64)
     stop_kids(p, lane, i)
     if move starter(p, i) is .Some(m) {
-        if now { to_front(p, i, move m) } else { let _ = open_ticket(p, REST_NS, Ticket<M> { key: peek(p.slots[i].key), msg: .Some(move m), hall: NOBODY, life: peek(p.slots[i].life) + 1u64 }) }
+        if now { to_front(p, i, move m) } else { bump(p.far, 1u64); let _ = open_ticket(p, REST_NS, Ticket<M> { key: peek(p.slots[i].key), msg: .Some(move m), hall: FAR, life: peek(p.slots[i].life) + 1u64 }) }
     }
 }
 /// Has one that came here without a state start.

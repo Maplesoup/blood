@@ -53,6 +53,9 @@ Each machine has one actor, `Names`, and they talk in ordinary messages. Each ha
 there. So every machine knows all names, and to find one takes no message to another machine. A machine that is silent for 6 seconds, or has left, has lost its names. Every other machine works out by itself who is
 to have each of them, and as all know the same, they agree. There is no leader.
 
+Measured with three machines as processes on one computer with two cores: a name that is there takes 10 us to find and a new one 0.4 ms, with 1,000 names. When a machine was killed its names ran again after 2 seconds at
+most, and with `most_of` after 7.
+
 With `most_of` a machine first tells the others which name it takes, and starts the actor once most of them have granted it. They grant a name to one machine at a time.
 
 - `desk.blood`: what a machine knows and decides. It has no clock and sends nothing, so that `sim_tests.blood` can play five machines through hours of trouble in seconds.

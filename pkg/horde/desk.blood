@@ -29,21 +29,21 @@ const SOME: u64 = 500
 /// `claim`: what others must have heard of before it is granted. `until`: as long as most are known to grant it. `tags`: who waits for it.
 @derive(bind.Pack) pub struct Mine { entry: Entry, claim: u64, since: u64, until: u64 = 0, sowing: bool = false, tags: Vec<u64> = [] }
 @derive(bind.Pack) pub struct Gone { at: u64, over: u64, since: u64 }
-/// Another machine: first what it said of itself, then how far it has got with what this one says. `heard`: 0 while it is silent.
-@derive(bind.Pack)
-pub struct Peer {
-    life: u64 = 0, version: u64 = 0, names: Map<str, Entry> = Map.new(), denied: Vec<str> = [], heard: u64 = 0
-    its_life: u64 = 0, acked: u64 = 0, acked_at: u64 = 0, denies: Vec<str> = [], busy: bool = false, sent: u64 = 0
-}
+/// What another machine said of itself. `heard`: 0 while it is silent.
+@derive(bind.Pack) pub struct Peer { life: u64 = 0, version: u64 = 0, names: Map<str, Entry> = Map.new(), denied: Vec<str> = [], heard: u64 = 0 }
+/// How far another machine has got with what this one says, as of when this asked, and which names it denies.
+@derive(bind.Pack) pub struct Link { acked: u64 = 0, acked_at: u64 = 0, denies: Vec<str> = [], busy: bool = false, sent: u64 = 0 }
 /// A name that is to be had. `lost`: when the actor had begun that was lost with its machine, 0 if somebody only asks for the name. `tags`: who asks, and until when.
 @derive(bind.Pack) pub struct Wish { seed: Vec<u8>, kind: u64, lost: u64 = 0, tags: Vec<(u64, u64)> = [], tries: u64 = 0, asking: bool = false }
 
+/// `doubles`: names here that somebody else has, too, and for longer.
+///
 /// `need`: how many machines must grant a name, this one among them. `floor`: where its list begins. `over`: names that ended anywhere, and when that one had begun.
 @derive(bind.Pack)
 pub struct Desk {
-    me: u64, need: u64, life: u64 = 0, now: u64 = 0, wall: u64 = 0, ready: bool = false, woke: u64 = 0
+    me: u64, need: u64, life: u64 = 0, now: u64 = 0, wall: u64 = 0, ready: bool = false, woke: u64 = 0, swept: u64 = 0
     at: u64 = 0, floor: u64 = 0, mine: Map<str, Mine> = Map.new(), gone: Map<str, Gone> = Map.new(), over: Map<str, (u64, u64)> = Map.new()
-    peers: Map<u64, Peer> = Map.new(), wishes: Map<str, Wish> = Map.new()
+    peers: Map<u64, Peer> = Map.new(), links: Map<u64, Link> = Map.new(), doubles: Vec<str> = [], wishes: Map<str, Wish> = Map.new()
 }
 
 /// What to do. `tag` is a number that whoever asked gave.
@@ -67,11 +67,11 @@ fn is_there(d: Desk, p: Peer) -> bool { p.heard != 0 && d.now - p.heard <= LEASE
 
 /// The actor that has this name as far as is known here.
 fn Desk.lookup(d: Desk, name: str) -> Option<Entry> {
-    if d.mine.lookup(name) is .Some(m) { if m.entry.id is .Some(_) { return .Some(m.entry.clone()) } }
+    if d.mine.get_view(name) is .Some(m) { if m.entry.id is .Some(_) { return .Some(m.entry.clone()) } }
     let best: Option<Entry> = .None
-    for p in d.peers.values() {
+    for p in d.peers.values_view() {
         if !is_there(d, p) { continue }
-        if p.names.lookup(name) is .Some(e) { if e.id is .Some(_) && !(best is .Some(b) && first(b, e)) { best = .Some(e.clone()) } }
+        if p.names.get_view(name) is .Some(e) { if e.id is .Some(_) && !(best is .Some(b) && first(b, e)) { best = .Some(e.to_owned()) } }
     }
     best
 }
@@ -103,7 +103,7 @@ fn ranked(d: Desk, name: str) -> Vec<u64> {
     let h: u64 = 0xCBF2_9CE4_8422_2325
     for b in std.bytes.of_str(name).view_of() { h = (h ^ b.to_u64()) * 0x100_0000_01B3 }
     let all: Vec<(u64, u64)> = [(mixed(h ^ mixed(d.me)), d.me)]
-    for (m, p) in d.peers.entries() { if is_there(d, p) { all.push((mixed(h ^ mixed(m)), m)) } }
+    for m in d.peers.keys() { if d.peers.get_view(m) is .Some(p) { if is_there(d, p) { all.push((mixed(h ^ mixed(m)), m)) } } }
     all.sort()
     [x.1 for x in all]
 }
@@ -123,7 +123,7 @@ pub fn Desk.grown(mut d: Desk, name: str, kind: u64, id: Option<actors.AnyId>, m
 pub fn Desk.grow(mut d: Desk, name: str, tag: u64, wish: Wish, mut out: Vec<Act>) {
     if d.lookup(name) is .Some(e) { out.push(.Tell { tag, kind: e.kind, id: e.id }); return }
     if d.mine.remove(name) is .Some(m) { m.tags.push(tag); d.mine.insert(name.clone(), m); return }
-    let taken = d.peers.values().any({ p => is_there(d, p) && p.names.contains(name) })
+    let taken = d.peers.values_view().any({ p => is_there(d, p) && p.names.contains(name) })
     if !d.ready || taken || (wish.lost != 0 && ended(d, name, wish.lost)) { out.push(.Tell { tag, kind: 0, id: .None }); return }
     d.at += 1
     let _ = d.gone.remove(name)
@@ -140,7 +140,7 @@ fn Desk.weigh(mut d: Desk, name: str, mut out: Vec<Act>) {
     if til > m.until { m.until = til }
     if m.entry.id is .Some(id) {
         let older = false
-        for p in d.peers.values() { if is_there(d, p) { if p.names.lookup(name) is .Some(e) { if e.id is .Some(_) && first(e, m.entry) { older = true } } } }
+        for p in d.peers.values_view() { if is_there(d, p) { if p.names.get_view(name) is .Some(e) { if e.id is .Some(_) && first(e, m.entry) { older = true } } } }
         if older || d.now >= m.until {
             out.push(.Stop { name: name.clone(), id })
             left(mut d, name, 0)
@@ -157,7 +157,7 @@ fn Desk.weigh(mut d: Desk, name: str, mut out: Vec<Act>) {
 fn granted(d: Desk, name: str, m: Mine) -> u64 {
     if d.need <= 1 { return std.u64.MAX }
     let when: Vec<u64> = []
-    for p in d.peers.values() { if p.acked >= m.claim && p.acked_at != 0 && !p.denies.contains(name) { when.push(p.acked_at) } }
+    for p in d.links.values_view() { if p.acked >= m.claim && p.acked_at != 0 && !p.denies.contains(name) { when.push(p.acked_at) } }
     if when.len() + 1 < d.need { return 0 }
     when.sort_by { a, b => b.cmp(a) }
     when[d.need - 2] + HOLD
@@ -196,9 +196,8 @@ pub fn Desk.sown(mut d: Desk, name: str, claim: u64, id: Option<actors.AnyId>, m
 }
 /// An actor here is no more, and not because this desk had it stopped.
 pub fn Desk.ended(mut d: Desk, name: str, id: actors.AnyId, mut out: Vec<Act>) {
-    let .Some(m) = d.mine.lookup(name) else { return }
-    if m.entry.id != .Some(id) { return }
-    let began = m.entry.began
+    let began: u64 = if d.mine.get_view(name) is .Some(m) { if m.entry.id == .Some(id) { m.entry.began } else { 0 } } else { 0 }
+    if began == 0 { return }
     let _ = d.mine.remove(name)
     left(mut d, name, began)
     out.push(.Forget { name: name.clone() })
@@ -217,38 +216,45 @@ pub fn Desk.reworded(mut d: Desk, name: str, seed: Vec<u8>) {
 
 /// Tells others what they have not heard yet, and that this machine is there.
 fn Desk.beats(mut d: Desk, mut out: Vec<Act>) {
-    for (to, p) in d.peers.entries() {
-        if p.busy || (d.now - p.sent < BEAT && p.acked == d.at) { continue }
-        let p = p.clone()
-        let from = if p.acked < d.floor { 0u64 } else { p.acked }
+    for to in d.links.keys() {
+        let .Some(l) = d.links.remove(to) else { continue }
+        if l.busy || (d.now - l.sent < BEAT && l.acked == d.at) { d.links.insert(to, l); continue }
+        let from = if l.acked < d.floor { 0u64 } else { l.acked }
         let changes: Vec<Change> = []
         if from != d.at {
-            for (name, m) in d.mine.entries() { if m.entry.at > from { changes.push(Change { name: name.clone(), at: m.entry.at, what: .Some(m.entry.clone()) }) } }
-            for (name, g) in d.gone.entries() { if g.at > from { changes.push(Change { name: name.clone(), at: g.at, what: .None, over: g.over }) } }
+            let (names, all) = (d.mine.keys_view(), d.mine.values_view())
+            for i in 0..all.len { if all[i].entry.at > from { changes.push(Change { name: names[i].clone(), at: all[i].entry.at, what: .Some(all[i].entry.clone()) }) } }
+            let (names, all) = (d.gone.keys_view(), d.gone.values_view())
+            for i in 0..all.len { if all[i].at > from { changes.push(Change { name: names[i].clone(), at: all[i].at, what: .None, over: all[i].over }) } }
             changes.sort_by { a, b => a.at.cmp(b.at) }
         }
         let upto = d.at
         if changes.len() > SOME { changes = changes[0..SOME].to_vec(); upto = changes[SOME - 1].at }
-        p.busy = true
-        p.sent = d.now
-        d.peers.insert(to, p)
+        l.busy = true
+        l.sent = d.now
+        d.links.insert(to, l)
         out.push(.Send { to, beat: Beat { machine: d.me, life: d.life, from, upto, changes } })
     }
 }
 /// What a machine answered to what was sent to it at `sent`, if it did.
 pub fn Desk.acked(mut d: Desk, from: u64, sent: u64, ack: Option<Ack>, mut out: Vec<Act>) {
-    let .Some(p) = d.peers.remove(from) else { return }
-    p.busy = false
-    if ack is .Some(a) {
-        p.its_life = a.life
-        p.acked = a.version
-        p.acked_at = sent
-        p.denies = a.denied.clone()
-    }
-    let more = ack is .Some(_) && p.acked != d.at
-    d.peers.insert(from, p)
-    if ack is .Some(_) { for name in d.mine.keys() { d.weigh(name, mut out) } }
+    let .Some(l) = d.links.remove(from) else { return }
+    l.busy = false
+    let .Some(a) = ack else { d.links.insert(from, l); return }
+    l.acked = a.version
+    l.acked_at = sent
+    l.denies = a.denied.clone()
+    let more = l.acked != d.at
+    d.links.insert(from, l)
+    for name in d.unsure(0) { d.weigh(name, mut out) }
     if more { d.beats(mut out) }
+}
+/// Its own names that have yet to start, or that it may not count on for longer than `within`.
+fn Desk.unsure(d: Desk, within: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let (names, all) = (d.mine.keys_view(), d.mine.values_view())
+    for i in 0..all.len { if all[i].entry.id is .None || (d.need > 1 && all[i].until <= d.now + within) { out.push(names[i].clone()) } }
+    out
 }
 
 /// Another machine says what has changed there.
@@ -268,16 +274,16 @@ pub fn Desk.hear(mut d: Desk, b: Beat) -> Ack {
         for c in b.changes {
             let _ = p.names.remove(c.name)
             if c.over != 0 { is_over(mut d, c.name, c.over) }
-            if c.what is .Some(e) { p.names.insert(c.name.clone(), e.clone()); if !p.denied.contains(c.name) { p.denied.push(c.name.clone()) } }
+            if c.what is .Some(e) { if e.id is .Some(_) && d.mine.get_view(c.name) is .Some(m) { if m.entry.id is .Some(_) && first(e, m.entry) { d.doubles.push(c.name.clone()) } }; p.names.insert(c.name.clone(), e.clone()); if !p.denied.contains(c.name) { p.denied.push(c.name.clone()) } }
         }
         p.version = b.upto
     }
     // The new ones, and those that were denied before.
     let still: Vec<str> = []
     for name in p.denied {
-        let .Some(e) = p.names.lookup(name) else { continue }
+        let .Some(e) = p.names.get_view(name) else { continue }
         // One that runs was granted by most, so nobody else can have it if that is needed.
-        let other = d.mine.contains(name) || d.peers.values().any({ q => is_there(d, q) && q.names.contains(name) && !q.denied.contains(name) })
+        let other = d.mine.contains(name) || d.peers.values_view().any({ q => is_there(d, q) && q.names.contains(name) && !q.denied.contains(name) })
         if other || (!d.ready && e.id is .None) { still.push(name.clone()) }
     }
     p.denied = still
@@ -291,20 +297,22 @@ pub fn Desk.lost(mut d: Desk, machine: u64) { if d.need <= 1 { d.forget(machine)
 fn Desk.forget(mut d: Desk, machine: u64) {
     let .Some(p) = d.peers.remove(machine) else { return }
     for (name, e) in p.names.entries() { lose(mut d, name, e) }
-    d.peers.insert(machine, Peer { its_life: p.its_life, acked: p.acked, acked_at: p.acked_at, denies: p.denies.clone(), busy: p.busy, sent: p.sent })
+    d.peers.insert(machine, Peer {})
 }
 
 /// Time has passed. `there`: the machines that there are.
 pub fn Desk.tick(mut d: Desk, now: u64, wall: u64, there: Vec<u64>, mut out: Vec<Act>) {
     d.now = std.num.max(d.now, now)
     d.wall = wall
-    for m in there { if m != d.me && !d.peers.contains(m) { d.peers.insert(m, Peer {}) } }
-    for (m, p) in d.peers.entries() {
-        if p.heard != 0 && !is_there(d, p) { d.forget(m) }
-        if p.heard == 0 && !p.busy && !there.contains(m) { let _ = d.peers.remove(m) }
+    for m in there { if m != d.me && !d.links.contains(m) { d.links.insert(m, Link {}); if !d.peers.contains(m) { d.peers.insert(m, Peer {}) } } }
+    for m in d.peers.keys() {
+        let (silent, heard) = if d.peers.get_view(m) is .Some(p) { (!is_there(d, p), p.heard != 0) } else { (true, false) }
+        if silent && heard { d.forget(m) }
+        if silent && !there.contains(m) { let _ = d.peers.remove(m); let _ = d.links.remove(m) }
     }
-    if !d.ready { d.ready = if d.need > 1 { d.now - d.woke > LEASE } else { d.peers.values().all({ p => p.heard != 0 }) || d.now - d.woke > 2_000 } }
-    for name in d.mine.keys() { d.weigh(name, mut out) }
+    if !d.ready { d.ready = if d.need > 1 { d.now - d.woke > LEASE } else { d.peers.values_view().all({ p => p.heard != 0 }) || d.now - d.woke > 2_000 } }
+    for name in std.mem.take(mut d.doubles) { d.weigh(name, mut out) }
+    for name in d.unsure(HOLD / 2) { d.weigh(name, mut out) }
     for (name, w) in d.wishes.entries() {
         if d.lookup(name) is .Some(e) { let _ = d.wishes.remove(name); for (tag, _) in w.tags { out.push(.Tell { tag, kind: e.kind, id: e.id }) }; continue }
         let w = w.clone()
@@ -315,7 +323,10 @@ pub fn Desk.tick(mut d: Desk, now: u64, wall: u64, there: Vec<u64>, mut out: Vec
         d.wishes.insert(name.clone(), w)
         d.pursue(name, mut out)
     }
-    for (name, g) in d.gone.entries() { if d.now - g.since > PAST { let _ = d.gone.remove(name); d.floor = std.num.max(d.floor, g.at) } }
-    for (name, x) in d.over.entries() { if d.now - x.1 > PAST { let _ = d.over.remove(name) } }
+    if d.now > d.swept + PAST / 60 {
+        d.swept = d.now
+        for (name, g) in d.gone.entries() { if d.now - g.since > PAST { let _ = d.gone.remove(name); d.floor = std.num.max(d.floor, g.at) } }
+        for (name, x) in d.over.entries() { if d.now - x.1 > PAST { let _ = d.over.remove(name) } }
+    }
     d.beats(mut out)
 }

@@ -44,7 +44,14 @@ pub service Trunks {
     fn one(s: Trunk) -> Id<Branchy> { s.one }
     fn fell(s: Trunk) -> u64 { s.fell }
 }
-@derive(Kinds) pub enum Wood { Leaves(Leaves.Msg), Ones(Ones.Msg), Alls(Alls.Msg), Rests(Rests.Msg), Trunks(Trunks.Msg) }
+@derive(bind.Pack) pub struct Poison { sum: u64 }
+@derive(Actor)
+pub service Poisons {
+    fn start(_me: Id<Poison>) -> Poison { Poison { sum: 0 } }
+    fn take(mut s: Poison, n: u64) { s.sum += n }
+    fn sum(s: Poison) -> u64 { s.sum }
+}
+@derive(Kinds) pub enum Wood { Poisons(Poisons.Msg), Leaves(Leaves.Msg), Ones(Ones.Msg), Alls(Alls.Msg), Rests(Rests.Msg), Trunks(Trunks.Msg) }
 
 /// Has the actor `who[0]` crash on the next `who[1]` messages it gets.
 layer Room.Frail(who: Vec<std.sync.Atomic<u64>>): Room needs { std.sys.Clock } {
@@ -58,6 +65,19 @@ layer Room.Frail(who: Vec<std.sync.Atomic<u64>>): Room needs { std.sys.Clock } {
     fn now() -> u64 { std.sys.Clock.now() }
     fn wall() -> u64 { std.time.wall_ns().to_u64() }
     fn fault(key: u64) -> bool { if key == read(who[0]) && read(who[1]) > 0 { lower(who[1], 1); return true }; false }
+}
+/// The same for every other one: for a message, and not for the start that comes before it is tried again.
+layer Room.Poisoned(who: Vec<std.sync.Atomic<u64>>): Room needs { std.sys.Clock } {
+    fn table(_n: u64) -> u64 { 0u64 }
+    fn done(_first: u64, _n: u64) {}
+    fn enter(_id: u64) {}
+    fn leave() {}
+    fn detach(_xs: [u8]) {}
+    fn adopt(_id: u64, _xs: [u8]) {}
+    fn kill(_id: u64) {}
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn wall() -> u64 { std.time.wall_ns().to_u64() }
+    fn fault(key: u64) -> bool { let n = read(who[1]); if key != read(who[0]) || n == 0 { return false }; lower(who[1], 1); n % 2 == 0 }
 }
 fn strike<S>(p: Pool<Wood>, who: Vec<std.sync.Atomic<u64>>, whom: Id<S>, times: u64) needs { std.tasks.Tasks } { settle(p); set(who[0], key_of(whom)); set(who[1], times) }
 
@@ -84,6 +104,21 @@ test "a parent has those start afresh that it should, and they stay who they are
             t
         }
         std.test.assert_eq(said, said == "11111 11111 11111 then 11211 00200 11200 1 true", true)
+    }
+}
+
+test "a message that always crashes its actor is given up, and what comes after it is not" {
+    let who = atomics(2)
+    provide { std.sys.Clock.Live, Room.Poisoned(who), std.tasks.Tasks = std.tasks.PoolTasks } {
+        let said = local(Limits { max: 1_000, retry: 3 }) { p: Pool<Wood> =>
+            let a = pool_start(p, Poisons.msg_start())
+            strike(p, who, a, 8)
+            pool_send(p, a, Poisons.msg_take(7))
+            pool_send(p, a, Poisons.msg_take(1))
+            settle(p)
+            "${if pool_ask(p, a, Poisons.msg_sum(), TEN) is .Got(n) { n } else { 99 }} ${pool_crashes(p)}"
+        }
+        std.test.assert_eq(said, said == "1 4", true)
     }
 }
 

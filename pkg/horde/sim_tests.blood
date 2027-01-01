@@ -97,7 +97,7 @@ fn step(mut w: Field) {
         let out: Vec<Act> = []
         // A question or a beat that is lost is given up after a while.
         if w.now % 2_000 == 0 {
-            for (m, p) in w.sites[i].desk.peers.entries() { if p.busy && w.now - p.sent >= 1_500 { w.sites[i].desk.acked(m, 0, .None, mut out) } }
+            for (m, p) in w.sites[i].desk.links.entries() { if p.busy && w.now - p.sent >= 1_500 { w.sites[i].desk.acked(m, 0, .None, mut out) } }
             for (name, x) in w.sites[i].desk.wishes.entries() { if x.asking { w.sites[i].desk.grown(name, 0, .None, mut out) } }
         }
         w.sites[i].desk.tick(w.now, w.now, [m for m in 1u64..SITES + 1], mut out)

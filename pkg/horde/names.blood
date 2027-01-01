@@ -52,7 +52,7 @@ pub service Names {
     fn list(s: Ledger) -> Vec<Named> {
         let all: Map<str, u64> = Map.new()
         for (name, m) in s.desk.mine.entries() { if m.entry.id is .Some(_) { all.insert(name.clone(), s.desk.me) } }
-        for (machine, p) in s.desk.peers.entries() { for (name, e) in p.names.entries() { if e.id is .Some(_) && !all.contains(name) { all.insert(name.clone(), machine) } } }
+        for machine in s.desk.peers.keys() { if s.desk.peers.get_view(machine) is .Some(p) { for (name, e) in p.names.entries() { if e.id is .Some(_) && !all.contains(name) { all.insert(name.clone(), machine) } } } }
         let out = [Named { name: name.clone(), machine } for (name, machine) in all.entries()]
         out.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
         out
@@ -84,10 +84,10 @@ pub service Names {
     /// Another machine says what has changed there.
     fn heard(mut s: Ledger, beat: Beat, mut ctx: actors.Context<Ledger>) -> Ack {
         if s.desk.life == 0 { return Ack { life: 0, version: 0, denied: [] } }
-        if !(s.desk.peers.lookup(beat.machine) is .Some(p) && p.life == beat.life) { ctx.watch(names(beat.machine), Names.msg_lost(beat.machine, beat.life)) }
+        if !(s.desk.peers.get_view(beat.machine) is .Some(p) && p.life == beat.life) { ctx.watch(names(beat.machine), Names.msg_lost(beat.machine, beat.life)) }
         s.desk.hear(beat)
     }
-    fn lost(mut s: Ledger, machine: u64, life: u64) { if s.desk.peers.lookup(machine) is .Some(p) { if p.life == life { s.desk.lost(machine) } } }
+    fn lost(mut s: Ledger, machine: u64, life: u64) { if s.desk.peers.get_view(machine) is .Some(p) { if p.life == life { s.desk.lost(machine) } } }
     fn acked(mut s: Ledger, reply: actors.Reply<Ack>, machine: u64, sent: u64, mut ctx: actors.Context<Ledger>) {
         let out: Vec<Act> = []
         s.desk.acked(machine, sent, if reply is .Got(a) { if a.life != 0 { Option<Ack>.Some(a.clone()) } else { .None } } else { .None }, mut out)
