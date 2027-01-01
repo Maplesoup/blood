@@ -3,12 +3,11 @@ namespace actors
 /// Shops and their customers are different kinds of actor, with a guild that looks after some of the shops.
 @derive(bind.Pack) pub struct Store { price: u64, count: u64, waiting: Vec<Id<Purchaser>>, note: str }
 @derive(bind.Pack) pub struct Purchaser { cash: u64, got: u64, called: u64, last: str }
-@derive(bind.Pack) pub struct Guild { fell: Vec<AnyId> }
+@derive(bind.Pack) pub struct Guild { fell: Vec<AnyId>, shops: Vec<Id<Store>> }
 
 @derive(Actor)
 pub service Outlet {
     fn start(me: Id<Store>) -> Store { Store { price: 5u64, count: me.number % 10u64, waiting: [], note: "" } }
-    fn family(me: Id<Store>) -> Family { if me.number < 50u64 { Family {} } else { Family { parent: .Some(any(Union.at(1, 1u64))) } } }
     fn supply(mut s: Store, count: u64, mut ctx: Context<Store>) {
         s.count += count
         for w in s.waiting { ctx.send(w, Client.msg_come("there is more of what you wanted, come and see")) }
@@ -39,15 +38,16 @@ pub service Client {
 
 @derive(Actor)
 pub service Union {
-    fn start(_me: Id<Guild>) -> Guild { Guild { fell: [] } }
-    fn family(_me: Id<Guild>) -> Family { Family { kids: [any(Outlet.at(1, 51u64)), any(Outlet.at(1, 52u64))], how: .All } }
+    fn start(_me: Id<Guild>, mut ctx: Context<Guild>) -> Guild { Guild { fell: [], shops: [ctx.start_child(Outlet.msg_start()) for _ in 0u64..2u64] } }
+    fn family() -> Family { Family { how: .All } }
+    fn shops(s: Guild) -> Vec<Id<Store>> { s.shops.clone() }
     fn child_fell(mut s: Guild, child: AnyId) { s.fell.push(child) }
     fn fell(s: Guild) -> Vec<AnyId> { s.fell.clone() }
 }
 
 @derive(Kinds) pub enum Square { Outlet(Outlet.Msg), Client { it: Client.Msg }, Union(Union.Msg) }
 
-/// Crashes the first handlers of 51, as many as `ill` says.
+/// Crashes the first handlers of those without a number, as many as `ill` says.
 layer Room.Once(ill: Vec<std.sync.Atomic<u64>>): Room needs { std.sys.Clock } {
     fn table(_n: u64) -> u64 { 0u64 }
     fn done(_first: u64, _n: u64) {}
@@ -58,7 +58,7 @@ layer Room.Once(ill: Vec<std.sync.Atomic<u64>>): Room needs { std.sys.Clock } {
     fn kill(_id: u64) {}
     fn now() -> u64 { std.sys.Clock.now() }
     fn wall() -> u64 { std.time.wall_ns().to_u64() }
-    fn fault(key: u64) -> bool { if key == 51u64 && read(ill[0u64]) > 0u64 { lower(ill[0u64], 1u64); return true }; false }
+    fn fault(key: u64) -> bool { if key > 1_000u64 && read(ill[0u64]) > 0u64 { lower(ill[0u64], 1u64); return true }; false }
 }
 
 const SOON: std.time.Duration = std.time.seconds(5)
@@ -86,15 +86,17 @@ test "a parent of one kind restarts kids of another" {
     provide { std.sys.Clock.Live, Room.Once(ill), std.tasks.Tasks = std.tasks.PoolTasks } {
         let (before, after_it, fell) = local(Limits {}) { town: Pool<Square> =>
             let _ = pool_start_as(town, 1u64, Union.msg_start())
-            for n in [51u64, 52u64] { let _ = pool_start_as(town, n, Outlet.msg_start()); pool_send(town, Outlet.at(1, n), Outlet.msg_supply(100u64)) }
-            let before = pool_ask(town, Outlet.at(1, 52u64), Outlet.msg_left(), SOON)
-            set(ill[0u64], 1u64)
-            pool_send(town, Outlet.at(1, 51u64), Outlet.msg_crash())
+            let shops = if pool_ask(town, Union.at(1, 1u64), Union.msg_shops(), SOON) is .Got(v) { v.clone() } else { [] }
+            for s in shops { pool_send(town, s, Outlet.msg_supply(100u64)) }
             settle(town)
-            (before, pool_ask(town, Outlet.at(1, 52u64), Outlet.msg_left(), SOON), pool_ask(town, Union.at(1, 1u64), Union.msg_fell(), SOON))
+            let before = pool_ask(town, shops[1], Outlet.msg_left(), SOON)
+            set(ill[0u64], 1u64)
+            pool_send(town, shops[0], Outlet.msg_crash())
+            settle(town)
+            (before, pool_ask(town, shops[1], Outlet.msg_left(), SOON), if pool_ask(town, Union.at(1, 1u64), Union.msg_fell(), SOON) is .Got(l) { "${l.len()} ${l.len() > 0u64 && l[0u64] == any(shops[0])}" } else { "none" })
         }
-        assert before is .Got(102) && after_it is .Got(2)
-        assert fell is .Got(l) && l.len() == 1u64 && l[0u64] == any(Outlet.at(1, 51u64))
+        assert before is .Got(b) && after_it is .Got(n) && b == n + 100u64
+        std.test.assert_eq(fell, fell == "1 true", true)
     }
 }
 

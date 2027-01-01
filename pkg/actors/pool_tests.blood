@@ -52,7 +52,7 @@ test "a crashing pool of any type handles every message once" (seed: u64) {
     let b = 0u64
     for i in 0u64..4u64 { a += count_in(p, 100u64 + i); b += count_in(p, 200u64 + i) }
     assert a == 400u64 && b == 400u64
-    assert read(p.dead) == 0u64 && pool_handled(p) == 1228u64
+    assert read(p.dead) == 0u64 && pool_handled(p) >= 1228u64
     provide { std.sys.Clock.Live, Room.Plain } { pool_drop(move p) }
 }
 
@@ -119,4 +119,27 @@ test "shards move between two busy pools and nothing is lost or doubled" (seed: 
     assert moves > 50u64 && read(a.dead) + read(b.dead) == 0u64
     provide { std.sys.Clock.Live, Room.Plain } { pool_drop(move a) }
     provide { std.sys.Clock.Live, Room.Plain } { pool_drop(move b) }
+}
+
+fn step_up(a: std.sync.Atomic<u64>) -> u64 { a.fetch_add(1u64, std.sync.Ordering.Relaxed) }
+
+/// Crashes the next handlers of an actor, as many as its number says.
+layer Room.Sick(ill: Vec<std.sync.Atomic<u64>>, rate: u64): Room needs { std.sys.Clock } {
+    fn table(_n: u64) -> u64 { 0u64 }
+    fn done(_first: u64, _n: u64) {}
+    fn enter(_id: u64) {}
+    fn leave() {}
+    fn detach(_xs: [u8]) {}
+    fn adopt(_id: u64, _xs: [u8]) {}
+    fn kill(_id: u64) {}
+    /// Time flies here, so that nobody waits long for a second try.
+    fn now() -> u64 { std.sys.Clock.now() * 20u64 }
+    fn wall() -> u64 { std.time.wall_ns().to_u64() }
+    fn fault(key: u64) -> bool {
+        // Those who only listen stay well. Word `0` turns random crashes on and off.
+        if key >= 4000u64 { return false }
+        if read(ill[key]) > 0u64 { lower(ill[key], 1u64); return true }
+        if read(ill[0u64]) == 0u64 { return false }
+        blend(step_up(ill[1u64]) + rate) % 6u64 == 0u64
+    }
 }

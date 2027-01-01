@@ -28,28 +28,19 @@ pub layer Room.Simulated(dials: Vec<std.sync.Atomic<u64>>): Room {
 pub fn sim_step<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, mut t: std.Tape, dials: Vec<std.sync.Atomic<u64>>, trouble: Trouble) -> bool needs { Room } {
     let lanes: Vec<u64> = []
     for i in 0u64..p.lanes.len() { let waits = p.lanes[i].with { mut d => d.len() }; if waits > 0u64 { lanes.push(i) } }
-    // A call for a family, and going on with what was begun, are the ward's two steps.
-    let wards = read(p.posted) > 0u64
-    let begun = p.wards.with { mut w => w.doing.len() }
-    let doing = begun > 0u64
-    let n = lanes.len() + (if wards { 1u64 } else { 0u64 }) + (if doing { 1u64 } else { 0u64 })
+    let n = lanes.len()
     if n == 0u64 || (read(p.pending) > 0u64 && bad_luck(mut t, trouble.slow)) { return sim_pass(p, dials) }
     let at = t.pick(n)
-    if at < lanes.len() {
-        let me = t.pick(p.workers)
-        let .Some(i) = take(p, lanes[at]) else { return true }
-        if bad_luck(mut t, trouble.crash) { set(dials[1u64], 1u64) }
-        let hold = NOBODY
-        let raw = raw_out(kit_new(p.births, me))
-        if turn(p, me, i, mut hold, mut raw) { recover(p, me, i) }
-        raw_drop(move raw)
-        set(dials[1u64], 0u64)
-        if hold != NOBODY { enqueue(p, me, hold) }
-        if peek(p.left[me * STEP]) > 0u64 { hand_out(p, me) }
-        return true
-    }
-    if wards && at == lanes.len() { if p.calls.try_recv() is .Ok(c) { p.wards.with { mut w => on_call(p, mut w, c) }; let _ = p.wards.with { mut w => tend(p, mut w) }; lower(p.posted, 1u64); return true } }
-    let _ = p.wards.with { mut w => tend(p, mut w) }
+    let me = t.pick(p.workers)
+    let .Some(i) = take(p, lanes[at]) else { return true }
+    if bad_luck(mut t, trouble.crash) { set(dials[1u64], 1u64) }
+    let hold = NOBODY
+    let raw = raw_out(kit_new(p.births, me))
+    if turn(p, me, i, mut hold, mut raw) { recover(p, me, i) }
+    raw_drop(move raw)
+    set(dials[1u64], 0u64)
+    if hold != NOBODY { enqueue(p, me, hold) }
+    if peek(p.left[me * STEP]) > 0u64 { hand_out(p, me) }
     true
 }
 
@@ -65,10 +56,7 @@ priv fn sim_pass<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pa
             return true
         }
     }
-    if read(p.unrest) == 0u64 { return false }
-    bump(dials[0u64], AGAIN_NS / 8u64)
-    let _ = p.wards.with { mut w => tend(p, mut w) }
-    true
+    false
 }
 
 /// Goes on until nothing is left to do, or answers `false` after `trouble.steps`.

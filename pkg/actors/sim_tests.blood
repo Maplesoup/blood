@@ -60,24 +60,20 @@ prop "sim: whoever asks hears of it once, though those asked crash" {
 }
 
 @trials(1000)
-prop "sim: a family is all up or all down, whoever falls when" {
+prop "sim: a tree is whole at rest, whoever crashes when" {
     let dials = sim_dials()
     provide { Room = Room.Simulated(dials) } {
-        let p: Pool<Folk.Msg> = pool_new<Folk.Msg>(100u64, 2u64, Limits { max: Gen.below(2u64), batch: if Gen.bool() { 1u64 } else { 64u64 } })
+        let p: Pool<Wood> = pool_new<Wood>(60u64, 2u64, Limits { max: Gen.below(3u64), batch: if Gen.bool() { 1u64 } else { 64u64 } })
         pool_open_all(p)
-        folk_start(p)
-        for _ in 0u64..Gen.below(30u64) { tell(p, key_in(1000u64 * (1u64 + Gen.below(3u64)) + Gen.below(5u64)), .add {}) }
-        assert sim_run(p, dials, Trouble { crash: 4u64, slow: 0u64 })
-        let (fallen, halted) = pool_down(p)
-        assert fallen == 0u64
-        assert halted == 0u64 || halted == pool_actors(p)
-        for sup in [1000u64, 2000u64, 3000u64] { add_all(p, sup) }
+        let top = pool_start_as(p, 1u64, Trunks.msg_start())
+        for _ in 0u64..1u64 + Gen.below(20u64) {
+            assert sim_run(p, dials, Trouble { crash: 5u64, slow: 3u64, steps: 100_000u64 })
+            if sim_ask(p, dials, top, Trunks.msg_one()) is .Got(mid) { if Gen.below(4u64) == 0u64 { pool_send(p, mid, Ones.msg_poke()) } else if move sim_ask(p, dials, mid, Ones.msg_kids()) is .Got(v) { for _ in 0u64..1u64 + Gen.below(4u64) { pool_send(p, v[Gen.below(5u64)], Leaves.msg_add()) } } }
+        }
         assert sim_run(p, dials, no_trouble())
-        assert pool_down(p).1 == halted || halted > 0u64
-        if halted > 0u64 { pool_revive(p, key_in(BOSS)); assert sim_run(p, dials, no_trouble()); assert pool_down(p) == (0u64, 0u64) }
-        for sup in [1000u64, 2000u64, 3000u64] { add_all(p, sup) }
-        assert sim_run(p, dials, no_trouble())
-        for sup in [1000u64, 2000u64, 3000u64] { for k in 1u64..5u64 { assert kin(p, sup + k).0 > 0u64 } }
+        let .Got(mid) = sim_ask(p, dials, top, Trunks.msg_one()) else { assert false; return }
+        assert kids_in(sim_ask(p, dials, mid, Ones.msg_kids())).len() == 5u64
+        assert pool_actors(p) == 7u64 && pool_quiet(p)
         pool_drop(move p)
     }
 }

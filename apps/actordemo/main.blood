@@ -3,30 +3,20 @@
 namespace actordemo
 
 /// An account: any type that can be packed will do.
-@derive(bind.Pack) pub struct Account { paid: u64, seen: u64, memo: str }
-
-const FAMILIES: u64 = 1_000_000u64
+@derive(bind.Pack) pub struct Account { paid: u64, seen: u64, memo: str, kids: Vec<actors.Id<Account>> = [] }
 
 /// Account `n`, when they are spread over machines 1 to `on`.
 fn account(n: u64, on: u64) -> actors.Id<Account> { Bank.at(n % on + 1u64, n) }
 /// Those of `0..n` that belong here.
 fn accounts_open<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, n: u64, on: u64) { for i in 0u64..n { if i % on + 1u64 == actors.machine(p) { let _ = actors.pool_start_as(p, i, Bank.msg_start()) } } }
-/// `n` families, parents first.
-fn families_open<M: actors.Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: actors.Pool<M>, n: u64) {
-    let _ = actors.pool_start_as(p, FAMILIES - 1u64, Bank.msg_start())
-    for f in 0u64..n { for k in 0u64..5u64 { let _ = actors.pool_start_as(p, FAMILIES + f * 10u64 + k, Bank.msg_start()) } }
-}
 
 @derive(actors.Actor)
 pub service Bank {
     fn start(_me: actors.Id<Account>) -> Account { Account { paid: 0u64, seen: 0u64, memo: "" } }
-    /// From `FAMILIES` on, tens look after four accounts each, which start afresh together, and one looks after all.
-    fn family(me: actors.Id<Account>) -> actors.Family {
-        if me.number < FAMILIES { return actors.Family {} }
-        let sup = me.number / 10u64 * 10u64
-        if me.number != sup { return actors.Family { parent: .Some(actors.any(Bank.at(me.machine(), sup))) } }
-        actors.Family { parent: .Some(actors.any(Bank.at(me.machine(), FAMILIES - 1u64))), kids: [actors.any(Bank.at(me.machine(), sup + 1u64)), actors.any(Bank.at(me.machine(), sup + 2u64)), actors.any(Bank.at(me.machine(), sup + 3u64)), actors.any(Bank.at(me.machine(), sup + 4u64))], how: .All }
-    }
+    /// The children of an account start afresh together.
+    fn family() -> actors.Family { actors.Family { how: .All, max: 1_000u64 } }
+    fn raise(mut s: Account, mut ctx: actors.Context<Account>) { for _ in 0u64..4u64 { let kid = ctx.start_child(Bank.msg_start()); ctx.send(kid, Bank.msg_pay(1u64)); s.kids.push(kid) } }
+    fn lose(s: Account, mut ctx: actors.Context<Account>) { ctx.send(s.kids[1], Bank.msg_bust(1000u64)) }
     fn pay(mut s: Account, amount: u64) { s.seen += 1u64; s.paid += amount }
     fn balance(s: Account) -> u64 { s.paid }
     /// What this account and `other` have together, which this one has to ask for first.
@@ -134,14 +124,12 @@ layer Tell: actors.Watch needs { Host } {
         actors.pool_open_all(p)
         scope {
             let r = fork { actors.pool_run(p) }
-            families_open(p, n)
-            for f in 0u64..n { for k in 1u64..5u64 { actors.pool_send(p, Bank.at(1u64, FAMILIES + f * 10u64 + k), Bank.msg_pay(1u64)) } }
+            for f in 0u64..n { let sup = actors.pool_start_as(p, f, Bank.msg_start()); actors.pool_send(p, sup, Bank.msg_raise()) }
             at_peace(p)
             let start = actors.Room.now()
-            for f in 0u64..n { actors.pool_send(p, Bank.at(1u64, FAMILIES + f * 10u64 + 2u64), Bank.msg_bust(1000u64)) }
+            for f in 0u64..n { actors.pool_send(p, Bank.at(1u64, f), Bank.msg_lose()) }
             at_peace(p)
             Host.say(19u64, n, actors.Room.now() - start)
-            Host.say(18u64, actors.pool_down(p).0, actors.pool_down(p).1)
             Host.say(20u64, actors.pool_sum(p, paid_of) ?? 9u64, 0u64)
             actors.pool_halt(p)
             std.tasks.Task.join_ok(move r)
@@ -152,7 +140,7 @@ layer Tell: actors.Watch needs { Host } {
 
 priv fn at_peace(p: actors.Pool<Bank.Msg>) needs { std.sys.Clock } {
     let n = 0u64
-    while n < 3u64 { n = if actors.pool_quiet(p) && actors.pool_calm(p) { n + 1u64 } else { 0u64 }; std.sys.Clock.sleep(std.time.nanos(20_000)) }
+    while n < 3u64 { n = if actors.pool_quiet(p) { n + 1u64 } else { 0u64 }; std.sys.Clock.sleep(std.time.nanos(20_000)) }
 }
 
 /// `n` accounts save themselves, each content to wait `wait` milliseconds; then one of each kind of trouble; then hops while every I/O worker is stuck.
@@ -240,7 +228,7 @@ priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(n * 1_000_000u64) }
 }
 
 /// Serves as node 1 of machine `node`, with its part of the accounts of `on` machines: `ON` and `ACCOUNTS`. With `payments`, sends that many to `accounts` accounts once `wait` nodes are up.
-@export("demo_node") pub fn demo_node(node: u64, epoch: u64, addr: u64, seed_node: u64, seed_addr: u64, wait: u64, payments: u64, accounts: u64, asks: u64, families: u64, hops: u64) {
+@export("demo_node") pub fn demo_node(node: u64, epoch: u64, addr: u64, seed_node: u64, seed_addr: u64, wait: u64, payments: u64, accounts: u64, asks: u64, hops: u64) {
     provide { Host, actors.RegionSys, actors.Room.Regions, Tell, actors.Past.None, std.sys.Net.Live, std.sys.Poll.Live, std.sys.SystemFs, std.sys.Clock.Live, Disk.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let p: actors.Pool<Branch> = actors.pool_new<Branch>(50_000u64, 2u64, actors.Limits { spin: std.time.nanos(Host.knob(0u64)) })
         let w = actors.wire_new(actors.NodeSpec { node: node * 4u64 - 3u64, epoch, addr, seed_node: if seed_node == 0u64 { 0u64 } else { seed_node * 4u64 - 3u64 }, seed_addr })
@@ -259,7 +247,6 @@ priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(n * 1_000_000u64) }
                 accounts_open(p, std.num.max(Host.knob(7u64), 1u64), on)
                 let sent = payments == 0u64
                 let told = (0u64, 0u64, 0u64)
-                let lying = (0u64, 0u64)
                 while true {
                     try { std.tasks.sleep(std.time.millis(100))? } catch { std.tasks.Cancelled { .. } => break }
                     if !sent && actors.wire_alive(w) >= wait && actors.wire_holds(w) > 0u64 {
@@ -300,16 +287,6 @@ priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(n * 1_000_000u64) }
                             }
                             Host.say(22u64, Host.knob(4u64), last.0 - from)
                         }
-                        if families > 0u64 {
-                            families_open(p, families)
-                            // Each of the four is paid a number of its own, so that the sum tells how many of each still have it.
-                            for f in 0u64..families { let amount = 1u64; for k in 1u64..5u64 { actors.pool_send(p, Bank.at(node, FAMILIES + f * 10u64 + k), Bank.msg_pay(amount)); amount *= 2048u64 } }
-                            try { std.tasks.sleep(std.time.seconds(2))? } catch { std.tasks.Cancelled { .. } => break }
-                            for f in 0u64..families { actors.pool_send(p, Bank.at(node, FAMILIES + f * 10u64 + 2u64), Bank.msg_bust(1000u64)) }
-                            Host.say(17u64, families, 0u64)
-                            try { std.tasks.sleep(std.time.seconds(8))? } catch { std.tasks.Cancelled { .. } => break }
-                            for f in 0u64..families { for k in 1u64..5u64 { actors.pool_send(p, Bank.at(node, FAMILIES + f * 10u64 + k), Bank.msg_pay(2048u64 * 2048u64 * 2048u64 * 2048u64)) } }
-                        }
                         if asks > 0u64 {
                             try { std.tasks.sleep(std.time.seconds(3))? } catch { std.tasks.Cancelled { .. } => break }
                             // Half ask for a slow job, half to be woken: each is worth 1 when its answer comes.
@@ -317,8 +294,6 @@ priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(n * 1_000_000u64) }
                             Host.say(16u64, asks, 0u64)
                         }
                     }
-                    let down = actors.pool_down(p)
-                    if down != lying { lying = down; Host.say(18u64, down.0, down.1) }
                     if actors.pool_sum(p, paid_in) is .Some(paid) {
                         let now = (actors.wire_holds(w), actors.pool_actors(p), paid)
                         if now != told { told = now; Host.say(7u64, now.0, now.1); Host.say(8u64, paid, actors.pool_handled(p)) }

@@ -142,14 +142,19 @@ priv fn plan_actor(s: std.meta.Schema) -> (std.meta.Ty, Vec<Op>) fails { std.met
         let name = o.sig.name
         let ps = o.sig.params
         if name == "start" || name == "family" {
-            if ps.len() == 0u64 || !is_own_id(s, ps[0].ty, st) || (name == "family" && ps.len() != 1u64) { fail no(name, "`$name` takes `me: actors.Id<State>` first, where `State` is what `start` returns, and only `start` may take more") }
+            if name == "family" && ps.len() > 0u64 { fail no(name, "`family` takes nothing: it says how any actor of this kind looks after the children that it starts with `ctx.start_child`") }
+            if name == "start" && (ps.len() == 0u64 || !is_own_id(s, ps[0].ty, st)) { fail no(name, "`start` takes `me: actors.Id<State>` first, where `State` is what it returns") }
             if name == "start" {
                 let parts: Vec<Part> = []
                 let args: Vec<(u64, std.meta.Convention)> = []
                 for i in 1u64..ps.len() {
-                    if std.meta.is_instance(s, ps[i].ty, "actors.Context", 1u64) { fail no(name, "`start` cannot send: it takes `me` and what the actor begins with. What it is to do first goes in `fn started(mut s: State, mut ctx: actors.Context<State>)`") }
+                    if std.meta.is_instance(s, ps[i].ty, "actors.Context", 1u64) {
+                        if !std.meta.is_inout(ps[i].convention) { fail no(name, "write `mut ${ps[i].name}: actors.Context<..>` in `start`") }
+                        if !of_state(s, ps[i].ty, "actors.Context", st) { fail no(name, "`${ps[i].name}` of `start` is an `actors.Context<State>`, where `State` is what `start` returns") }
+                        args.push((CTX, ps[i].convention)); continue
+                    }
                     if reply_in(s, ps[i].ty) is .Some(_) { fail no(name, "`start` gets no answers") }
-                    args.push((i - 1u64, ps[i].convention))
+                    args.push((parts.len(), ps[i].convention))
                     parts.push(part_of(s, name, ps[i])?)
                 }
                 out.push(Op { name: name.clone(), role: .Begin, parts, args, ret: o.sig.return_type, ret_kind: .Packed, state: .Read })
@@ -189,7 +194,6 @@ priv fn plan_actor(s: std.meta.Schema) -> (std.meta.Ty, Vec<Op>) fails { std.met
             if role != .Told || parts.len() != 1u64 || !is_named(s, parts[0].ty, "actors.AnyId") { fail no(name, "`child_fell` takes the state and `child: actors.AnyId`, and returns nothing") }
             role = .ChildFell
         }
-        if name == "started" && (role != .Told || parts.len() != 0u64) { fail no(name, "`started` is called once the actor has been started: it takes the state and `mut ctx: actors.Context<State>`, and returns nothing. What it is to know goes to `start`") }
         out.push(Op { name: name.clone(), role, parts, args, ret, ret_kind: kind_of(s, ret), state: ps[0].convention, later, answers })
     }
     (st, out)
@@ -455,7 +459,7 @@ priv fn protocol_impl(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.I
     // family
     let has_family = false
     for o in ops { if o.role == .Family { has_family = true } }
-    let fam = if has_family { let mine2 = own_id(mut b, u, p0)?; let f = member(mut b, u.s.target, "family", [], [rd(mine2)]); with_bodies(mut b, bodies, f) } else { run_fn(mut b, u.s, "actors.no_family", [], [])? }
+    let fam = if has_family { let f = member(mut b, u.s.target, "family", [], []); with_bodies(mut b, bodies, f) } else { run_fn(mut b, u.s, "actors.no_family", [], [])? }
     fns.push(std.meta.ImplFn { name: "family", overflow: .Default, body: fam })
     // child_fell
     let opt = use_of(u.s, "std.Option")?
@@ -465,13 +469,6 @@ priv fn protocol_impl(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.I
         let kid = run_fn(mut b, u.s, "actors.any_at", [], [rd(p1)])?
         let m = variant(mut b, u.msg, o.name, [init(o.parts[0].name, kid)])
         fell = std.meta.push_expr(mut b, .EnumInit { ty: opt, type_args: [u.msg_ty], variant: "Some", fields: [init("value", m)] })
-    }
-    // No child is 0: that is for `started`.
-    for o in ops {
-        if o.name != "started" { continue }
-        let m = variant(mut b, u.msg, o.name, [])
-        let begun = std.meta.push_expr(mut b, .EnumInit { ty: opt, type_args: [u.msg_ty], variant: "Some", fields: [init("value", m)] })
-        fell = choose(mut b, p1, [numbered_arm(mut b, 0u64, begun), anything(mut b, fell)])
     }
     fns.push(std.meta.ImplFn { name: "child_fell", overflow: .Default, body: fell })
     let k2 = number(mut b, u.kind)
@@ -682,12 +679,23 @@ priv fn before_start(mut b: std.meta.Builder, u: U, ops: Vec<Op>) -> std.meta.Ex
         if o.role == .Begin {
             let me = std.meta.param(mut b, 1u32)
             let args: Vec<std.meta.CallArg> = [rd(own_id(mut b, u, me)?)]
-            for (what, how) in o.args { args.push(by(how, spot(mut b, "m_${o.parts[what].name}"))) }
+            let sends = false
+            for (what, how) in o.args { if what == CTX { sends = true; args.push(by(how, spot(mut b, "o__"))) } else { args.push(by(how, spot(mut b, "m_${o.parts[what].name}"))) } }
             let c = member(mut b, u.s.target, o.name, [], args)
             let made = run_fn(mut b, u.s, "actors.state_of", [u.state], [mv(c)])?
             let st = variant(mut b, u.msg, "state__", [init("it", made)])
             let s = std.meta.param(mut b, 0u32)
             let put = assign(mut b, s, st)
+            if sends {
+                let me2 = std.meta.param(mut b, 1u32)
+                let out = std.meta.param(mut b, 3u32)
+                let out_ty = ty(mut b, use_of(u.s, "actors.Context")?, [u.state])
+                let new = run_fn(mut b, u.s, "actors.new_context", [u.state], [rd(me2), io(out)])?
+                let ol = spot(mut b, "o__")
+                let close = run_fn(mut b, u.s, "actors.close_context", [u.state], [mv(ol), io(out)])?
+                let both = seq(mut b, [put], close)
+                put = let_in(mut b, "o__", out_ty, new, both)
+            }
             arms.push(message_arm(mut b, u, o.name, field_names(o), put))
         }
         if owes(o) {

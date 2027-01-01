@@ -85,10 +85,9 @@ prop "the pretended world knows of ends too" {
     w.check(w.look(inn, Inns.msg_told()) == [13, 13, 0, 3], "that all guests are gone,")
 }
 
-@derive(bind.Pack) pub struct Lamp { rings: u64, first: bool }
+@derive(bind.Pack) pub struct Lamp { rings: u64 }
 @derive(Actor) priv service Lamps {
-    fn start(_me: Id<Lamp>, n: u64) -> Lamp { Lamp { rings: n, first: true } }
-    fn started(mut s: Lamp, mut ctx: Context<Lamp>) { s.rings *= 10; ctx.after(std.time.millis(1), Lamps.msg_ring()) }
+    fn start(_me: Id<Lamp>, n: u64, mut ctx: Context<Lamp>) -> Lamp { ctx.after(std.time.millis(1), Lamps.msg_ring()); Lamp { rings: n * 10 } }
     fn ring(mut s: Lamp, mut ctx: Context<Lamp>) { s.rings += 1; if s.rings % 10 < 5 { ctx.after(std.time.millis(1), Lamps.msg_ring()) } }
     fn rings(s: Lamp) -> u64 { s.rings }
 }

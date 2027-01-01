@@ -11,7 +11,7 @@ pub shareable service Hands {
     fn seed(s: actors.AnyStart) -> Option<Vec<u8>>
     /// Starts it, unless it did that for the same `claim` before.
     fn sow(name: str, claim: u64, kind: u64, wall: u64, seed: Vec<u8>) -> Option<actors.AnyId>
-    fn forget(name: str)  -> bool
+    fn forget(name: str) -> bool
     /// Who this machine is from now on, if nobody has said so before, and what it has.
     fn held(life: u64) -> Held
     /// What was started before this release took over, in the words of this one.

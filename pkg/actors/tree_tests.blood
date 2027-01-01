@@ -1,36 +1,53 @@
 namespace actors
 
-/// Boss 9 looks after 1000, 2000 and 3000, which look after four each in their own ways.
-@derive(bind.Pack) pub struct Kin { count: u64, heard: u64 }
-const BOSS: u64 = 9u64
-const LONG: std.time.Duration = std.time.seconds(1_000)
-
+/// A branch has five leaves, and who has the branches has three of them, each with a way of its own: see [[How]].
+@derive(bind.Pack) pub struct Leafy { count: u64, n: u64 }
 @derive(Actor)
-pub service Folk {
-    fn start(_me: Id<Kin>) -> Kin { Kin { count: 0u64, heard: 0u64 } }
-    fn add(mut s: Kin) { s.count += 1u64 }
-    fn child_fell(mut s: Kin, child: AnyId) { s.heard += child.number }
-    fn count(s: Kin) -> u64 { s.count }
-    fn family(me: Id<Kin>) -> Family {
-        let key = me.number
-        if key == BOSS { return Family { kids: [fo(1000u64), fo(2000u64), fo(3000u64)], max: 2u64, window: LONG } }
-        if key < 1000u64 || key >= 4000u64 { return Family {} }
-        let sup = key / 1000u64 * 1000u64
-        if key != sup { return Family { parent: .Some(fo(sup)) } }
-        Family { parent: .Some(fo(BOSS)), kids: [fo(sup + 1u64), fo(sup + 2u64), fo(sup + 3u64), fo(sup + 4u64)], how: if sup == 1000u64 { .One } else if sup == 2000u64 { .All } else { .Rest }, max: 3u64, window: LONG }
-    }
+pub service Leaves {
+    fn start(_me: Id<Leafy>, n: u64) -> Leafy { Leafy { count: 0, n } }
+    fn add(mut s: Leafy) { s.count += 1 }
+    fn count(s: Leafy) -> u64 { s.count }
 }
+@derive(bind.Pack) pub struct Branchy { kids: Vec<Id<Leafy>>, fell: Vec<AnyId>, rings: u64 }
+fn branch<S>(mut ctx: Context<S>) -> Branchy { Branchy { kids: [ctx.start_child(Leaves.msg_start(n)) for n in 0u64..5u64], fell: [], rings: 0 } }
+@derive(Actor)
+pub service Ones {
+    fn start(_me: Id<Branchy>, _n: u64, mut ctx: Context<Branchy>) -> Branchy { ctx.after(std.time.millis(1_200), Ones.msg_ring()); branch(mut ctx) }
+    fn family() -> Family { Family { max: 3, window: std.time.seconds(1_000) } }
+    fn ring(mut s: Branchy) { s.rings += 1 }
+    fn child_fell(mut s: Branchy, child: AnyId) { s.fell.push(child) }
+    fn poke(_s: Branchy) {}
+    fn kids(s: Branchy) -> Vec<Id<Leafy>> { s.kids.clone() }
+    fn fell(s: Branchy) -> Vec<AnyId> { s.fell.clone() }
+    fn rings(s: Branchy) -> u64 { s.rings }
+}
+@derive(bind.Pack) pub struct Bushy { it: Branchy }
+@derive(Actor)
+pub service Alls {
+    fn start(_me: Id<Bushy>, mut ctx: Context<Bushy>) -> Bushy { Bushy { it: branch(mut ctx) } }
+    fn family() -> Family { Family { how: .All, max: 1_000 } }
+    fn kids(s: Bushy) -> Vec<Id<Leafy>> { s.it.kids.clone() }
+}
+@derive(bind.Pack) pub struct Viney { it: Branchy }
+@derive(Actor)
+pub service Rests {
+    fn start(_me: Id<Viney>, mut ctx: Context<Viney>) -> Viney { Viney { it: branch(mut ctx) } }
+    fn family() -> Family { Family { how: .Rest, max: 1_000 } }
+    fn kids(s: Viney) -> Vec<Id<Leafy>> { s.it.kids.clone() }
+}
+@derive(bind.Pack) pub struct Trunk { one: Id<Branchy>, fell: u64 }
+@derive(Actor)
+pub service Trunks {
+    fn start(_me: Id<Trunk>, mut ctx: Context<Trunk>) -> Trunk { Trunk { one: ctx.start_child(Ones.msg_start(1)), fell: 0 } }
+    fn family() -> Family { Family { max: 2, window: std.time.seconds(1_000) } }
+    fn child_fell(mut s: Trunk, child: AnyId) { s.fell += if any(s.one) == child { 1 } else { 100 } }
+    fn one(s: Trunk) -> Id<Branchy> { s.one }
+    fn fell(s: Trunk) -> u64 { s.fell }
+}
+@derive(Kinds) pub enum Wood { Leaves(Leaves.Msg), Ones(Ones.Msg), Alls(Alls.Msg), Rests(Rests.Msg), Trunks(Trunks.Msg) }
 
-/// To the pool, the actor with this number.
-fn key_in(n: u64) -> u64 { key_of(Folk.at(1, n)) }
-/// Everybody there is, parents first.
-fn folk_start(p: Pool<Folk.Msg>) { for n in [BOSS, 1000u64, 2000, 3000] { let _ = pool_start_as(p, n, Folk.msg_start()) }; for sup in [1000u64, 2000, 3000] { for k in 1u64..5u64 { let _ = pool_start_as(p, sup + k, Folk.msg_start()) } } }
-fn fo(n: u64) -> AnyId { any(Folk.at(1, n)) }
-
-fn step_up(a: std.sync.Atomic<u64>) -> u64 { a.fetch_add(1u64, std.sync.Ordering.Relaxed) }
-
-/// Crashes the next handlers of an actor, as many as its number says.
-layer Room.Sick(ill: Vec<std.sync.Atomic<u64>>, rate: u64): Room needs { std.sys.Clock } {
+/// Has the actor `who[0]` crash on the next `who[1]` messages it gets.
+layer Room.Frail(who: Vec<std.sync.Atomic<u64>>): Room needs { std.sys.Clock } {
     fn table(_n: u64) -> u64 { 0u64 }
     fn done(_first: u64, _n: u64) {}
     fn enter(_id: u64) {}
@@ -38,259 +55,143 @@ layer Room.Sick(ill: Vec<std.sync.Atomic<u64>>, rate: u64): Room needs { std.sys
     fn detach(_xs: [u8]) {}
     fn adopt(_id: u64, _xs: [u8]) {}
     fn kill(_id: u64) {}
-    /// Time flies here, so that nobody waits long for a second try.
-    fn now() -> u64 { std.sys.Clock.now() * 20u64 }
+    fn now() -> u64 { std.sys.Clock.now() }
     fn wall() -> u64 { std.time.wall_ns().to_u64() }
-    fn fault(key: u64) -> bool {
-        // Those who only listen stay well. Word `0` turns random crashes on and off.
-        if key >= 4000u64 { return false }
-        if read(ill[key]) > 0u64 { lower(ill[key], 1u64); return true }
-        if read(ill[0u64]) == 0u64 { return false }
-        blend(step_up(ill[1u64]) + rate) % 6u64 == 0u64
-    }
+    fn fault(key: u64) -> bool { if key == read(who[0]) && read(who[1]) > 0 { lower(who[1], 1); return true }; false }
 }
+fn strike<S>(p: Pool<Wood>, who: Vec<std.sync.Atomic<u64>>, whom: Id<S>, times: u64) needs { std.tasks.Tasks } { settle(p); set(who[0], key_of(whom)); set(who[1], times) }
 
-fn kin(p: Pool<Folk.Msg>, key: u64) -> (u64, u64, u64) {
-    let i = place_of(p, key_in(key))
-    if i == NOBODY { return (0u64, 0u64, LIVE) }
-    let seat = Mailbox.swap_own<Mail<Folk.Msg>, Option<Seat<Folk.Msg>>>(p.slots[i].mail, .None)
-    let (a, b) = if seat is .Some(s) && s.state is .state__ { it } { (it[0u64].count, it[0u64].heard) } else { (0u64, 0u64) }
-    let _ = Mailbox.swap_own<Mail<Folk.Msg>, Option<Seat<Folk.Msg>>>(p.slots[i].mail, move seat)
-    (a, b, read(p.slots[i].what))
-}
+const TEN: std.time.Duration = std.time.seconds(10)
+fn counted_in(p: Pool<Wood>, kids: Vec<Id<Leafy>>) -> str needs { Room } { let t = ""; for k in kids { t.push(match pool_ask(p, k, Leaves.msg_count(), TEN) { .Got(n) => "$n", .Down => "-", .TooLate => "?" }) }; t }
+fn kids_in(r: Reply<Vec<Id<Leafy>>>) -> Vec<Id<Leafy>> { if r is .Got(v) { v.clone() } else { [] } }
+fn feed(p: Pool<Wood>, kids: Vec<Id<Leafy>>) { for k in kids { pool_send(p, k, Leaves.msg_add()) } }
 
-fn calm(p: Pool<Folk.Msg>) needs { std.tasks.Tasks } {
-    let n = 0u64
-    while n < 3u64 { n = if pool_quiet(p) && pool_calm(p) { n + 1u64 } else { 0u64 }; nap(50_000u64) }
-}
-
-/// One of everybody's counts in family `sup`, in order.
-fn counts(p: Pool<Folk.Msg>, sup: u64) -> str { "${kin(p, sup + 1u64).0} ${kin(p, sup + 2u64).0} ${kin(p, sup + 3u64).0} ${kin(p, sup + 4u64).0}" }
-fn add_all(p: Pool<Folk.Msg>, sup: u64) { for k in 1u64..5u64 { tell(p, key_in(sup + k), .add {}) } }
-
-test "each parent restarts the kids it should, and no other" (seed: u64) {
-    let _ = seed
-    let p: Pool<Folk.Msg> = provide { std.sys.Clock.Live, Room.Plain } { pool_new<Folk.Msg>(100u64, 2u64, Limits { max: 1u64 }) }
-    let ill = atomics(4000u64)
-    pool_open_all(p)
-    provide { std.sys.Clock.Live, Room.Sick(ill, 0u64), std.tasks.Tasks = std.tasks.PoolTasks } {
-        scope {
-            let r = fork { pool_run(p) }
-            folk_start(p)
-            for sup in [1000u64, 2000u64, 3000u64] { add_all(p, sup); add_all(p, sup) }
-            calm(p)
-            // One crash is a kid's own business where only it is restarted.
-            set(ill[1002u64], 1u64)
-            tell(p, key_in(1002u64), .add {})
-            calm(p)
-            assert counts(p, 1000u64) == "2 0 2 2" && kin(p, 1000u64).1 == 0u64
-            // The second makes it fall. What waits behind the message that did it is kept.
-            set(ill[1002u64], 1u64)
-            for _ in 0u64..6u64 { tell(p, key_in(1002u64), .add {}) }
-            calm(p)
-            assert counts(p, 1000u64) == "2 5 2 2" && kin(p, 1000u64).1 == 1002u64
-            set(ill[2002u64], 1u64)
-            set(ill[3003u64], 1u64)
-            for _ in 0u64..3u64 { tell(p, key_in(2002u64), .add {}); tell(p, key_in(3003u64), .add {}) }
-            calm(p)
-            assert counts(p, 2000u64) == "0 2 0 0"
-            assert counts(p, 3000u64) == "2 2 2 0"
-            assert pool_down(p) == (0u64, 0u64) && read(p.dead) == 4u64
-            pool_halt(p)
-            std.tasks.Task.join_ok(move r)
+test "a parent has those start afresh that it should, and they stay who they are" {
+    let limits = Limits { max: 1, retry: 1 }
+    let who = atomics(2)
+    provide { std.sys.Clock.Live, Room.Frail(who), std.tasks.Tasks = std.tasks.PoolTasks } {
+        let said = local(limits) { p: Pool<Wood> =>
+            let (a, b, c) = (pool_start(p, Ones.msg_start(0)), pool_start(p, Alls.msg_start()), pool_start(p, Rests.msg_start()))
+            let (ka, kb, kc) = (kids_in(pool_ask(p, a, Ones.msg_kids(), TEN)), kids_in(pool_ask(p, b, Alls.msg_kids(), TEN)), kids_in(pool_ask(p, c, Rests.msg_kids(), TEN)))
+            feed(p, ka); feed(p, kb); feed(p, kc)
+            settle(p)
+            let t = "${counted_in(p, ka)} ${counted_in(p, kb)} ${counted_in(p, kc)}"
+            // First with the message, which is tried again, and then as it starts again.
+            for k in [ka[2], kb[2], kc[2]] { strike(p, who, k, 2); pool_send(p, k, Leaves.msg_add()); pool_send(p, k, Leaves.msg_add()) }
+            settle(p)
+            t.push(" then ${counted_in(p, ka)} ${counted_in(p, kb)} ${counted_in(p, kc)}")
+            if pool_ask(p, a, Ones.msg_fell(), TEN) is .Got(v) { t.push(" ${v.len()} ${v.len() > 0 && v[0] == any(ka[2])}") }
+            t
         }
+        std.test.assert_eq(said, said == "11111 11111 11111 then 11211 00200 11200 1 true", true)
     }
-    provide { std.sys.Clock.Live, Room.Plain } { pool_drop(move p) }
 }
 
-test "falls that come too often go up, to the top if need be, and it can all be brought back" (seed: u64) {
-    let _ = seed
-    let p: Pool<Folk.Msg> = provide { std.sys.Clock.Live, Room.Plain } { pool_new<Folk.Msg>(100u64, 2u64, Limits { max: 0u64 }) }
-    let ill = atomics(4000u64)
-    pool_open_all(p)
-    provide { std.sys.Clock.Live, Room.Sick(ill, 0u64), std.tasks.Tasks = std.tasks.PoolTasks } {
-        scope {
-            let r = fork { pool_run(p) }
-            folk_start(p)
-            for sup in [1000u64, 2000u64, 3000u64] { add_all(p, sup) }
-            calm(p)
-            for turn in 0u64..3u64 {
-                assert counts(p, 2000u64) == "1 1 1 1"
-                // Three falls the parent of 1001 puts right. With the fourth it falls itself, and its own restarts it.
-                for k in 0u64..4u64 { set(ill[1001u64], 1u64); tell(p, key_in(1001u64), .add {}); calm(p); if k < 3u64 { assert kin(p, 1000u64).1 == 1001u64 * (k + 1u64) } }
-                if turn < 2u64 {
-                    assert pool_down(p) == (0u64, 0u64) && counts(p, 1000u64) == "0 0 0 0" && kin(p, 1000u64).1 == 0u64
-                    assert kin(p, BOSS).1 == 1000u64 * (turn + 1u64)
-                    add_all(p, 1000u64)
-                    calm(p)
-                    assert counts(p, 1000u64) == "1 1 1 1"
-                }
+test "a parent that crashes or is stopped takes its children along, and begins again" {
+    let who = atomics(2)
+    provide { std.sys.Clock.Live, Room.Frail(who), std.tasks.Tasks = std.tasks.PoolTasks } {
+        let said = local(Limits { max: 1_000, retry: 0 }) { p: Pool<Wood> =>
+            let a = pool_start(p, Ones.msg_start(0))
+            let one = kids_in(pool_ask(p, a, Ones.msg_kids(), TEN))
+            strike(p, who, a, 1)
+            pool_send(p, a, Ones.msg_poke())
+            let two = kids_in(pool_ask(p, a, Ones.msg_kids(), TEN))
+            settle(p)
+            let t = "${counted_in(p, one)} ${counted_in(p, two)}"
+            // Of both lives only the timer of this one rings.
+            while pool_ask(p, a, Ones.msg_rings(), TEN) is .Got(0) { nap(1_000_000) }
+            nap(50_000_000)
+            t.push(if pool_ask(p, a, Ones.msg_rings(), TEN) is .Got(1) { " once" } else { " twice" })
+            call(p, .Stop { key: key_of(a) })
+            settle(p)
+            t.push(" ${counted_in(p, two)} ${pool_actors(p)}")
+            t
+        }
+        std.test.assert_eq(said, said == "----- 00000 once ----- 0", true)
+    }
+}
+
+test "children that fall too often have their parent fall, and the one above hears of it" {
+    let who = atomics(2)
+    provide { std.sys.Clock.Live, Room.Frail(who), std.tasks.Tasks = std.tasks.PoolTasks } {
+        let said = local(Limits { max: 0, retry: 0 }) { p: Pool<Wood> =>
+            let top = pool_start(p, Trunks.msg_start())
+            let .Got(mid) = pool_ask(p, top, Trunks.msg_one(), TEN) else { return "nobody" }
+            let t = ""
+            for _ in 0u64..3u64 {
+                let kids = kids_in(pool_ask(p, mid, Ones.msg_kids(), TEN))
+                // Three it puts up with.
+                for _ in 0u64..3u64 { strike(p, who, kids[0], 1); pool_send(p, kids[0], Leaves.msg_add()) }
+                settle(p)
+                t.push("${pool_ask(p, mid, Ones.msg_fell(), TEN) is .Got(v) && v.len() == 3}".clone())
+                strike(p, who, kids[0], 1)
+                pool_send(p, kids[0], Leaves.msg_add())
+                settle(p)
+                t.push(" ${counted_in(p, kids)} ${if pool_ask(p, top, Trunks.msg_fell(), TEN) is .Got(n) { n } else { 99 }} ")
             }
-            // The boss's own limit is two. Now nobody is up, nor comes up when spoken to.
-            assert pool_down(p) == (0u64, 16u64) && read(p.stops) == 1u64
-            let dead = read(p.dead)
-            for sup in [1000u64, 2000u64, 3000u64] { add_all(p, sup) }
-            calm(p)
-            assert read(p.dead) == dead + 12u64 && counts(p, 3000u64) == "0 0 0 0" && pool_down(p) == (0u64, 16u64)
-            pool_revive(p, key_in(BOSS))
-            calm(p)
-            assert pool_down(p) == (0u64, 0u64)
-            for sup in [1000u64, 2000u64, 3000u64] { add_all(p, sup) }
-            calm(p)
-            for sup in [1000u64, 2000u64, 3000u64] { assert counts(p, sup) == "1 1 1 1" }
-            pool_halt(p)
-            std.tasks.Task.join_ok(move r)
+            // With the third the top one has fallen itself. It has nobody, so it begins again after a moment.
+            for _ in 0u64..100u64 { if pool_ask(p, top, Trunks.msg_one(), TEN) is .Got(x) && x != mid { t.push("new"); break }; nap(50_000_000) }
+            t
         }
+        std.test.assert_eq(said, said == "true ----- 1 true ----- 2 true ----- 0 new", true)
     }
-    provide { std.sys.Clock.Live, Room.Plain } { pool_drop(move p) }
 }
 
-/// Carries letters and calls to the pool that has the shard. Loses one call in `lose`.
-fn ferry_kin(from: Pool<Folk.Msg>, to: Pool<Folk.Msg>, mut x: u64, lose: u64) -> u64 {
-    let n = 0u64
-    let batch: Vec<Mail<Folk.Msg>> = Vec.new()
-    let _ = std.sync.Channel.drain(from.away, mut batch)
-    for m in move batch { let Mail { key, msg } = move m; tell(to, key, move msg); n += 1u64 }
-    while from.calls_away.try_recv() is .Ok(c) {
-        n += 1u64
-        x = blend(x + 1u64)
-        if lose == 0u64 || x % lose != 0u64 { call(to, c) }
-    }
-    n
-}
-
-test "through crashes, moves and lost calls every family comes to rest whole" (seed: u64) {
-    let a: Pool<Folk.Msg> = provide { std.sys.Clock.Live, Room.Plain } { pool_new<Folk.Msg>(100u64, 2u64, Limits { max: 1u64 }) }
-    let b: Pool<Folk.Msg> = provide { std.sys.Clock.Live, Room.Plain } { pool_new<Folk.Msg>(100u64, 2u64, Limits { max: 1u64 }) }
-    let ill = atomics(4000u64)
+test "through crashes and moves every tree comes to rest whole" (seed: u64) {
+    let limits = Limits { max: 1, retry: 1, batch: 1 + seed % 5 }
+    let a: Pool<Wood> = provide { std.sys.Clock.Live, Room.Plain } { pool_new<Wood>(3_000, 2, limits) }
+    let b: Pool<Wood> = provide { std.sys.Clock.Live, Room.Plain } { pool_new<Wood>(3_000, 2, limits) }
     pool_open_all(a)
-    let x = blend(seed + 77u64)
-    let y = x
-    let moves = 0u64
-    provide { std.sys.Clock.Live, Room.Sick(ill, seed * 1000u64), std.tasks.Tasks = std.tasks.PoolTasks } {
+    let x = blend(seed + 77)
+    provide { std.sys.Clock.Live, Room.Chaos(std.sync.Atomic.new((seed + 7) * 0xD1B5_4A33), 30), std.tasks.Tasks = std.tasks.PoolTasks } {
         scope {
             let ra = fork { pool_run(a) }
             let rb = fork { pool_run(b) }
-            folk_start(a)
-            set(ill[0u64], 1u64)
-            let place: Vec<u64> = [0u64 for _ in 0u64..SHARDS]
-            let calm = 0u64
+            nap(2_000_000)
+            let tops = [pool_start(a, Trunks.msg_start()) for _ in 0u64..40u64]
+            let place: Vec<u64> = [0 for _ in 0u64..SHARDS]
+            let (calm, moves): (u64, u64) = (0, 0)
             let round = 0u64
-            let revived = 0u64
-            while calm < 10u64 {
-                round += 1u64
-                x = blend(x + 1u64)
-                let rough = round < 400u64
-                if round == 400u64 { set(ill[0u64], 0u64) }
-                if rough {
-                    let key = (1u64 + x % 3u64) * 1000u64 + (x >> 8u64) % 5u64
-                    if (x >> 40u64) % 2u64 == 0u64 { tell(a, key_in(key), .add {}) } else { tell(b, key_in(key), .add {}) }
-                    let s = (x >> 11u64) % SHARDS
-                    // In the last quarter nothing moves and every call between the two is lost.
-                    if round > 300u64 { () } else if place[s] == 0u64 { shard_close(a, s); place[s] = 2u64 } else if place[s] == 1u64 { shard_close(b, s); place[s] = 3u64 }
+            while calm < 20 {
+                round += 1
+                x = blend(x + 1)
+                if round < 600 {
+                    let top = tops[x % 40]
+                    let at = place[shard_of(key_of(top))]
+                    if at == 0 { shake(a, top, x) } else if at == 1 { shake(b, top, x) }
+                    let s = (x >> 11) % SHARDS
+                    if place[s] == 0 { shard_close(a, s); place[s] = 2 } else if place[s] == 1 { shard_close(b, s); place[s] = 3 }
                 }
                 for k in 0u64..SHARDS {
-                    if place[k] == 2u64 { if move shard_empty(a, k) is .Some(all) { shard_open(b, k, all); place[k] = 1u64; moves += 1u64 } }
-                    else if place[k] == 3u64 { if move shard_empty(b, k) is .Some(all) { shard_open(a, k, all); place[k] = 0u64; moves += 1u64 } }
+                    if place[k] == 2 { if move shard_empty(a, k) is .Some(all) { shard_open(b, k, all); place[k] = 1; moves += 1 } }
+                    else if place[k] == 3 { if move shard_empty(b, k) is .Some(all) { shard_open(a, k, all); place[k] = 0; moves += 1 } }
                 }
-                let lose = if rough && round > 300u64 { 1u64 } else if rough { 5u64 } else { 0u64 }
-                let carried = ferry_kin(a, b, mut y, lose) + ferry_kin(b, a, mut y, lose)
-                let still = !rough && carried == 0u64 && pool_quiet(a) && pool_quiet(b) && pool_calm(a) && pool_calm(b)
-                calm = if still { calm + 1u64 } else { 0u64 }
-                // At rest either the whole tree is halted, or nobody is once halted ones have asked.
-                if calm == 10u64 {
-                    let down = pool_down(a).1 + pool_down(b).1
-                    if down > 0u64 && revived < 200u64 {
-                        revived += 1u64
-                        calm = 0u64
-                        let boss = if place[shard_of(key_in(BOSS))] == 1u64 { kin(b, BOSS).2 } else { kin(a, BOSS).2 }
-                        if boss == HALTED { if place[shard_of(key_in(BOSS))] == 1u64 { pool_revive(b, key_in(BOSS)) } else { pool_revive(a, key_in(BOSS)) } }
-                        nap(100_000_000u64)
-                    }
-                }
-                nap(20_000u64)
+                let n = ferry_wood(a, b) + ferry_wood(b, a)
+                calm = if n == 0 && round > 600 && place.all({ k => k < 2 }) && pool_quiet(a) && pool_quiet(b) { calm + 1 } else { 0 }
+                nap(20_000)
             }
-            assert pool_down(a) == (0u64, 0u64) && pool_down(b) == (0u64, 0u64)
-            // And everybody works.
-            let before = 0u64
-            for sup in [1000u64, 2000u64, 3000u64] { for k in 0u64..5u64 { before += kin(a, sup + k).0 + kin(b, sup + k).0; tell(a, key_in(sup + k), .add {}) } }
-            let _ = ferry_kin(a, b, mut y, 0u64)
-            let n = 0u64
-            while n < 5u64 { n = if pool_quiet(a) && pool_quiet(b) { n + 1u64 } else { 0u64 }; nap(50_000u64) }
-            let after = 0u64
-            for sup in [1000u64, 2000u64, 3000u64] { for k in 0u64..5u64 { after += kin(a, sup + k).0 + kin(b, sup + k).0 } }
-            assert after == before + 15u64 && moves > 50u64
-            pool_halt(a)
-            pool_halt(b)
+            pool_halt(a); pool_halt(b)
             std.tasks.Task.join_ok(move ra)
             std.tasks.Task.join_ok(move rb)
+            assert moves > 50
         }
     }
-    provide { std.sys.Clock.Live, Room.Plain } { pool_drop(move a) }
-    provide { std.sys.Clock.Live, Room.Plain } { pool_drop(move b) }
+    // A trunk, a branch and five leaves each, unless one rests just now: then it has none.
+    let n = pool_actors(a) + pool_actors(b)
+    assert n <= 280 && n % 2 == 0 && n >= 40
+    provide { std.sys.Clock.Live, Room.Plain } { pool_drop(move a); pool_drop(move b) }
 }
-
-test "a fall nobody heard of is told again" (seed: u64) {
-    let _ = seed
-    let a: Pool<Folk.Msg> = provide { std.sys.Clock.Live, Room.Plain } { pool_new<Folk.Msg>(100u64, 2u64, Limits { max: 0u64 }) }
-    let b: Pool<Folk.Msg> = provide { std.sys.Clock.Live, Room.Plain } { pool_new<Folk.Msg>(100u64, 2u64, Limits { max: 0u64 }) }
-    let ill = atomics(4000u64)
-    // The parent lives in `b` and everybody else in `a`.
-    let far = shard_of(key_in(1000u64))
-    for s in 0u64..SHARDS { if s == far { open_door(b, s) } else { open_door(a, s) } }
-    provide { std.sys.Clock.Live, Room.Sick(ill, 0u64), std.tasks.Tasks = std.tasks.PoolTasks } {
-        scope {
-            let ra = fork { pool_run(a) }
-            let rb = fork { pool_run(b) }
-            folk_start(a)
-            let z = 1u64
-            let _ = ferry_kin(a, b, mut z, 0u64)
-            while !pool_quiet(a) { nap(20_000u64) }
-            set(ill[1001u64], 1u64)
-            for _ in 0u64..3u64 { tell(a, key_in(1001u64), .add {}) }
-            // Its report is lost, however long it takes to come.
-            let lost = 0u64
-            while lost < 1u64 { while a.calls_away.try_recv() is .Ok(_) { lost += 1u64 }; nap(20_000u64) }
-            assert pool_down(a) == (1u64, 0u64) && shard_of(key_in(1001u64)) != far
-            let y = 1u64
-            while pool_down(a) != (0u64, 0u64) { let _ = ferry_kin(a, b, mut y, 0u64) + ferry_kin(b, a, mut y, 0u64); nap(20_000u64) }
-            while !pool_quiet(a) { nap(20_000u64) }
-            assert kin(a, 1001u64).0 == 2u64
-            pool_halt(a)
-            pool_halt(b)
-            std.tasks.Task.join_ok(move ra)
-            std.tasks.Task.join_ok(move rb)
-        }
-    }
-    provide { std.sys.Clock.Live, Room.Plain } { pool_drop(move a) }
-    provide { std.sys.Clock.Live, Room.Plain } { pool_drop(move b) }
+/// Has all of this tree handle something, on which some crash, if they are not on their way.
+fn shake(p: Pool<Wood>, top: Id<Trunk>, x: u64) needs { Room } {
+    let .Got(mid) = pool_ask(p, top, Trunks.msg_one(), std.time.millis(3)) else { return }
+    if (x >> 9) % 3 == 0 { pool_send(p, mid, Ones.msg_poke()); return }
+    let kids = kids_in(pool_ask(p, mid, Ones.msg_kids(), std.time.millis(3)))
+    for k in kids { for _ in 0u64..4u64 { pool_send(p, k, Leaves.msg_add()) } }
 }
-
-test "whoever asks one that crashes, or that is down, hears so at once" (seed: u64) {
-    let _ = seed
-    let p: Pool<Folk.Msg> = provide { std.sys.Clock.Live, Room.Plain } { pool_new<Folk.Msg>(100u64, 2u64, Limits { max: 0u64 }) }
-    let ill = atomics(4000u64)
-    pool_open_all(p)
-    provide { std.sys.Clock.Live, Room.Sick(ill, 0u64), std.tasks.Tasks = std.tasks.PoolTasks } {
-        scope {
-            let r = fork { pool_run(p) }
-            for n in [7u64, 8] { let _ = pool_start_as(p, n, Folk.msg_start()) }
-            while !pool_quiet(p) { nap(20_000u64) }
-            let from = std.sys.Clock.now()
-            set(ill[7u64], 1u64)
-            // Without a parent it counts as ailing until it gets through a message.
-            assert pool_ask(p, Folk.at(1, 7u64), Folk.msg_count(), std.time.seconds(1_000)) is .Down
-            assert pool_ailing(p) == 1u64
-            assert pool_ask(p, Folk.at(1, 7u64), Folk.msg_count(), std.time.seconds(1_000)) is .Got(0)
-            assert pool_ailing(p) == 0u64
-            p.wards.with { mut w => give_order(p, mut w, key_of(Folk.at(1, 7u64)), NOBODY, new_id(p), HALT) }
-            calm(p)
-            assert pool_ask(p, Folk.at(1, 7u64), Folk.msg_count(), std.time.seconds(1_000)) is .Down
-            assert pool_ask(p, Folk.at(1, 8u64), Folk.msg_count(), std.time.seconds(1_000)) is .Got(0)
-            assert std.sys.Clock.now() - from < 5_000_000_000u64
-            pool_halt(p)
-            std.tasks.Task.join_ok(move r)
-        }
-    }
-    provide { std.sys.Clock.Live, Room.Plain } { pool_drop(move p) }
+fn ferry_wood(from: Pool<Wood>, to: Pool<Wood>) -> u64 {
+    let n: u64 = 0
+    while move from.away.try_recv() is .Ok(m) { let Mail { key, msg } = move m; tell(to, key, move msg); n += 1 }
+    while move from.backs.try_recv() is .Ok(g) { let Given { to: q, answer } = move g; let none = NOBODY; answer_here(to, q.ticket, move answer, mut none, false); n += 1 }
+    while from.calls_away.try_recv() is .Ok(c) { call(to, c); n += 1 }
+    n
 }

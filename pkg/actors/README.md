@@ -42,7 +42,8 @@ And these are used with
 | in an actor, with `mut ctx: actors.Context<Account>` | outside actors |
 |---|---|
 | `ctx.start(Bank.msg_start())`, which answers its id | `actors.pool_start(pool, Bank.msg_start())` |
-| `ctx.start_as(7, Bank.msg_start())`: number 7 on this machine | `actors.pool_start_as(pool, 7, Bank.msg_start())` |
+| `ctx.start_child(Bank.msg_start())`: the same, and it looks after it | |
+| `ctx.stop(who)`, `ctx.watch(who, Bank.msg_gone(..))`, see below | |
 | `ctx.send(to, Bank.msg_pay(5))` | `actors.pool_send(pool, to, Bank.msg_pay(5))` |
 | `ctx.ask(to, Bank.msg_balance(), within, then)` | `actors.pool_ask(pool, to, Bank.msg_balance(), within)`, which waits and returns the `Reply` |
 | `ctx.after(delay, Bank.msg_pay(5))`, to itself | |
@@ -61,16 +62,16 @@ stays with the actor that asks: the other is only told where to send its answer.
 - `msg_x`, `job_x` and `then_x` take every `str` and `Vec<u8>` by `move`, also where `x` only reads it: `Bank.msg_label(name.clone())`, or `name` taken by `move`.
 - `ctx` comes last: `fn told(mut s: Account, reply: actors.Reply<u64>, who: u64, mut ctx: ..)`. It is not among the arguments of `msg_x` and `then_x`, nor is the `Reply`: a function can start to send
   without its callers noticing, and one that takes nothing else is `Bank.then_done()`. Every function of the service is a
-  message, and one that answers may take `ctx`, too; a helper stands outside of it. Only `start` takes no `ctx`: what is to be sent
-  or timed at once goes in a function of its own, which whoever starts the actor sends it right after. A `Vec` or `str` that a function keeps, it takes by `move`: `move parts: Vec<u64>`.
+  message, and one that answers may take `ctx`, too; a helper stands outside of it. `start` may take it after `me`, to set a timer, ask for something or start children
+  before the actor hears anything else. A `Vec` or `str` that a function keeps, it takes by `move`: `move parts: Vec<u64>`.
 - Defaults on the fields keep `start` short: with `struct Account { paid: u64 = 0, seen: Map<u64, u64> = Map.new() }` it is
   `Account {}`.
 - What a function sends leaves in the order it was written, when the function has finished, and not at all if it
   crashes. It cannot wait for an answer: the actor goes on with other things, and the answer comes to the function named with `then_`. What that needs to know,
   pass to `then_x(..)`; what others may change meanwhile, look up in the state again. For several things under way at
   once, keep a `Map` in the state and pass its key to `then_x(..)`.
-- Every question ends once: `Got` the answer, `TooLate`, or `Down` when the other crashed on it or is halted. After
-  `TooLate` it may still be carried out, and its answer is dropped. If the node of the other dies first, it ends `TooLate`.
+- Every question ends once: `Got` the answer, `TooLate`, or `Down` when the other crashed on it or is not there. After
+  `TooLate` it may still be carried out, and its answer is dropped. If the machine of the other dies first, it ends `Down` as soon as that is known.
 - One function handles the answers to a question, wherever it is asked. Give it what differs, and `match` on both; a case
   left out does not compile. Two functions for the same question soon differ by accident:
 
@@ -83,9 +84,9 @@ stays with the actor that asks: the other is only told where to send its answer.
           }
       }
 
-- **An actor's memory is lost when it crashes.** It starts afresh with the next message, on the same machine and from what it was started with. Whoever asked hears `Down`, and nobody else is told. What
-  it had sent still arrives, answers to what it asked still come, and its timers still ring: `then_x(..)` brings along what it was
-  given. What must not be lost is saved: see [What must not be lost](#what-must-not-be-lost).
+- **An actor's memory is lost when it crashes.** It starts again at once, on the same machine, with the same id and from what it was started with: `start` is called again. Whoever asked hears `Down`, and
+  nobody else is told. Its timers are gone and its children are stopped, as `start` sets and starts new ones. What it had sent still arrives, and answers to what it asked still come: `then_x(..)` brings
+  along what it was given. What must not be lost is saved: see [What must not be lost](#what-must-not-be-lost).
 - Arithmetic that overflows, an unsigned number that would fall below 0 and an index that is out of range all crash the actor, and end a
   test or any program that is not built as a library. So compare before you subtract: `if s.money < amount { return false }`.
 - Whatever a function changed before it says no stays changed. So look at everything first, or change a copy: with a loop that takes one thing
@@ -95,13 +96,15 @@ stays with the actor that asks: the other is only told where to send its answer.
   if they ask something, in a function that both send to themselves: `ctx.send(ctx.me, Bank.msg_go(..))`.
 - Times are made of an `i64`: `std.time.seconds(5)`, or `std.time.seconds(n.to_i64())` for a `u64`.
 - In Blood `let` can be changed (there is no `let mut`), and a call that changes an argument says so: `tidy(mut s)`.
-- `child_fell(mut s, child: actors.AnyId)` and `family(me) -> actors.Family` are for families, below.
+- `child_fell(mut s, child: actors.AnyId)` and `family() -> actors.Family` are for an actor with children, below.
 
 Every actor is started, and never by a message to it:
 
 - `ctx.start(Wallet.msg_start(100))` starts a new one and answers its id. No two in the whole cluster ever get the same. Keep the id, or pass it on.
-- `ctx.start_as(7, Wallet.msg_start(100))` starts the one that others can find by its number: `Wallet.at(machine, 7)`. If this machine has a wallet 7
-  already, it is that one, as it is, and nothing is started. So it does no harm to do it again, and whoever needs number 7 can begin with this.
+- `ctx.start_child(..)` does the same for one that this actor looks after: see [Children](#children).
+- One that others have to find has a name: `horde.start(..)` of `pkg/horde` finds it on any machine or starts it, and starts it again elsewhere if its machine dies.
+
+So: **if it has a name, `horde`. If only whoever starts it needs it, `ctx.start_child`, or `ctx.start` if it is to go on by itself.**
 
       fn start(_me: actors.Id<Purse>, money: u64) -> Purse { Purse { money } }      // in the service `Wallet`
 
@@ -114,11 +117,19 @@ Every actor is started, and never by a message to it:
 The id can be used and passed on at once: nothing reaches the actor before its `start`. If the function that starts it crashes, it never was.
 
 **It lives on the machine where it was started**, which its id says: `id.machine()`, a number from 1. For the actor at work that is `ctx.me.machine()`, and for a pool
-`actors.machine(pool)`. A program by itself is machine 1. It never moves, so if its machine is gone, so is the actor, and each machine may have a wallet 7 of its own. To have one started
-on another machine, ask an actor there to do it. `ctx.machines()` and `actors.machines(pool)` tell which there are. A number that you choose is below 2^41.
+`actors.machine(pool)`. A program by itself is machine 1. It never moves, so if its machine is gone, so is the actor. `ctx.machines()` and `actors.machines(pool)` tell which there are.
 
-Whoever asks one that is not there hears `Down`, as when it crashed: it was never started, or its machine is gone. What is sent to it is dropped. What should go on
-when a machine is lost is a matter for the program: save what is needed ([What must not be lost](#what-must-not-be-lost)) and start another elsewhere.
+It is there until it is stopped: `ctx.stop(ctx.me)` once it has done what it was there for, or `ctx.stop(other)`. It finishes the message that it is at, and what that sends goes out. Then it is gone with
+its children, and nobody starts it again.
+
+Whoever asks one that is not there hears `Down`, as when it crashed: it was stopped, or its machine is gone. What is sent to it is dropped. To hear of it without asking, watch it:
+
+    ctx.watch(wallet, Order.msg_wallet_gone(7))      // told once, when the wallet is no more, or at once if it is not there now
+
+A crash is no end: whoever watches hears nothing of it.
+
+What every machine has one of, such as what looks after its disk, is started where the program begins, as number 1 of its kind: `actors.pool_start_as(pool, 1, Keeper.msg_start())`. Whoever needs that of
+its own machine writes `Keeper.at(ctx.me.machine(), 1)`. This is for what belongs to a machine, and a library mostly brings it along. Anything else has a name.
 
 Ids are kept in the state as they are, never as plain numbers, which would lose what kind of actor is meant. A room
 that remembers who is inside:
@@ -231,7 +242,7 @@ command with `--engine vm` in place of `--engine native` looks for a shorter one
   more than `steps` (20,000) messages fails. Those that ask again at once when it is late can get there with a `slow` below 4.
 - Actors with jobs: `w.run_with(trouble, { job => .Some(Disk.perform(job)) })`, with a layer for the test provided. `.None` is a job that fails. `Gen` cannot be
   used in there: let it choose before the run.
-- Families do not restart each other in a `World`, and nothing runs at the same moment: for those there is `local`.
+- Nobody falls in a `World`, however often it crashes, and nothing runs at the same moment: for those there is `local`.
 
 ## Answers that come later
 
@@ -418,28 +429,29 @@ Fetching a page is a job that is ready to use, and takes no thread while it wait
   `w.run_with(trouble, { job => .Some(web.Web.perform(job)) })`, with a layer for `web.Web` provided, stands in for pages elsewhere.
 - A program that runs a pool or a node itself forks `web.run(pool, options, site)` beside it.
 
-## Families
+## Children
 
-An actor may say who looks after it and whom it looks after:
+An actor looks after those that it starts with `ctx.start_child`:
 
-    fn family(me: actors.Id<Plan>) -> actors.Family {      // in the service `Team`
-        actors.Family { kids: [actors.any(Member.at(me.machine(), 1)), actors.any(Member.at(me.machine(), 2))], how: .All }
-    }
-    fn family(me: actors.Id<Work>) -> actors.Family {      // in the service `Member`
-        actors.Family { parent: .Some(actors.any(Team.at(me.machine(), 1))) }
+    fn start(_me: actors.Id<Plan>, mut ctx: actors.Context<Plan>) -> Plan {       // in the service `Team`
+        Plan { writer: ctx.start_child(Member.msg_start("Ann")), reader: ctx.start_child(Member.msg_start("Bob")) }
     }
 
-`actors.any` makes an `actors.AnyId` of the id of any kind of actor. A family is on one machine. Naming a kid does not start it: whoever looks after them does, with
-`ctx.start_as(1, Member.msg_start())`.
+That answers the id, which is the child's for as long as the parent has it: a child that crashes starts again as who it was. Nothing else has to be said. They are on the machine of their parent.
 
-A kid that crashes more than `Limits.max` times in a row within `Limits.window` (at once, where its fall concerns the others) has
-fallen: it is held, and its mailbox kept, until its parent restarts it (`.One`), all its kids (`.All`), or it and those
-after it (`.Rest`), each with its own kids. More than `max` falls within `window`, and the parent falls too. At the
-top everything below is halted, until `pool_revive`. A `child_fell` tells the parent about it.
+- A child that is stopped, or stops itself, is nobody's child any more, and is not started again. The parent hears of that if it watches it.
+- A parent that is stopped or crashes takes its children along. After a crash its `start` is called again, and starts new ones.
+- A child that crashes more than `Limits.max` times in a row within `Limits.window` has **fallen**. It starts afresh all the same, and `child_fell(mut s, child: actors.AnyId)` tells the parent, if it has such a
+  function. `actors.any(id)` makes an `actors.AnyId` of any id, to compare it with.
+- If children fall more than 3 times within 5 seconds, the parent falls itself: it starts afresh with new children, and its own parent sees to that. One that has no parent does so after a second.
 
-- A restarted actor starts at its next message. Nothing runs before that, and kids come back in no set order among themselves.
-- Kids come back before their parent.
-- A handler that is running finishes before its actor is restarted or halted.
+Where one child is no use without another, the parent says so, and then every crash counts as a fall:
+
+    fn family() -> actors.Family { actors.Family { how: .All } }      // all children start afresh; `.Rest`: that one and those started after it
+
+With `max` and `window` it says what is too often.
+
+A machine that dies takes whole trees with it. So give the one at the top a name (`pkg/horde`): it is started on another machine, and its `start` makes the rest of the tree there.
 
 ## A new release while it runs
 
@@ -542,7 +554,7 @@ trial goes back as it was when the new release got it: it loses what it did duri
   a socket, thread or clock, so their tests run whole clusters on a simulated network.
 - `world.blood`: the pretend world for tests.
 - `birth.blood`: numbers for actors that are started.
-- `tree.blood`: families: falls, restarts and halts.
+- `tree.blood`: children: who starts afresh when one falls.
 - `sim.blood`: the pool run by one thread in an order that a test draws, so that a failure can be repeated.
 - `node.blood`: the pool, the grid and real sockets together.
 - `system.blood`: a whole system as a program, for `release run`. `record.blood`: what a program says it is made of, and
@@ -584,9 +596,8 @@ Two cores, all nodes on one machine, medians, December 2026. `apps/actordemo/bea
 |---|---|---|---|
 | a message to a random actor, 100 in flight | 0.23us | 1.15us | 0.53us |
 | the same, 1,000 in flight | 0.24us | 0.68us | 0.20us |
-| 10,000 families of four restarted | 0.14s | 0.57s | |
 | 2M payments over three nodes | 2.4s | 2.8s | |
 | one message at a time over three nodes, a hop | 17us | 15us | |
 | one question and answer at a time over three nodes | 33us | | |
 
-Elixir's restarts run each child's `init`; Blood's wait for the next message. Pony has neither nodes nor restarts.
+Pony has no nodes.

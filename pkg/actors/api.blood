@@ -33,9 +33,8 @@
 ///
 /// A function that sends takes `mut ctx: actors.Context<Account>`, whose `ctx.me` is the actor itself; one that only wants
 /// to know that takes it without `mut`. What it sends leaves when it has finished, or not at all if it crashes. `start`
-/// makes the state. One that takes more than `me` makes a kind of actor that has no numbers: each is
-/// started, by `ctx.start(Bank.msg_start(100))`, which answers its id, a new one every time. `family(me: actors.Id<Account>) -> actors.Family` and `child_fell(mut s: Account, child:
-/// actors.AnyId)` are optional (see `tree.blood`).
+/// makes the state, and may take `ctx` after `me`, and then whatever the actor is to begin with: `ctx.start(Bank.msg_start(100))` starts one and answers its id. It is called again after a crash.
+/// `family() -> actors.Family` and `child_fell(mut s: Account, child: actors.AnyId)` are optional (see `tree.blood`).
 ///
 /// A pool has actors of one kind, `actors.Pool<Bank.Msg>`, or of those listed in an enum, `actors.Pool<Town>`:
 ///
@@ -134,7 +133,7 @@ priv struct Going { data: Parcel = Parcel {}, one: Option<Sent> = .None, two: Op
 /// The answer is apart, so that a message that asks nothing does not carry room for one along.
 pub linear struct RawOut { priv kit: Kit = Kit {}, priv going: Going = Going {}, priv answer: Option<Given> = .None }
 
-@derive(Copy) priv enum Sent { To { key: u64 }, Pay { to: Asker }, Stop { key: u64 }, Watch { key: u64 }, Later { ns: u64 }, Ask { key: u64, ns: u64 }, Run { ns: u64 }, Many { count: u64, enough: u64, ns: u64 }, Member { key: u64 }, JobMember { ns: u64 } }
+@derive(Copy) priv enum Sent { To { key: u64 }, Child { key: u64 }, Pay { to: Asker }, Stop { key: u64 }, Watch { key: u64 }, Later { ns: u64 }, Ask { key: u64, ns: u64 }, Run { ns: u64 }, Many { count: u64, enough: u64, ns: u64 }, Member { key: u64 }, JobMember { ns: u64 } }
 
 /// Something to tell an actor with state `S`: made by `msg_x`, for a function `x` that returns nothing.
 pub struct Told<S> { priv data: Parcel }
@@ -182,6 +181,16 @@ pub fn Context.start<S, T>(mut c: Context<S>, move m: Start<T>) -> Id<T> {
     let home = shard_of(key_of(c.me))
     let key = kit_next(mut c.kit, home)
     note(mut c.raw, .To { key })
+    pour(mut c.raw.data, move data)
+    id_at<T>(key)
+}
+
+/// The same for one that this actor looks after: see `tree.blood`. It is stopped when this one is stopped or starts afresh, and until then it has the id that this answers, also if it crashes.
+pub fn Context.start_child<S, T>(mut c: Context<S>, move m: Start<T>) -> Id<T> {
+    let Start { data } = move m
+    let home = shard_of(key_of(c.me))
+    let key = kit_next(mut c.kit, home)
+    note(mut c.raw, .Child { key })
     pour(mut c.raw.data, move data)
     id_at<T>(key)
 }
@@ -335,7 +344,6 @@ pub trait Protocol {
     fn sort(m: Self) -> u64;
     fn handle(mut s: Self, key: u64, move m: Self, mut out: RawOut, code: release.Code);
     fn family(key: u64, code: release.Code) -> Family;
-    /// What the pool tells it of `child`, or for 0 that it has been started.
     fn child_fell(key: u64, child: u64, code: release.Code) -> Option<Self>;
     /// The code of each kind that is compiled here, by its number, for a later release that leaves it out: see `kept.blood`.
     fn bodies() -> Vec<(u64, std.hot.Sealed)>;
@@ -520,6 +528,7 @@ pub fn blob_buffer(b: Vec<u8>) -> [u8] { b.view_of() }
         match s {
             .To { key } => { let msg: M = Protocol.read(mut data); if out.step is .None { out.send(key, move msg) } else { out.steps.push(.Mail { mail: Mail<M> { key, msg } }) } }
             .Pay { to } => { let _ = unpack_from_word(mut data); let b = unpack_from_blob(mut data); out.then(.Pay { given: Given { to, answer: answer_read(b) } }) }
+            .Child { key } => { let msg: M = Protocol.read(mut data); out.then(.Child { mail: Mail<M> { key, msg } }) }
             .Stop { key } => out.then(.Stop { key })
             .Watch { key } => out.then(.Watch { key, msg: Protocol.read(mut data) })
             .Later { ns } => out.then(.Ask { ask: Ask<M> { what: .Wait, within: ns, otherwise: Protocol.read(mut data) } })

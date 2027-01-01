@@ -8,9 +8,8 @@ if [ -n "$OLD" ]; then cp -r "$OLD/release" "$OLD/horde" "$OLD/releases" "$OLD/r
   blood build hordeapp.main --release -o "$D/horde" > "$D/log" 2>&1 || { cat "$D/log"; exit 1; }
   cd "$D"; mkdir -p src/pkg src/apps; cp -r "$R/std" src/; for p in horde actors release door verify; do cp -r "$R/pkg/$p" src/pkg/; done; cp -r "$R/apps/horde" src/apps/
   cd src; echo 'Workspace { members: ["std", "pkg/*", "apps/*"] }' > workspace.blood; "$D/release" key > ../said; "$D/release" group > ../said; "$D/release" build apps/horde > ../said 2>&1 || { cat ../said; exit 1; }
-  # Another release, in which a room takes one thing more to start with.
-  sed -i 's/move name: str) -> Room/move name: str, _size: u64) -> Room/; s/Rooms.msg_start(name.clone())/Rooms.msg_start(name.clone(), 7)/g; s/Rooms.msg_start("bench\/$i")/Rooms.msg_start("bench\/$i", 7)/; s/Rooms.msg_start("bench\/1")/Rooms.msg_start("bench\/1", 7)/' apps/horde/main.blood
-  if "$D/release" build apps/horde > ../said 2>&1; then echo "   no step was wanted"; else cat ../said; for f in apps/horde/history/*.blood; do sed -i 's/fill_in()/7/' "$f"; done; "$D/release" build apps/horde > ../said 2>&1 || { cat ../said; exit 1; }; fi
+  # Another release, in which whoever says something says it a hundred times.
+  sed -i 's/s.said += 1/s.said += 100/' apps/horde/main.blood; "$D/release" build apps/horde > ../said 2>&1 || { cat ../said; exit 1; }
   cp -r releases release.pub .release ../; cd ..; fi
 A="$D/release"; B=${BASE:-7810}; L1="$D/releases/hordeapp-1.so"
 bad() { echo "FAILED: $1"; for i in 1 2 3; do q $i list || true; done; tail -n 4 n*/run.log; exit 1; }
@@ -48,7 +47,7 @@ same 20 1 2 3; for i in 1 2 3; do [ "$(on 1 $i)" -gt 0 ] || bad "machine $i shou
 q 1 leave r20; same 19 1 2 3; q 1 bench; 
 echo "a machine is killed, comes back, and the next one is"
 for i in 2 3 1; do eval "kill -9 \$P$i"; o=$(( i % 3 + 1 )); same 1019 $o $(( o % 3 + 1 )); up $i; same 1019 1 2 3; done; [ "$(q 1 say r1 | cut -d' ' -f2)" -ge 1 ] || bad "r1 should be there"; python3 -I when.py 15000
-echo "another release, in which a room starts with one thing more, and then a machine is killed"
+echo "another release takes over, and then a machine is killed"
 (cd n1; timeout 300 "$A" upgrade "$D/releases/hordeapp-2.so" --trial 1) > said 2>&1 || { cat said; bad upgrade; }
 sleep 1; kill -9 $P2; same 1019 1 3; up 2; same 1019 1 2 3; q 3 say r1 > /dev/null || bad "r1 should be there"
 for i in 1 2 3; do eval "kill -9 \$P$i"; done; sleep 0.5

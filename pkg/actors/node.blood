@@ -93,12 +93,12 @@ priv fn as_mine(move k: Kept) -> Option<Kept> needs { Past } {
     let (from, state, begun, watching) = if k.release < me { (k.release, k.state.clone(), k.begun.clone(), k.watching.clone()) } else if k.before is .Some(b) { (b.release, b.state.clone(), b.begun.clone(), b.watching.clone()) } else { return .None }
     // One that is down there may be well here.
     let what = if state.len() == 0u64 { BLANK } else { LIVE }
-    if from == me { return .Some(Kept { version: k.version, what, state, begun, release: me, watching, watchers: k.watchers.clone() }) }
+    if from == me { return .Some(Kept { version: k.version, what, state, begun, release: me, watching, watchers: k.watchers.clone(), parent: k.parent, kids: k.kids.clone() }) }
     if from > me { return .None }
     let state = turned_or_none(from, me, state) ?? { return .None }
     let begun = turned_or_none(from, me, begun) ?? { return .None }
     let watching = all_turned(from, me, watching) ?? { return .None }
-    .Some(Kept { version: k.version, what, state, begun, release: me, watching, watchers: k.watchers.clone() })
+    .Some(Kept { version: k.version, what, state, begun, release: me, watching, watchers: k.watchers.clone(), parent: k.parent, kids: k.kids.clone() })
 }
 
 /// [[as_mine]], and nothing worse than `.None` when a step of `history/change.blood` crashes.
@@ -670,7 +670,7 @@ priv const DESK_AT: u64 = 0xFFFF_FFFEu64
 priv const CALL: u8 = 1u8
 priv fn call_read(body: [u8]) -> Option<Call> { try { let b = body[1u64..body.len]; let at = bind.reader(b)?; .Some(bind.Pack.unpack(b, mut at)?) } catch { _ => .None } }
 
-/// Sends calls about families to the nodes they are for.
+/// Sends calls to the nodes they are for.
 priv fn call_loop<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(w: Wire, udp: std.os.Fd, p: Pool<M>) needs { Room, Watch, Past, std.sys.Net } {
     loop {
         let c = try { p.calls_away.recv()? } catch { std.sync.ChannelClosed { .. } => return }

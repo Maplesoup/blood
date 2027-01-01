@@ -5,8 +5,7 @@ namespace hordeapp
 
 @derive(actors.Actor)
 pub service Rooms {
-    fn start(_me: actors.Id<Room>, move name: str) -> Room { Room { name, said: 0 } }
-    fn started(_s: Room, mut ctx: actors.Context<Room>) { ctx.send(ctx.me, Rooms.msg_tick()) }
+    fn start(_me: actors.Id<Room>, move name: str, mut ctx: actors.Context<Room>) -> Room { ctx.send(ctx.me, Rooms.msg_tick()); Room { name, said: 0 } }
     fn tick(s: Room, mut ctx: actors.Context<Room>) { ctx.run(Diary.job_note(s.name.clone(), ctx.me.machine()), std.time.seconds(5), Rooms.then_noted()); ctx.after(std.time.millis(100), Rooms.msg_tick()) }
     fn noted(_s: Room, reply: actors.Reply<bool>) { let _ = reply }
     fn say(mut s: Room) -> u64 { s.said += 1; s.said }
