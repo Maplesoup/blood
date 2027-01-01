@@ -1,7 +1,22 @@
-# sandbox
+# capsule
 
-Shows a folder to commands and lets them do in it what they like. The folder itself is not touched: what they change is kept beside it, until you
-apply it or throw it away. For agents, for tests, and for trying things.
+**Lets a command loose on a folder without any risk to the folder.** What it changes is kept aside until you have had a look: then you take it over, or throw it away.
+
+## What it is for
+
+An install script, a language model, a tool that you found on the internet: sometimes you want to run something without quite trusting it. In a capsule it sees your project and can do as it likes
+there, but the real files stay as they are. It sees nothing else of your computer, and gets to no website that you have not named.
+
+- **Look before you keep.** See what has changed, have your tests run on it, and only then let it through.
+- **Many at once.** Ten of them can work on the same project without getting in each other's way.
+- **Quick.** After the first time another one opens in about 20 ms, even for thousands of files.
+- **Nothing to set up.** No Docker, no images, nothing running in the background, and it does not care about git.
+
+Use it for coding agents, for tests, and for trying things. It keeps mistakes and nosy programs out of your files. **It is not made for somebody who sets out to attack you**: for that put a virtual machine around it.
+
+It works with the ordinary Blood, 0.0.30, and on Linux only.
+
+## Using it
 
     capsule open . try-1 --read ~/.cargo --cache ~/.npm --site registry.npmjs.org
     capsule run try-1 'npm install && npm test'
@@ -11,7 +26,7 @@ apply it or throw it away. For agents, for tests, and for trying things.
 It knows nothing of git, and works on any folder. In a git repository what is applied are changes like your own, and you commit them as ever.
 
 Linux only. It takes [bubblewrap](https://github.com/containers/bubblewrap) 0.11 or later (`bwrap --version`). Build the command with
-`blood build capsuleapp.main --release -o sandbox`. In a program it is `capsule.open`, `run`, `changes`, `apply`, `fork` and `discard`: see the top of
+`blood build capsuleapp.main --release -o capsule`. In a program it is `capsule.open`, `run`, `changes`, `apply`, `fork` and `discard`: see the top of
 `capsule.blood`.
 
 ## What a command may do

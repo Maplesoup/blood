@@ -1,9 +1,23 @@
-# agents
+# cortex
 
-Agents that think with a language model, as [actors](../cells). An agent reads and changes files, runs commands, spreads work over all
-machines, and starts helpers. It goes on on another machine when its own dies, as everything is saved on several before it is acted on.
+**AI agents that get on with their work, whatever happens to the machines they are on.** Tell one what you want done, and it thinks, runs commands, changes files and starts helpers until it is finished.
 
-A prototype, and a library of its own: `actors` knows nothing of it, and it uses no more of `actors` than any program can. Try it without a key: `sh apps/cortex/check.sh` runs three nodes with a pretended model and kills them one by one.
+## What it is for
+
+A coding agent on your laptop stops when the laptop does. These live on several machines: everything that an agent hears and does is saved on most of them before it is acted on (say `"copies": 3`). If a machine dies, another one reads what has been
+done so far and goes on from there.
+
+- **It spreads work out.** One agent can have a hundred tests run on all machines at once, and hand parts of its work to helpers.
+- **It is careful with what must not be done twice.** If a machine was lost halfway through, say while publishing something, the agent is told, and looks before it tries again.
+- **Claude Code can do the thinking**, with the subscription that you have, each step in a [capsule](../capsule) of its own. Changes only reach your project once your tests pass. Or use a key for Anthropic's API.
+- **Keys stay out of it**: they are in no agent, in nothing that is saved, and in no message.
+
+Use it for long or wide jobs that should finish by themselves. For a question and an answer call the model directly.
+
+It is built from the other libraries here, and uses no more of them than any program can: [cells](../cells) for the agents, [helix](../helix) for what they remember, [capsule](../capsule) for what they run, and
+[graft](../graft) to update them while they work.
+
+It needs the Blood of this branch, which has a few additions to the standard library and the compiler: see [getting started](../../README.md#getting-started). A prototype, for Linux on x86-64. Try it without a key: `sh apps/cortex/check.sh` runs three machines with a pretended model, and kills them one by one.
 
 ## Run it
 
@@ -42,19 +56,19 @@ All that an agent hears and does is written down before it is acted on. So nothi
 ## With Claude Code and its subscription
 
 An agent whose model is `claude-code`, or for example `claude-code/opus`, has each step done by the `claude` command on some machine, in a
-[sandbox](../capsule) of its own. It runs as it is, with its own tools, and goes by the subscription that its token is for. In `cortex.json`:
+[capsule](../capsule) of its own. It runs as it is, with its own tools, and goes by the subscription that its token is for. In `cortex.json`:
 
     {"copies": 3, "folders": ["/shared/app"], "model": "claude-code", "check": "npm test",
      "claude": {"token": "/private/token", "at_once": 4, "may": {"cache": ["/home/me/.npm"], "sites": ["registry.npmjs.org"]}}}
 
-Each machine needs `claude`, the command `sandbox` and `bwrap` 0.11 or later.
+Each machine needs `claude`, the command `capsule` and `bwrap` 0.11 or later.
 
 - `check` has to go well before anything that was changed comes to the folder. If it does not, Claude Code is told why and has another go, four in all. After
   that nothing is applied, and the agent says what it was. Without a check all comes that does not clash.
 - **Several may work on one project at once** (`at_once`, and on several machines). If two change the same file, the first is applied, and the other hears of it
   and does its work again on top.
 - In the sandbox Claude Code may do everything, and nobody is asked: it sees the project, its token, and what `may` names, and reaches only
-  `api.anthropic.com` and the sites there. `may` takes `read`, `cache`, `write`, `sites`, `env`, `memory`, `processes`, `space` and `in_memory`, as in [sandbox](../capsule).
+  `api.anthropic.com` and the sites there. `may` takes `read`, `cache`, `write`, `sites`, `env`, `memory`, `processes`, `space` and `in_memory`, as in [capsule](../capsule).
 - `token` is a file with what `claude setup-token` says: call that once, where there is a browser, and give the file to every machine. It lasts a year, is
   read each time, so that another may take its place at any time, and gets into no actor, no talk and no release. Without it `CLAUDE_CODE_OAUTH_TOKEN` counts.
   Keys for the API in the environment are kept from it: they would be used instead, and paid for apart.
@@ -91,7 +105,7 @@ It works as a check, too: `"check": "elsewhere npm test"`.
 - What the command says comes back, and it ends with 0 if all went well, or else with 1. What it makes stays there, but for what `--bring` names. That takes the place of what is here; what
   was removed there stays here.
 - If the machine goes away, another starts the command anew. So it should do no harm to run it twice.
-- None of this knows Claude Code: see `elsewhere_in` and `serve` in `elsewhere.blood` for another harness. The machine needs the command `agents` in its `PATH`.
+- None of this knows Claude Code: see `elsewhere_in` and `serve` in `elsewhere.blood` for another harness. The machine needs the command `cortex` in its `PATH`.
 
 `sh apps/cortex/check_elsewhere.sh` tries this on three nodes of which one has the files.
 

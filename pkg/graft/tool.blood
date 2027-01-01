@@ -54,7 +54,7 @@ priv fn other<X: Extra>(verb: str, what: str) -> str needs { std.sys.Fs, std.sys
     if all.len() == 0u64 {
         // One that whoever carries out changes knows, if a release runs.
         let r = if verb == "" { "no: " } else { ask("$verb $what") }
-        return if r.contains("is not an order") || verb == "" || (r.starts_with("no: `graft run`") && !Extra.usage<X>().contains("release $verb ")) { usage<X>() } else if r == "ok" { "" } else { without_no(r) }
+        return if r.contains("is not an order") || verb == "" || (r.starts_with("no: `graft run`") && !Extra.usage<X>().contains("graft $verb ")) { usage<X>() } else if r == "ok" { "" } else { without_no(r) }
     }
     for (path, _, _) in all { if std.sys.Fs.exists(path) ?? true { return "`$path` is there already, and is not replaced" } }
     for (path, text, secret) in all {

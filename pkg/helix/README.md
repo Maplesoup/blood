@@ -1,7 +1,24 @@
 # helix
 
-Records that are still there when a machine is not. Three machines (or five) keep a copy each, on their own disks, and what has been saved is on most of them before
-anybody is told so. On top of [actors](../cells): each machine has one actor that keeps the records, and any of them will do. A prototype.
+**Saves data on several machines at once, so that losing one of them loses nothing.** Like the two strands of DNA, each copy is enough to make another. It is a small database of names and values, with Raft to agree and SQLite to
+store, and runs inside your program.
+
+## What it is for
+
+If something is saved on one machine only, it is gone when that machine is. With helix three machines (or five) keep a copy each. When you hear that something is saved, it is on most of their disks already.
+
+- **Nothing to run beside it.** No database server: it is a library, and its machines are the ones that your program runs on.
+- **It looks after itself.** Machines find each other, a lost one is replaced by a spare, one with an empty disk gets everything anew, and one whose disk has gone bad is noticed.
+- **It never guesses.** If most machines are out of reach it stops saving, rather than let two halves go different ways.
+
+Use it for what must be right and is not huge: orders, settings, who owns what, where a long piece of work has got to. Every machine has all of it, and every save takes a trip to the others, so it is not for videos or for
+millions of saves a second. What may be lost stays in the memory of an [actor](../cells).
+
+It needs the Blood of this branch, which has a few additions to the standard library and the compiler: see [getting started](../../README.md#getting-started). A prototype, for Linux on x86-64.
+
+## Saving something
+
+Each machine has one actor that keeps the records, and any of them will do.
 
     @derive(cells.Kinds) pub enum All { Shop(Shop.Msg), Records(helix.Records.Msg) }
 

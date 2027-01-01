@@ -85,4 +85,4 @@ echo "   100 commands in 100 sandboxes: $T ms, $(du -sk "$D/store/layers" 2>/dev
 echo "   and opened, applied and discarded all at the same time"; new race; K=""; for i in 1 2 3 4 5 6; do (for j in 1 2 3 4 5 6; do $S open . r$i$j && $S run r$i$j "echo $i$j > f$i$j" && $S fork r$i$j q$i$j && $S discard q$i$j && $S apply r$i$j --check true && $S discard r$i$j || exit 1; done) > "$D/race$i" 2>&1 & K="$K $!"; done
 for k in $K; do wait $k || { cat "$D"/race*; bad "all of these should work"; }; done; is "$(ls f?? | wc -l)" 36
 for b in $($S list | cut -d' ' -f1); do yes_ $S discard "$b"; done; is "$(ls "$D/store/layers" "$D/store/boxes" | grep -c '[0-9a-z]$')" 0
-echo "sandbox: ok"
+echo "capsule: ok"

@@ -1,7 +1,21 @@
 # marrow
 
-Actors with names, for Blood programs on several machines. Whoever wants `room/42` gets it, wherever it is, and if there is none it is started. If its machine dies it is started on another one.
-Everything is in memory.
+**Finds an actor by its name on any machine, and starts it again elsewhere when its machine dies.** Much like Horde for Elixir, and on top of [cells](../cells).
+
+## What it is for
+
+Several machines run the same program, and one of them has the chat room `room/42`. Which one? And what if that machine has just died? With marrow nobody has to know: ask for `room/42`, and you get it. If there is
+none it is started, and if its machine is lost another one takes over within seconds.
+
+- **One way to do it.** The same call finds an actor or starts it.
+- **No leader and no database.** All machines know all names, so finding one takes no message to another machine.
+- **Strict if you want it.** It can promise that there is never a second one with the same name, at the price of a few seconds' pause when machines are lost.
+
+Use it for rooms, games, devices, sessions: whatever others look for by name. **Everything is in memory**, so an actor that starts again elsewhere begins afresh. What must not be lost goes into [helix](../helix).
+
+It needs the Blood of this branch, which has a few additions to the standard library and the compiler: see [getting started](../../README.md#getting-started). A prototype, for Linux on x86-64.
+
+## Getting one by its name
 
     // In an actor. `Rooms` is a service with `fn start(_me: cells.Id<Room>, move name: str) -> Room`.
     marrow.start(mut ctx, "room/42", Rooms.msg_start("42"), Hall.then_opened())

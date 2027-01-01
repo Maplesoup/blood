@@ -1,3 +1,57 @@
+# Six libraries for Blood programs that stay up
+
+**This branch is a prototype of six libraries for [Blood](https://github.com/anomalyco/blood), a young programming language.** With them a program can run on several machines, survive losing one, and be
+updated while it runs. They take up ideas that have long proved themselves in Elixir and Erlang, and are made so that a language model can get them right: one way to do each thing, and mistakes that show when
+the program is compiled.
+
+They are named after parts of the body, as they work together like one.
+
+| | What it does | If you know |
+|---|---|---|
+| [**cells**](pkg/cells) | Small units that each do one job and talk by messages. If one crashes it starts again, and the others carry on | Erlang processes, GenServer |
+| [**marrow**](pkg/marrow) | Finds one of them by name on any machine, and starts it elsewhere when its machine dies | Horde |
+| [**helix**](pkg/helix) | Saves data on several machines at once, so that losing one loses nothing | etcd, rqlite |
+| [**graft**](pkg/graft) | Puts a new version into a program while it runs, and takes it back if it does badly | hot code upgrades |
+| [**capsule**](pkg/capsule) | Lets a command loose on a folder while the real files stay as they are | containers, for one folder |
+| [**cortex**](pkg/cortex) | AI agents that carry on when their machine dies. Built from the other five | |
+
+**Which ones do you need?** Each stands on its own or on those before it. Most programs begin with `cells`. Take `marrow` once there are several machines, `helix` for what must not be lost, and `graft` when you no longer want
+to stop it to update it. `capsule` is of use by itself, also as a command.
+
+## Where it stands
+
+It works, and is tried hard: machines are killed, cut off and filled with bad data on every change, and nothing that was said to be saved may be missing. **But it is a prototype.** It has not been reviewed by anybody else,
+things will change without notice, what machines say to each other is not encrypted, and Blood itself is at an early stage. Do not trust it with anything that you can not afford to lose. Linux on x86-64 only.
+
+## Getting started
+
+`capsule` works with the ordinary Blood:
+
+```sh
+blood build capsuleapp.main --release -o capsule
+./capsule open . try-1                       # needs bubblewrap 0.11 or later
+./capsule run try-1 'rm -r src; echo oops'   # your real `src` is still there
+./capsule changes try-1                      # what it did
+./capsule discard try-1
+```
+
+The others need the Blood of this branch. To build that takes about ten minutes, and 16 GB of memory with some swap, on Linux with Clang 23: the steps are in
+[the workflow that does it on each change](.github/workflows/proto-compiler.yml). With that `blood` in your path:
+
+```sh
+blood build graftctl.main --release --export-rt -o graft    # the command that builds, starts and updates programs
+sh apps/helix/check.sh                                      # five machines, here as processes, that lose their leader again and again
+sh apps/cortex/check.sh                                     # AI agents whose machines are killed, with a pretended model
+```
+
+Then read about [cells](pkg/cells), which the others build on, and its [guide](pkg/cells/GUIDE.md) before you write code with it. Small programs to start from are in [`apps/marrow`](apps/marrow), [`apps/helix`](apps/helix) and [`apps/cortex`](apps/cortex).
+
+MIT licence, as Blood. Parts of `cortex` follow [opencode](pkg/cortex/NOTICE.md).
+
+---
+
+*From here on this is the README of Blood itself, by [Anomaly](https://github.com/anomalyco/blood).*
+
 <div align="center">
 
 <img src="docs/assets/blood.svg" alt="Blood" width="320">

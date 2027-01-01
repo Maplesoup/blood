@@ -32,12 +32,12 @@ fn ipv4(s: str) -> Option<u32> {
     .Some(a)
 }
 
-/// The program in the sandbox that is the bridge: `sandbox` itself.
+/// The program in the sandbox that is the bridge: `capsule` itself.
 fn bridge_program() -> str needs { std.sys.Fs } fails { Refused } {
     let me = std.sys.Fs.read_link("/proc/self/exe") ?? ""
-    if me.ends_with("/sandbox") { return me }
-    for d in (setting("PATH") ?? "").split(":") { if d != "" && (std.sys.Fs.exists("$d/sandbox") ?? false) { if (try std.sys.Fs.resolve("$d/sandbox")) is .Ok(p) { return p.clone() } } }
-    fail Refused { why: "to let a sandbox reach sites takes the command `sandbox`, and it is not in PATH" }
+    if me.ends_with("/capsule") { return me }
+    for d in (setting("PATH") ?? "").split(":") { if d != "" && (std.sys.Fs.exists("$d/capsule") ?? false) { if (try std.sys.Fs.resolve("$d/capsule")) is .Ok(p) { return p.clone() } } }
+    fail Refused { why: "to let a sandbox reach sites takes the command `capsule`, and it is not in PATH" }
 }
 /// Ports of this machine that are allowed are at the same place inside, for programs that know of no proxy.
 fn bridged(command: str, sites: Vec<Site>) -> str {
@@ -137,18 +137,18 @@ fn serve(c: std.os.Fd, sites: Vec<Site>, no: std.sync.Mutex<Vec<str>>) needs { s
     let head = std.text.from_utf8_lossy(buf.view_of()[0..n - 4])
     let lines = head.split("\r\n")
     let w = lines[0].split(" ")
-    if w.len() != 3 { refuse(c, "400 Bad Request", "sandbox: that is no request to a proxy\n"); return }
+    if w.len() != 3 { refuse(c, "400 Bad Request", "capsule: that is no request to a proxy\n"); return }
     let tunnel = w[0] == "CONNECT"
-    let rest = if tunnel { w[1].clone() } else if w[1].starts_with("http://") { w[1][7..w[1].len()].clone() } else { refuse(c, "400 Bad Request", "sandbox: only http and https are taken on\n"); return }
+    let rest = if tunnel { w[1].clone() } else if w[1].starts_with("http://") { w[1][7..w[1].len()].clone() } else { refuse(c, "400 Bad Request", "capsule: only http and https are taken on\n"); return }
     let (place, path) = match try rest.find("/") { .Ok(i) => (rest[0..i].clone(), rest[i..rest.len()].clone()), .Err(_) => (rest.clone(), "/") }
     let (host, port) = match try place.rfind(":") { .Ok(i) => (place[0..i].clone(), std.num.parse_u64(place[i + 1..place.len()].clone()) ?? 0), .Err(_) => (place.clone(), if tunnel { 443u64 } else { 80u64 }) }
     if !may(sites, host, port) {
         let name = if port == 80 || port == 443 { host.clone() } else { "$host:$port" }
         no.with { mut v => if v.len() < 100 { v.push(name.clone()) } }
-        refuse(c, "403 Forbidden", "sandbox: blocked: $name is not among the sites this sandbox may reach\n")
+        refuse(c, "403 Forbidden", "capsule: blocked: $name is not among the sites this sandbox may reach\n")
         return
     }
-    let o = reach(host, port) ?? { refuse(c, "502 Bad Gateway", "sandbox: $host:$port does not answer\n"); return }
+    let o = reach(host, port) ?? { refuse(c, "502 Bad Gateway", "capsule: $host:$port does not answer\n"); return }
     if tunnel { join(c, o, std.bytes.of_str("HTTP/1.1 200 OK\r\n\r\n").view_of(), buf.view_of()[n..buf.len()]) }
     else {
         // One request for each connection, so that the next is looked at, too.

@@ -108,10 +108,10 @@ fn end_of(path: str) -> str needs { std.sys.Fs } {
 /// What to tell whoever ran it about what the sandbox did not let it do, or "".
 pub fn hints(b: Box, r: Ran) -> str {
     let out = ""
-    if r.timed_out { out.push("sandbox: stopped after ${b.rules.seconds} seconds. More: `capsule allow ${b.name} --seconds N`\n") }
-    if r.full { out.push("sandbox: stopped, as more than ${b.rules.space} MB have been written. More: `capsule allow ${b.name} --space MB`\n") }
-    for h in r.blocked { out.push("sandbox: blocked: $h is not among the sites it may reach. To allow it: `capsule allow ${b.name} --site $h`\n") }
-    if r.code != 0 && (r.text.contains("cross-device") || r.text.contains("EXDEV") || r.text.contains("errno 18")) { out.push("sandbox: a program could not rename a folder that was there before it began, which can not be done in a sandbox. `mv` can move it, as it copies\n") }
-    if r.code == 127 { out.push("sandbox: a command was not found. Only what is in /usr and /opt is there. If it is somewhere else: `capsule allow ${b.name} --read FOLDER`\n") }
+    if r.timed_out { out.push("capsule: stopped after ${b.rules.seconds} seconds. More: `capsule allow ${b.name} --seconds N`\n") }
+    if r.full { out.push("capsule: stopped, as more than ${b.rules.space} MB have been written. More: `capsule allow ${b.name} --space MB`\n") }
+    for h in r.blocked { out.push("capsule: blocked: $h is not among the sites it may reach. To allow it: `capsule allow ${b.name} --site $h`\n") }
+    if r.code != 0 && (r.text.contains("cross-device") || r.text.contains("EXDEV") || r.text.contains("errno 18")) { out.push("capsule: a program could not rename a folder that was there before it began, which can not be done in a sandbox. `mv` can move it, as it copies\n") }
+    if r.code == 127 { out.push("capsule: a command was not found. Only what is in /usr and /opt is there. If it is somewhere else: `capsule allow ${b.name} --read FOLDER`\n") }
     out
 }

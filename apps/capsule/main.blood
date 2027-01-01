@@ -6,7 +6,7 @@ capsule changes NAME [--diff]               what is different by now
 capsule apply NAME [--check COMMAND] [--also PATH]
                                             bring the changes to the folder, if COMMAND goes well on what it will be
 capsule discard NAME                        throw it away
-sandbox fork NAME NEW                       another that begins with all that was done in NAME
+capsule fork NAME NEW                       another that begins with all that was done in NAME
 capsule allow NAME WHAT IT MAY              let it do more
 capsule list                                all there are
 capsule clean                               free what no sandbox needs
@@ -26,7 +26,7 @@ What it may, each as often as you like:
 
 pub fn main() -> u8 needs { std.sys.Host } {
     let a: Vec<str> = [b.to_str() ?? "" for b in std.os.args_bytes()]
-    provide { capsule.Bubblewrap, std.tasks.PoolTasks } { try { did(a)? } catch { e => { std.sys.Stdio.eprintln("sandbox: ${e.format()}"); 1 } } }
+    provide { capsule.Bubblewrap, std.tasks.PoolTasks } { try { did(a)? } catch { e => { std.sys.Stdio.eprintln("capsule: ${e.format()}"); 1 } } }
 }
 fn wrong(why: str) -> capsule.Refused { capsule.Refused { why: "$why\n\n$USAGE" } }
 

@@ -41,7 +41,7 @@ WHOLE="paid 400200 answered 400200 silent 0 homes 15000"
 
 begin "nodes join, get the release that runs, and each has actors of its own"; runs 1; [ -f n3/releases/bank-1.so ] || bad "node 3 has the library"
 [ "$(grep "in charge" said | grep -vc " 0 of 64 groups")" = 3 ] || bad "each has actors"
-mkdir -p n4/.release; cp graft.pub n4/; echo wrong > n4/.graft/group; if (cd n4; timeout 60 "$A" run --at 127.0.0.1 --port 8400 --join 127.0.0.1:8100) > said 2>&1; then bad "another secret"; fi; expect "has another"
+mkdir -p n4/.graft; cp graft.pub n4/; echo wrong > n4/.graft/group; if (cd n4; timeout 60 "$A" run --at 127.0.0.1 --port 8400 --join 127.0.0.1:8100) > said 2>&1; then bad "another secret"; fi; expect "has another"
 at 1 check "$D/releases/good.so" || bad check; runs 1
 echo "one order, and all have it"; at 1 upgrade "$D/releases/good.so" --trial 1 || bad upgrade; expect "node 3: release 2 has taken over"; expect "all 3 nodes run release 2"; runs 2; total 2 "$WHOLE" 3
 begin "one order, and all are back"; at 2 upgrade "$D/releases/good.so" --trial 0 || bad upgrade; runs 2; at 3 rollback || bad rollback; runs 1; total 1 "$WHOLE" 2

@@ -58,7 +58,7 @@ begin "a kind that is new, there and back"; rm -f bar; $A upgrade releases/bar.s
 $A rollback > said || bad rollback
 # Orders for that kind were on their way. They must not be in the way of another release.
 $A upgrade releases/good.so --trial 1 > said || bad "another release after it"; total 2 "$WHOLE"
-echo "code from two libraries at once, and a crash in what was left out"; B=releases/$(sed -n "s/^file \(Bank-[^ ]*\) .*/\1/p" releases/bank-3.txt); mv "$B" kept; rm -rf .release
+echo "code from two libraries at once, and a crash in what was left out"; B=releases/$(sed -n "s/^file \(Bank-[^ ]*\) .*/\1/p" releases/bank-3.txt); mv "$B" kept; rm -rf .graft
 refuse $A run releases/bank-3.so --port 7950; expect "is not there: keep all files"
 cp releases/good.so "$B"; refuse $A run releases/bank-3.so --port 7950; expect "is another file now"
 mv kept "$B"; rm -rf .graft count counted; $A run releases/bank-3.so --port 7950 > run.log 2>&1 & P=$!; sleep 1.3

@@ -1,6 +1,23 @@
-# release
+# graft
 
-Changes a program for its next release while it runs. It works for any program; what is particular to some of them is an *extra*.
+**Puts a new version into a program while it runs, and takes it out again if the body rejects it.**
+
+## What it is for
+
+To update a server it is usually stopped and started again. Connections drop, whatever was in memory is gone, and if the new version is bad you are in for a long evening. With graft the new version is
+tried beside the old one: some of the work goes to it, and the rest stays where it is. If it does well it takes over. If it crashes, the old one carries on as if nothing had happened.
+
+- **Nobody is turned away.** Whoever is being served is served to the end, by the version that they came to.
+- **Bad versions take themselves back**, whether you are watching or not. `graft rollback` does it by hand.
+- **Actors keep their state** and go over to the new version with it. If its shape has changed, graft asks you for the step between, and will not build without it.
+- **All machines or none**, where several run the same program.
+- **Only what has changed is built**, and a release can be signed.
+
+Use it for programs that stay up: servers, [actors](../cells), [agents](../cortex). A command that starts, does something and ends does not need it.
+
+It needs the Blood of this branch, which has a few additions to the standard library and the compiler: see [getting started](../../README.md#getting-started). A prototype, for Linux on x86-64.
+
+## A program that can be changed
 
 A program needs one function, and nothing else for its releases. This is a whole one, `shop/main.blood`, with
 `Package { name: "shop", deps: [Dep { name: "graft" }] }` in `shop/package.blood` and `"shop"` among the members of `workspace.blood`:
@@ -77,7 +94,7 @@ built, and belongs with the code. `graft clean` keeps the files of the release i
 A fix can always go forward: neither how badly the release in charge does, nor whether it has ended, nor messages that nobody understands
 any more, keep the next from taking over.
 
-An upgrade goes on when whoever gave the order has gone. Before it begins, `release` also looks whether there is memory for both releases.
+An upgrade goes on when whoever gave the order has gone. Before it begins, `graft` also looks whether there is memory for both releases.
 
 ## Signed releases
 
@@ -89,7 +106,7 @@ audited.
 
 An extra is a type with `impl graft.Extra`, and says only what it has to say: see `extra.blood` for the stages. It touches no file and
 no network; it gets a `Plan` or a `Sight` and hands it on. All checks of all extras are heard, so their order does not matter. The ones that
-`release` has are in `apps/graft/main.blood`: actors (`pkg/cells_graft`) and signatures (`pkg/graft_signed`). A release says which it
+`graft` has are in `apps/graft/main.blood`: actors (`pkg/cells_graft`) and signatures (`pkg/graft_signed`). A release says which it
 uses, and a program without one of them refuses it.
 
 This package knows one system. Who carries out a change is a service, `graft.Reach`, whose layer here is `graft.Alone`; with actors it is

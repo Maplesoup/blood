@@ -41,8 +41,9 @@ fn changed_types(was: Record, now: Record, roots: Vec<str>) -> Vec<str> {
 /// The id of an actor whose state has gone needs another name to go by. The number in it is the same.
 fn ids_only(words: str, now: Record) -> str {
     let (out, rest) = ("", words.clone())
-    while place(rest, "cells.Id<") is .Some(i) {
-        let from = i + 10u64
+    let id = "cells.Id<"
+    while place(rest, id) is .Some(i) {
+        let from = i + id.len()
         let end = from + (place(rest[from..rest.len()], ">") ?? 0u64)
         let of = rest[from..end].clone()
         let known = false
