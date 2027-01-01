@@ -52,8 +52,8 @@ fn meet(mut n: Node, base: Crew, all: Vec<About>, now: u64) -> bool needs { Disk
     let c = crew_of(n)
     if !(n.role is .Leads) || c.over || n.commit < n.began || n.members[n.members.len() - 1].0 > n.commit || !c.was.is_empty() { return false }
     let some = has_records()?
-    // What is under way may bring the first record.
-    if !some && n.applied < n.last { return false }
+    // What is under way may bring the first record. Nothing else counts, as there is nearly always something.
+    if !some { for at in n.applied + 1..n.last + 1 { if Disk.entry(at)?.what is .Write { .. } { return false } } }
     let others = [x.clone() for x in all if x.group != n.group && (if some { x.data && x.led && x.group < n.group } else { x.data || (x.led && x.group < n.group) })]
     let .Some(x) = best_group(others, []) else { return false }
     if some && c.into != 0 { return false }
