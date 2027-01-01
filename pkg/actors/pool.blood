@@ -1156,10 +1156,12 @@ priv fn book_crash<M: Protocol + std.Portable + std.Storable + std.Clone + bind.
         if s.crashes == 0u64 || (now - s.since > ns_of(limits.window) && s.crashes <= limits.max) { s.crashes = 0u64; s.since = now }
         s.crashes += 1u64
         let keep = std.mem.replace(mut s.keep, Option<M>.None)
-        if s.first { s.tries += 1u64; if s.tries > limits.retry { s.tries = 0u64; keep = .None } } else { s.attempts += 1u64; if s.attempts > limits.retry { s.attempts = 0u64; keep = .None } }
+        if s.first { s.tries += 1u64; keep = .None } else { s.attempts += 1u64; if s.attempts > limits.retry { s.attempts = 0u64; keep = .None } }
         (move keep, s.crashes)
     }
 }
+
+priv const START_TRIES: u64 = 10u64
 
 /// Puts the crashed actor in place `i` back in service, starting afresh, or leaves it to its parent.
 priv fn recover<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pack>(p: Pool<M>, me: u64, i: u64) needs { Room } {
@@ -1176,6 +1178,11 @@ priv fn recover<M: Protocol + std.Portable + std.Storable + std.Clone + bind.Pac
     put(p.slots[i].version, peek(p.slots[i].version) + 1u64)
     p.slots[i].book.with { mut s => if s.safe.len() > 0u64 { s.fell = true } }
     let (again, row) = book_crash(p.slots[i].book, limits, Room.now())
+    if first {
+        // A start that fails has done nothing, so it is tried more than once whatever `retry` says.
+        let more = p.slots[i].book.with { mut b => if b.tries > START_TRIES { b.tries = 0u64 }; b.tries > 0u64 }
+        if more { again = starter(p, i) }
+    }
     put(p.slots[i].ill, 1u64)
     // Nobody is there to restart it, and to stop it would cost every message that it could still handle.
     if up == NOBODY && row == p.limits.max + 1u64 { bump(p.ailing, 1u64) }
