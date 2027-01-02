@@ -35,8 +35,8 @@ blood build capsuleapp.main --release -o capsule
 ./capsule discard try-1
 ```
 
-The others need the Blood of this branch. To build that takes about ten minutes, and 16 GB of memory with some swap, on Linux with Clang 23: the steps are in
-[the workflow that does it on each change](.github/workflows/proto-compiler.yml). With that `blood` in your path:
+The others need the Blood of this branch. For Linux on x86-64 it is [ready to download](https://github.com/Maplesoup/blood/releases), and needs Clang, LLVM and LLD 23. How it is made is in
+[the workflow that does it](.github/workflows/proto-compiler.yml). With that `blood` in your path:
 
 ```sh
 blood build graftctl.main --release --export-rt -o graft    # the command that builds, starts and updates programs
