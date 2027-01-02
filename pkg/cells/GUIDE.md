@@ -552,7 +552,7 @@ What to know:
   sender can change places while their actor goes over to a new release.
 - A node that dies takes with it its actors and the messages on their way to it.
 - One thread of a node watches all that comes in and another does the waiting for what goes out, so a node can talk to every
-  other in the cluster (127 machines). It has about 36 threads in all.
+  other in the cluster (127 machines). It has about 34 threads in all.
 - Messages between nodes that are ready at the same moment share a frame, and none waits for company. A worker with
   nothing else to do writes its own to the connection. While a worker sleeps, the thread that reads a message
   runs the actor it is for, and another goes on reading if that takes more than 10ms or so.
