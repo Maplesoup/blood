@@ -49,6 +49,27 @@ fn changes_of(store: str, b: Box) -> Vec<Change> needs { Jail, std.sys.Fs } fail
     }
     out
 }
+/// What differs in `folder` between two [[look]]s at it, the second of which is from just now: by path, with what is there now. For who is in a sandbox, where there is no other
+/// way to tell. Without what `.gitignore` names, and without folders that say no more than what is in them.
+pub fn since(folder: str, was: Vec<Item>, now: Vec<Item>) -> Vec<(str, Option<Item>)> needs { std.sys.Fs } {
+    let ig = walk.Ignore.empty()
+    for i in now { if i.kind == FILE && (i.path == ".gitignore" || i.path.ends_with("/.gitignore")) { ig.add(above(i.path), std.sys.Fs.read_text("$folder/${i.path}") ?? "") } }
+    let (old, seen, full): (Map<str, Item>, Map<str, bool>, Map<str, bool>) = (Map.new(), Map.new(), Map.new())
+    for i in was { old.insert(i.path.clone(), i.clone()) }
+    let out: Vec<(str, Option<Item>)> = []
+    for i in now {
+        seen.insert(i.path.clone(), true)
+        let o = old.lookup(i.path)
+        if o is .Some(x) { if x.kind == i.kind && x.to == i.to && (i.kind != FILE || (x.hash == i.hash && x.mode == i.mode)) { continue } }
+        if is_ignored(ig, i.path, .Some(Entry { rel: i.path.clone(), kind: i.kind, mode: i.mode, mark: Mark {} })) { continue }
+        full.insert(above(i.path), true)
+        out.push((i.path.clone(), .Some(i.clone())))
+    }
+    for i in was { if !seen.contains(i.path) && !is_ignored(ig, i.path, .Some(Entry { rel: i.path.clone(), kind: i.kind, mode: i.mode, mark: Mark {} })) { out.push((i.path.clone(), .None)) } }
+    out.retain { x => if x.1 is .Some(i) { i.kind != DIR || old.contains(x.0) || !full.contains(x.0) } else { true } }
+    out.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
+    out
+}
 /// The files that are in a layer, and where: the newest counts.
 fn touched_in(store: str, b: Box) -> Map<str, str> needs { std.sys.Fs } {
     let touched: Map<str, str> = Map.new()
