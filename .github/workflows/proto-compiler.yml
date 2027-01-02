@@ -169,3 +169,40 @@ jobs:
             ${{ runner.temp }}/out.log
             /tmp/*/n*/run.log
           retention-days: 3
+  # Only when the commit message says [release], and after [checks]: puts the compiler where anybody can fetch it. It is called after what it was made from, so what
+  # is there already stays as it is. `tools/split_libraries.py` names the one that the libraries are to use.
+  release:
+    needs: [build, checks]
+    if: contains(github.event.head_commit.message, '[release]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: blood-proto
+          path: ${{ runner.temp }}
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MADE_OF: ${{ hashFiles('compiler/**', 'std/**') }}
+        run: |
+          set -euo pipefail
+          tag="compiler-${MADE_OF:0:10}"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then echo "$tag is there already"; exit 0; fi
+          mkdir out; cp LICENSE THIRD-PARTY-NOTICES.md out/; mv "$RUNNER_TEMP/blood-dev-build" out/blood; chmod +x out/blood
+          tar -C out -czf blood-linux-x86_64.tar.gz blood LICENSE THIRD-PARTY-NOTICES.md
+          sum=$(sha256sum blood-linux-x86_64.tar.gz | cut -d' ' -f1)
+          {
+            echo "The compiler that [cells, marrow, helix, graft and cortex](https://github.com/$GITHUB_REPOSITORY/tree/actors-proto#readme) are built with: Blood 0.0.30 by [Anomaly](https://github.com/anomalyco/blood) with a few additions. It is not an official Blood, and a prototype."
+            echo
+            echo "For Linux on x86-64 with glibc 2.38 or later, such as Ubuntu 24.04. It needs Clang 23, LLVM 23 and LLD 23. The \`setup.sh\` of each library fetches it."
+            echo
+            echo "SHA-256 of \`blood-linux-x86_64.tar.gz\`: \`$sum\`"
+          } > notes.md
+          gh release create "$tag" blood-linux-x86_64.tar.gz -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Blood 0.0.30 with additions, $tag" --notes-file notes.md
+          echo "$tag $sum"
