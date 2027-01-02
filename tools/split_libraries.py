@@ -46,7 +46,7 @@ def needed(dirs):
         for f in files:
             if inside(f, d) and f.endswith(".sh"):
                 t = open(f).read()
-                if "graftctl" in t: todo.append("graftctl")
+                todo += [n for n in re.findall(r"\bblood build (\w+)\.main", t) if n in pack]
                 for m in re.findall(r"for p in ([a-z_ ]+);", t): todo += [n for n in m.split() if n in pack]
                 todo += [n for n in re.findall(r"\bpkg/(\w+)", t) if n in pack]
     while todo:
